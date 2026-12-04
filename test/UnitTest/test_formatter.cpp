@@ -180,6 +180,29 @@ TEST(Formatter, renderGnuplot_expands_arrays_and_fallbacks_with_newest_first) {
             "0 30\r\n1 20\r\ne\r\n0 31\r\n1 21\r\ne\r\n0 32\r\n1 22\r\ne\r\n");
 }
 
+TEST(Formatter, pushGnuplot_rows_share_one_emitted_frame) {
+  // covers: formatters.formatter.5~1, formatters.formatter.9~1
+  // Klient wolniejszy od strumienia (#659): trzy wiersze dopisane bez kadru, potem jeden kadr
+  // z calym oknem, najnowsza wartosc na pozycji 0.
+  Formatter formatter;
+  ptree schema;
+  schema.put("db.field.x", "x");
+  testing::internal::CaptureStdout();
+  for (const int value : {10, 20, 30}) {
+    ptree row;
+    row.put("0", value);
+    formatter.pushGnuplot(row, 1, "0", {5, 0, 100});
+  }
+  const auto beforeEmit = testing::internal::GetCapturedStdout();
+  EXPECT_EQ(beforeEmit, "");
+
+  testing::internal::CaptureStdout();
+  formatter.emitGnuplot(schema);
+  EXPECT_EQ(testing::internal::GetCapturedStdout(),
+            "plot '-' u 1:2 t '[x]' w lines lc rgb 'red'\r\n"
+            "0 30\r\n1 20\r\n2 10\r\ne\r\n");
+}
+
 // ---- renderGnuplotOhlc ----
 
 namespace {

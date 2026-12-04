@@ -267,6 +267,8 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
   // zwyklym epilogiem, wiec awaria formatera konczyla sie jak pusty strumien (noData), a po
   // czesci elementow -- sukcesem (#285).
   bool loopFailed = false;
+  // Czy w oknie gnuplota sa wiersze, ktorych zaden kadr jeszcze nie pokazal.
+  bool gnuplotFramePending = false;
 
   // Hak testu it_select_loop_failure, ta sama droga co RDB_FAULT_SHOW po stronie serwera.
   // Wymusza wyjatek w petli renderowania przy pierwszym elemencie strumienia.
@@ -298,9 +300,10 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
               Formatter::renderRaw(e_value, count, nullmap, vm.contains("null"));
             else if (outputFormatMode == formatMode::GNUPLOT && gnuplotOhlc)
               formatter_->renderGnuplotOhlc(e_value, count, nullmap, input, gnuplotDim);
-            else if (outputFormatMode == formatMode::GNUPLOT)
-              formatter_->renderGnuplot(e_value, count, nullmap, input, schema, gnuplotDim);
-            else if (outputFormatMode == formatMode::GRAPHITE)
+            else if (outputFormatMode == formatMode::GNUPLOT) {
+              formatter_->pushGnuplot(e_value, count, nullmap, gnuplotDim);
+              gnuplotFramePending = true;
+            } else if (outputFormatMode == formatMode::GRAPHITE)
               Formatter::renderGraphite(e_value, nullmap, input, schema);
             else if (outputFormatMode == formatMode::INFLUXDB)
               Formatter::renderInfluxDB(e_value, nullmap, input, schema);
@@ -315,6 +318,14 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
         // zewnetrzna sprawdzala budzet. `-m 1` na strumieniu z tablica dawalo dwie klatki
         // gnuplota zamiast jednej -- wynik zalezny od wyscigu, a mial byc powtarzalny.
         if (elemLimitCnt == 1) break;
+      }
+      // Jeden kadr na oproznienie kolejki, nie na wiersz (#659). Przy 360 Hz i oknie 1440 x 3
+      // gnuplot przyjmowal ~47 kadrow/s; kadr na kazdy wiersz zapychal kolejke odpowiedzi,
+      // serwer odcinal klienta, a ten przez minute rysowal zalegle dane. Teraz wiersze, ktore
+      // naplynely w czasie rysowania, wchodza do okna razem, a kadr niesie najnowszy stan.
+      if (gnuplotFramePending) {
+        formatter_->emitGnuplot(schema);
+        gnuplotFramePending = false;
       }
       std::this_thread::sleep_for(ipc::kQueuePollInterval);
       if (++noDataCounter > serverNoDataTimeoutMs_) {

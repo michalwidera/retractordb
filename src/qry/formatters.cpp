@@ -66,6 +66,11 @@ void Formatter::renderRaw(const ptree &row, int count, const std::string &nullma
 
 void Formatter::renderGnuplot(const ptree &row, int count, const std::string &nullmap, const std::string &input,
                               const ptree &schema, std::tuple<int, int, int> dim) {
+  pushGnuplot(row, count, nullmap, dim);
+  emitGnuplot(schema);
+}
+
+void Formatter::pushGnuplot(const ptree &row, int count, const std::string &nullmap, std::tuple<int, int, int> dim) {
   if (std::cmp_less(gnuplot_lines_.size(), count)) gnuplot_lines_.resize(static_cast<std::size_t>(count));
 
   const auto window = static_cast<size_t>(std::get<0>(dim));
@@ -74,7 +79,10 @@ void Formatter::renderGnuplot(const ptree &row, int count, const std::string &nu
     gnuplot_lines_[i].push_front(displayedValue(row, i, nullmap, formatMode::GNUPLOT));
     if (gnuplot_lines_[i].size() > window) gnuplot_lines_[i].pop_back();
   }
+}
 
+void Formatter::emitGnuplot(const ptree &schema) const {
+  const auto count = static_cast<int>(gnuplot_lines_.size());
   // Liczba krzywych w poleceniu `plot` MUSI rownac sie liczbie blokow danych ponizej --
   // gnuplot czyta dokladnie jeden blok na kazde '-'. Wiersz niesie jedna wartosc na ELEMENT,
   // wiec lista pol schematu przestala go opisywac: dla INTEGER[3] szly trzy bloki przy jednej
