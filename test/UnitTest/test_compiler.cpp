@@ -2099,9 +2099,10 @@ TEST(xparser, function_name_is_canonicalized_in_token) {
 // `int` = `to_integer`, `float` = `to_float`, `real` = `to_double`, `str` = `to_string`. Skrot zyje
 // wylacznie w parserze: do tokena idzie postac kanoniczna, wiec ewaluator, typowanie i zrzuty planu
 // go nie znaja. `str(a:8)` sprawdza, ze skrot przechodzi takze przez postac z szerokoscia (CALL2).
+// `INT` (wielkimi) jest od 2026-12-05 tokenem typu, wiec skrotem funkcji jest tylko `int` i `Int`.
 TEST(xparser, conversion_aliases_are_canonicalized_in_token) {
   const std::vector<std::tuple<std::string, command_id, std::string, rdb::descFld>> cases{
-      {"int(a)", CALL, "to_integer", rdb::INTEGER},  {"INT(a)", CALL, "to_integer", rdb::INTEGER},
+      {"int(a)", CALL, "to_integer", rdb::INTEGER},  {"Int(a)", CALL, "to_integer", rdb::INTEGER},
       {"float(a)", CALL, "to_float", rdb::FLOAT},    {"real(a)", CALL, "to_double", rdb::DOUBLE},
       {"str(a:8)", CALL2, "to_string", rdb::STRING},
   };
@@ -5189,6 +5190,10 @@ TEST(xparser, declare_source_kind_comes_from_the_keyword) {
            {"binfile 'bytes.txt'", sourceKind::binFile, "BINFILE"},
            {"TEXTFILE 'values.dat'", sourceKind::textFile, "TEXTSOURCE"},
            {"textfile 'values.dat'", sourceKind::textFile, "TEXTSOURCE"},
+           {"BFILE 'bytes.txt'", sourceKind::binFile, "BINFILE"},
+           {"bfile 'bytes.txt'", sourceKind::binFile, "BINFILE"},
+           {"TFILE 'values.dat'", sourceKind::textFile, "TEXTSOURCE"},
+           {"tfile 'values.dat'", sourceKind::textFile, "TEXTSOURCE"},
            {"DEVICE '/tmp/feed.txt'", sourceKind::device, "DEVICE"},
            {"device 'sensor'", sourceKind::device, "DEVICE"},
        }) {
@@ -5199,6 +5204,15 @@ TEST(xparser, declare_source_kind_comes_from_the_keyword) {
     EXPECT_FALSE(src.isDeprecatedFile) << declaration;
     EXPECT_EQ(src.descriptorStorage().storagePolicy().first, storageType) << declaration;
   }
+}
+
+// Skrot typu INT (2026-12-05) tylko wielkimi literami - `int` i `Int` zostaja skrotem funkcji
+// to_integer (test conversion_aliases_are_canonicalized_in_token).
+TEST(xparser, declare_int_is_short_for_integer) {
+  qTree plan;
+  ASSERT_EQ(std::get<0>(parserRQLString(plan, "DECLARE a INT, b INTEGER STREAM src, 1 BFILE 'bytes.bin'")), "OK");
+  for (const auto &f : plan.getQuery("src").lSchema)
+    EXPECT_EQ(f.field_.rtype, rdb::INTEGER) << f.field_.rname;
 }
 
 // Zamrozona regula przestarzalego `FILE` (#346). Wiersze tabeli ze zgloszenia, w tym te, ktore
