@@ -35,11 +35,12 @@
 # Nazwane wyniki i substraty kompilatora pozostaja domyslnie w pamieci.
 DEFAULT VOLATILE
 
-DECLARE MLII INTEGER, V1 INTEGER STREAM ecg, 1/360 BINFILE '../rec205/rec205'
+# Skroty: INT = INTEGER, BFILE = BINFILE, TFILE = TEXTFILE - jak w listingu artykulu.
+DECLARE MLII INT, V1 INT STREAM ecg, 1/360 BFILE '../rec205/rec205'
 # Wspolczynniki to jeden rekord zawijany co okres. LOOP zostawia zawijanie takze przy -u (--until-eof),
 # wiec przebieg konczy sie na koncu sygnalu EKG, a nie po pierwszym okresie wspolczynnikow (#659).
-DECLARE bp_coef INTEGER[25] STREAM bpf, 1 TEXTFILE '../rec205/bp_coef.txt' LOOP
-DECLARE d_coef INTEGER[5] STREAM df, 1 TEXTFILE '../rec205/d_coef.txt' LOOP
+DECLARE bp_coef INT[25] STREAM bpf, 1 TFILE '../rec205/bp_coef.txt' LOOP
+DECLARE d_coef INT[5] STREAM df, 1 TFILE '../rec205/d_coef.txt' LOOP
 
 # Potok liczy w arytmetyce CALKOWITEJ: wynik SUMC/AVG nad polem INTEGER jest RATIONAL,
 # wiec kazdy wraca do INTEGER jawnym `int` (skrot `to_integer`). Bez rzutowan mianowniki
