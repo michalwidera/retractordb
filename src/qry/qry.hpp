@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <map>
@@ -14,6 +15,12 @@
 #include "ipcClient.hpp"
 
 inline constexpr int kDefaultServerNoDataTimeoutMs{10'000};
+
+/// Najdluzsza przerwa miedzy kadrami gnuplota przy ciaglym naplywie wierszy (#659). Kadr idzie
+/// zwykle po oproznieniu kolejki lokalnej; gdyby wiersze naplywaly stale szybciej, niz petla je
+/// zdejmuje, kolejka nie bylaby pusta nigdy i okno nie pokazaloby zadnego kadru. 100 ms to co
+/// najmniej ~10 kadrow/s, a zapis do gnuplota blokuje, wiec tempo nadal dopasowuje sie samo.
+inline constexpr std::chrono::milliseconds kGnuplotMaxFrameInterval{100};
 
 /// Rozmiar porcji, na ktore dzielony jest plan wysylany komenda `--reset`.
 ///
@@ -41,11 +48,13 @@ enum class selectResult : std::uint8_t {
   noData,              ///< dołączono do strumienia, ale nie przyszedł ani jeden element
   noActivePlan,        ///< serwer odpowiedział, ale nie ma wczytanego planu (tryb bezczynny)
   serverStopping,      ///< serwer odpowiedział, ale właśnie się zamyka
-  renderFailed         ///< pętla odbioru i renderowania przerwana wyjątkiem po stronie klienta
+  renderFailed,        ///< pętla odbioru i renderowania przerwana wyjątkiem po stronie klienta
+  clientDropped,       ///< serwer żyje, ale wypisał tego klienta: nie nadążał z odbiorem strumienia (#659)
+  streamSilent         ///< serwer żyje i klient jest zapisany, ale strumień nie dał elementu w limicie ciszy
 };
 
 /// Funkcja toString powinna:
-/// - [qry.to-string.1~1] zwracać stały opis wyniku selectResult w języku angielskim do komunikatu dla operatora: "ok", "stream unknown to the server", "server did not answer within the timeout", "server did not create the client response queue", "no data in stream", "server has no plan loaded (idle); load one with --reset", "server is shutting down" i "select loop failed in the client; reason in the client log".
+/// - [qry.to-string.1~2] zwracać stały opis wyniku selectResult w języku angielskim do komunikatu dla operatora: "ok", "stream unknown to the server", "server did not answer within the timeout", "server did not create the client response queue", "no data in stream", "server has no plan loaded (idle); load one with --reset", "server is shutting down", "select loop failed in the client; reason in the client log", "server dropped this client: it did not keep up with the stream" i "stream delivered nothing within the timeout; the server is alive".
 /// - [qry.to-string.2~1] dla wartości spoza wyliczenia zwracać "unknown".
 const char *toString(selectResult result);
 
@@ -61,7 +70,7 @@ const char *toString(selectResult result);
 ///   Nietestowalne: warunek needctrlc/przebiegu bez limitu jest kontrola strukturalna select w qry.cpp; test TTY sprawdza odpornosc przebiegu z limitem.
 /// - [qry.qry.7~1] po zakończeniu pętli select zatrzymywać i dołączać wątek producenta przed ustaleniem werdyktu.
 ///   Nietestowalne: kolejnosc done, producer_thread.join i werdyktu jest kontrola strukturalna st_stage12_contracts; test brakujacej kolejki sprawdza tylko widoczny wynik.
-/// - [qry.qry.8~1] zwracać z select renderFailed przy wyjątku w pętli odbioru, clientQueueMissing albo noData, gdy nie wyrenderowano żadnego elementu, serverNoResponse, gdy serwer zamilkł po części elementów, a ok wyłącznie po co najmniej jednym elemencie bez tych zdarzeń.
+/// - [qry.qry.8~2] zwracać z select renderFailed przy wyjątku w pętli odbioru, clientQueueMissing albo noData, gdy nie wyrenderowano żadnego elementu, werdykt ciszy według qry.qry.19, gdy strumień zamilkł po części elementów, a ok wyłącznie po co najmniej jednym elemencie bez tych zdarzeń.
 /// - [qry.qry.9~1] przez adhoc wysyłać zapytanie ad hoc i zwracać prawdę przy pustym zapytaniu albo odpowiedzi innej niż OK.
 /// - [qry.qry.10~1] przez reset dzielić tekst planu na porcje po kResetChunkBytes bajtów, wysyłać reset-begin z liczbą porcji, kolejne reset-chunk i reset-commit, przerywać przy pierwszej odpowiedzi innej niż OK z jednym komunikatem na stderr wskazującym etap i powód, i zwracać prawdę przy odmowie; pusty plan wysyłać jako zero porcji, co przy przyjęciu przeprowadza instancję w stan bezczynny.
 /// - [qry.qry.11~1] przez hello zwracać sukces wyłącznie przy odpowiedzi world, a w przeciwnym razie protocol_error.
@@ -72,7 +81,9 @@ const char *toString(selectResult result);
 /// - [qry.qry.15~1] przez vars zwracać tabelę zmiennych VAR planu z nazwą, typem i wartością w kolejności z odpowiedzi serwera, a przez varsYaml dokument YAML z tą samą listą albo z pustą listą dla planu bez zmiennych i instancji bezczynnej; dla instancji bezczynnej vars zwraca wydruk braku planu, a dla braku odpowiedzi, odpowiedzi bez listy zmiennych lub zamykania obie zwracają werdykt zamiast wydruku.
 /// - [qry.qry.16~1] w select po wyczerpaniu limitu elementów kończyć się bez oczekiwania na opróżnienie kolejki producenta, niezależnie od tempa strumienia.
 /// - [qry.qry.17~1] przez horizon zwracać czas do horyzontu osi w postaci `D d H h M min S s` (bez zerowych członów wiodących, sekundy zawsze) oraz horyzont, bieżącą chwilę i strumień wyznaczający horyzont z jego interwałem; dla instancji bezczynnej wydruk braku planu, a dla braku odpowiedzi, odpowiedzi bez horyzontu lub zamykania werdykt zamiast wydruku.
-/// - [qry.qry.18~1] w select w trybie gnuplot liniowym dopisywać do okna każdy odebrany element, a kadr wypisywać raz po każdym opróżnieniu kolejki lokalnej, tak aby klient wolniejszy od strumienia łączył zaległe elementy w jeden kadr z najnowszym stanem zamiast tracić subskrypcję.
+/// - [qry.qry.18~2] w select w trybie gnuplot liniowym dopisywać do okna każdy odebrany element, a kadr wypisywać raz po każdym opróżnieniu kolejki lokalnej oraz w trakcie opróżniania, gdy od poprzedniego kadru minęło kGnuplotMaxFrameInterval, tak aby klient wolniejszy od strumienia łączył zaległe elementy w jeden kadr z najnowszym stanem zamiast tracić subskrypcję, a ciągły napływ elementów nie wstrzymywał kadrów.
+///   Kontrola strukturalna: kadr wymuszony czasem wymaga elementów naplywajacych stale szybciej, niz petla je zdejmuje, czego nie da sie wywolac deterministycznie; it_xqry_gnuplot_coalesce sprawdza laczenie kadrow.
+/// - [qry.qry.19~1] w select po ciszy strumienia dłuższej niż limit, która nastąpiła po co najmniej jednym elemencie, pytać serwer komendą hello: brak odpowiedzi world dawać serverNoResponse, odpowiedź world przy braku nazwy kolejki odpowiedzi tego klienta dawać clientDropped (serwer wypisał klienta za powolny odbiór), a odpowiedź world przy istniejącej kolejce dawać streamSilent; w jsonCommand ciszę dłuższą niż idle timeout przy wypisanym kliencie zgłaszać kodem client_dropped zamiast idle_timeout.
 class qry {
   int elemLimitCnt{0};
   int serverNoDataTimeoutMs_{kDefaultServerNoDataTimeoutMs};
@@ -84,6 +95,9 @@ class qry {
   /// wydruku detalu, bo rozstrzygniecie "jest / nie ma" nalezy do serwera i nie moze zalezec
   /// od wybranego formatu.
   std::expected<boost::property_tree::ptree, selectResult> detailNode(const std::string & /*input*/);
+
+  /// Werdykt ciszy strumienia (#659, kierunek B): czy serwer zyje i czy ten klient jest wciaz zapisany.
+  selectResult silenceVerdict();
 
   /// Odpowiedz serwera na 'vars', pusta dla instancji bezczynnej (wartosc, jak w dir()), albo werdykt.
   std::expected<std::optional<boost::property_tree::ptree>, selectResult> varsNode();

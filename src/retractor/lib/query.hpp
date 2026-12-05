@@ -193,8 +193,10 @@ class query {
 
   bool isDisposable = false;
   bool isOneShot    = false;
-  bool isHold       = false;
-  bool isSubstrat   = false;
+  /// LOOP (#659): deklaracja zawijana takze przy --until-eof, ktore nie wymusza na niej ONESHOT.
+  bool isLoop     = false;
+  bool isHold     = false;
+  bool isSubstrat = false;
 
   /// Rodzaj zrodla deklaracji; `none` dla SELECT i dyrektyw.
   sourceKind kind = sourceKind::none;

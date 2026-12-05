@@ -28,6 +28,7 @@ void query::reset() {
   lProgram.clear();
   isDisposable     = false;
   isOneShot        = false;
+  isLoop           = false;
   isHold           = false;
   isSubstrat       = false;
   kind             = sourceKind::none;

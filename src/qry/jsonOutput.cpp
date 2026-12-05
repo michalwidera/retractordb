@@ -142,8 +142,12 @@ int qry::jsonCommand(const std::string &command, const std::string &input, int l
       } else {
         if (transport_->done)
           return fail(transport_->responseQueueMissing ? "client_queue_missing" : "disconnected", "IPC receiver stopped");
-        if (idleTimeoutMs > 0 && std::chrono::steady_clock::now() - lastData >= std::chrono::milliseconds(idleTimeoutMs))
+        if (idleTimeoutMs > 0 && std::chrono::steady_clock::now() - lastData >= std::chrono::milliseconds(idleTimeoutMs)) {
+          // Klient odciety przez zywy serwer za powolny odbior to inna naprawa niz cichy strumien (#659).
+          if (silenceVerdict() == selectResult::clientDropped)
+            return fail("client_dropped", toString(selectResult::clientDropped));
           return fail("idle_timeout", "No stream data within the idle timeout");
+        }
         std::this_thread::sleep_for(ipc::kQueuePollInterval);
       }
     }

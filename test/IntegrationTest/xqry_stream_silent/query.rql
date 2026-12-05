@@ -1,0 +1,8 @@
+# FIFO z pisarzem trzymanym przez run.sh: po dwoch rekordach slot czeka na dane do terminu TIMEOUT 5 s,
+# a serwer w tym czasie odpowiada na komendy. Limit ciszy klienta to 1 s (client.toml).
+
+STORAGE 'temp'
+
+DECLARE a INTEGER STREAM src, 1/10 DEVICE 'in.fifo' TIMEOUT 5
+
+SELECT a STREAM out FROM src

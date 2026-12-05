@@ -75,7 +75,7 @@ inline constexpr std::array<RqlFunction, 21> kRqlFunctions{{
     {.canonical = "IsZero", .minArgs = 1, .maxArgs = 1},     //
     {.canonical = "IsNonZero", .minArgs = 1, .maxArgs = 1},  //
     {.canonical = "Length", .minArgs = 1, .maxArgs = 1},     // WYLACZNIE nad napisem - argument liczbowy jest bledem wykonania
-    {.canonical = "to_integer", .minArgs = 1, .maxArgs = 1, .alias = "int"},  //
+    {.canonical = "to_integer", .minArgs = 1, .maxArgs = 1, .alias = "int"},  // `INT` to token typu
     {.canonical = "to_float", .minArgs = 1, .maxArgs = 1, .alias = "float"},  // `FLOAT`/`Float` to token typu
     {.canonical = "to_double", .minArgs = 1, .maxArgs = 1, .alias = "real"},  //
     {.canonical = "to_string",

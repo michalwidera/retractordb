@@ -175,8 +175,9 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
   }
 
   // --until-eof jest trybem calego przebiegu. Deklaracja dolaczona pozniej musi
-  // odziedziczyc ONESHOT tak samo jak deklaracje planu startowego.
-  if (first_keyword == "DECLARE" && untilEofMode) coreInstanceCopy[stream_name].isOneShot = true;
+  // odziedziczyc ONESHOT tak samo jak deklaracje planu startowego, z tym samym wyjatkiem LOOP (#659).
+  if (first_keyword == "DECLARE" && untilEofMode && !coreInstanceCopy[stream_name].isLoop)
+    coreInstanceCopy[stream_name].isOneShot = true;
 
   // Hak testu it_fatal_exit_path, ta sama droga co RDB_FAULT_FATAL_IN_SLOT. FatalError w watku
   // komunikacyjnym, w miejscu lokalnej kompilacji kopii planu. Do 2026-09-27 wywolywal go tekst

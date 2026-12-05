@@ -75,12 +75,16 @@ select_statement    : SELECT select_list
 // timeout_value i nie pisza jej do interwalu deklaracji (RQLParser.cpp, isTimeoutValue). Minus jest
 // tu tylko po to, zeby wartosc ujemna dostala komunikat z nazwa strumienia zamiast bledu skladni;
 // odrzuca ja exitDeclare, tak jak TIMEOUT przy rodzaju innym niz DEVICE.
+// LOOP (#659): zrodlo zawijane zawsze, takze przy --until-eof, i nigdy nie liczone jako wyczerpane -
+// dla stalych w pliku, np. jednorekordowych wspolczynnikow filtra. Wyklucza ONESHOT i DEVICE
+// (odmowy w exitDeclare).
 declare_statement   : DECLARE field_declaration (COMMA field_declaration)*
                       STREAM stream_name=ID COMMA rational_se
                       kind=( BINFILE | TEXTFILE | DEVICE | FILE ) file_name=STRING
                       (TIMEOUT timeout_sign=MINUS? timeout_value=rational_se)?
                       (DISPOSABLE)?
                       (ONESHOT)?
+                      (LOOP)?
                       (HOLD)?
                     # Declare
                     ;
@@ -394,7 +398,9 @@ function_call       : fn=ID '(' expression_factor ')'
 BYTE_T:             'BYTE'|'Byte'|'CHAR'|'Char';
 STRING_T:           'STRING'|'String';
 UNSIGNED_T:         'UINT'|'Uint';
-INTEGER_T:          'INTEGER'|'Integer';
+// Skrot INT tylko wielkimi literami: `int` i `Int` zostaja ID, czyli skrotem funkcji to_integer
+// (alias w rqlFunctions.hpp porownywany bez wielkosci liter). `INT(a)` nie jest juz wywolaniem.
+INTEGER_T:          'INTEGER'|'Integer'|'INT';
 FLOAT_T:            'FLOAT'|'Float';
 DOUBLE_T:           'DOUBLE'|'Double';
 // RATIONAL_T tylko w var_type (#546) - pole RATIONAL w DECLARE poza zakresem.
@@ -406,8 +412,8 @@ FROM:               'FROM'|'from';
 DECLARE:            'DECLARE'|'declare';
 RETENTION:          'RETENTION'|'retention';
 FILE:               'FILE'|'file';
-BINFILE:            'BINFILE'|'binfile';
-TEXTFILE:           'TEXTFILE'|'textfile';
+BINFILE:            'BINFILE'|'binfile'|'BFILE'|'bfile';
+TEXTFILE:           'TEXTFILE'|'textfile'|'TFILE'|'tfile';
 DEVICE:             'DEVICE'|'device';
 STORAGE:            'STORAGE'|'storage';
 ROTATION:           'ROTATION'|'rotation';
@@ -415,6 +421,7 @@ SUBSTRAT:           'SUBSTRAT'|'substrat';
 RULE:               'RULE'|'rule';
 DISPOSABLE:         'DISPOSABLE'|'disposable';
 ONESHOT:            'ONESHOT'|'oneshot';
+LOOP:               'LOOP'|'loop';
 HOLD:               'HOLD'|'hold';
 TIMEOUT:            'TIMEOUT'|'timeout';
 VOLATILE:           'VOLATILE'|'volatile';

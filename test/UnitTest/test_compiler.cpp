@@ -1058,7 +1058,7 @@ TEST(xcompiler, still_reports_true_circular_dependency) {
   qTree instance;
   auto [parseResult, firstKeyword, streamName] = parserRQLString(instance, R"(
         DECLARE value INTEGER STREAM src, 1 FILE 'a.txt'
-        SELECT * STREAM loop FROM src + loop
+        SELECT * STREAM cycle FROM src + cycle
       )");
   ASSERT_EQ(parseResult, "OK");
 
@@ -2099,9 +2099,10 @@ TEST(xparser, function_name_is_canonicalized_in_token) {
 // `int` = `to_integer`, `float` = `to_float`, `real` = `to_double`, `str` = `to_string`. Skrot zyje
 // wylacznie w parserze: do tokena idzie postac kanoniczna, wiec ewaluator, typowanie i zrzuty planu
 // go nie znaja. `str(a:8)` sprawdza, ze skrot przechodzi takze przez postac z szerokoscia (CALL2).
+// `INT` (wielkimi) jest od 2026-12-05 tokenem typu, wiec skrotem funkcji jest tylko `int` i `Int`.
 TEST(xparser, conversion_aliases_are_canonicalized_in_token) {
   const std::vector<std::tuple<std::string, command_id, std::string, rdb::descFld>> cases{
-      {"int(a)", CALL, "to_integer", rdb::INTEGER},  {"INT(a)", CALL, "to_integer", rdb::INTEGER},
+      {"int(a)", CALL, "to_integer", rdb::INTEGER},  {"Int(a)", CALL, "to_integer", rdb::INTEGER},
       {"float(a)", CALL, "to_float", rdb::FLOAT},    {"real(a)", CALL, "to_double", rdb::DOUBLE},
       {"str(a:8)", CALL2, "to_string", rdb::STRING},
   };
@@ -5189,6 +5190,10 @@ TEST(xparser, declare_source_kind_comes_from_the_keyword) {
            {"binfile 'bytes.txt'", sourceKind::binFile, "BINFILE"},
            {"TEXTFILE 'values.dat'", sourceKind::textFile, "TEXTSOURCE"},
            {"textfile 'values.dat'", sourceKind::textFile, "TEXTSOURCE"},
+           {"BFILE 'bytes.txt'", sourceKind::binFile, "BINFILE"},
+           {"bfile 'bytes.txt'", sourceKind::binFile, "BINFILE"},
+           {"TFILE 'values.dat'", sourceKind::textFile, "TEXTSOURCE"},
+           {"tfile 'values.dat'", sourceKind::textFile, "TEXTSOURCE"},
            {"DEVICE '/tmp/feed.txt'", sourceKind::device, "DEVICE"},
            {"device 'sensor'", sourceKind::device, "DEVICE"},
        }) {
@@ -5199,6 +5204,15 @@ TEST(xparser, declare_source_kind_comes_from_the_keyword) {
     EXPECT_FALSE(src.isDeprecatedFile) << declaration;
     EXPECT_EQ(src.descriptorStorage().storagePolicy().first, storageType) << declaration;
   }
+}
+
+// Skrot typu INT (2026-12-05) tylko wielkimi literami - `int` i `Int` zostaja skrotem funkcji
+// to_integer (test conversion_aliases_are_canonicalized_in_token).
+TEST(xparser, declare_int_is_short_for_integer) {
+  qTree plan;
+  ASSERT_EQ(std::get<0>(parserRQLString(plan, "DECLARE a INT, b INTEGER STREAM src, 1 BFILE 'bytes.bin'")), "OK");
+  for (const auto &f : plan.getQuery("src").lSchema)
+    EXPECT_EQ(f.field_.rtype, rdb::INTEGER) << f.field_.rname;
 }
 
 // Zamrozona regula przestarzalego `FILE` (#346). Wiersze tabeli ze zgloszenia, w tym te, ktore
@@ -5244,6 +5258,7 @@ TEST(xparser, device_refuses_the_options_of_recorded_files) {
 
   qTree plan;
   ASSERT_EQ(std::get<0>(parserRQLString(plan, "DECLARE a BYTE STREAM legacy, 1 FILE '/dev/urandom' ONESHOT")), "OK");
+  EXPECT_FALSE(plan.getQuery("legacy").isLoop);
   EXPECT_TRUE(plan.getQuery("legacy").isOneShot);
   ASSERT_EQ(std::get<0>(parserRQLString(plan, "DECLARE a BYTE STREAM live, 1 DEVICE '/dev/urandom' TIMEOUT 0 ONESHOT")), "OK");
   EXPECT_TRUE(plan.getQuery("live").isOneShot);
@@ -5255,6 +5270,35 @@ TEST(xparser, device_refuses_the_options_of_recorded_files) {
         << keyword;
     const auto &f = files.getQuery("f");
     EXPECT_TRUE(f.isDisposable && f.isOneShot && f.isHold) << keyword;
+  }
+}
+
+// LOOP (#659): zrodlo zawijane takze przy --until-eof. Wyklucza ONESHOT, a DEVICE nigdy nie przewija,
+// wiec go nie przyjmuje. LOOP jest slowem zastrzezonym, jak ONESHOT i HOLD.
+TEST(xparser, loop_option_of_recorded_files) {
+  for (const auto *keyword : {"BINFILE 'a.bin'", "TEXTFILE 'a.txt'", "binfile 'a.bin'"}) {
+    qTree plan;
+    ASSERT_EQ(std::get<0>(parserRQLString(plan, std::string("DECLARE a BYTE STREAM f, 1 ") + keyword + " DISPOSABLE loop HOLD")),
+              "OK")
+        << keyword;
+    const auto &f = plan.getQuery("f");
+    EXPECT_TRUE(f.isLoop && f.isDisposable && f.isHold && !f.isOneShot) << keyword;
+  }
+  for (const auto &[rql, reason] : std::vector<std::pair<std::string, std::string>>{
+           {"DECLARE a BYTE STREAM s, 1 TEXTFILE 'a.txt' ONESHOT LOOP", "DECLARE s: LOOP and ONESHOT exclude each other"},
+           {"DECLARE a BYTE STREAM s, 1 DEVICE '/dev/zero' LOOP",
+            "DECLARE s: DEVICE does not take LOOP; a live source never rewinds"},
+           {"DECLARE a BYTE STREAM s, 1 FILE '/dev/zero' LOOP",
+            "DECLARE s: FILE '/dev/zero' resolves as DEVICE, which does not take LOOP; a live source never rewinds"},
+       }) {
+    const auto [parseResult, diagnostics] = parseCapturingStderr(rql);
+    EXPECT_TRUE(parseResult.contains(reason)) << rql << '\n' << parseResult;
+    EXPECT_TRUE(diagnostics.contains(reason)) << rql << '\n' << diagnostics;
+  }
+  for (const char *rql :
+       {"DECLARE v INTEGER STREAM loop, 1 BINFILE 'a.bin'", "DECLARE LOOP INTEGER STREAM s, 1 BINFILE 'a.bin'"}) {
+    const auto [parseResult, diagnostics] = parseCapturingStderr(rql);
+    EXPECT_TRUE(parseResult.contains("expecting ID")) << rql << '\n' << parseResult;
   }
 }
 
