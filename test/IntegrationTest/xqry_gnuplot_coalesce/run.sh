@@ -1,5 +1,5 @@
 #!/bin/bash
-# covers: qry.qry.18~1
+# covers: qry.qry.18~2
 # xqry w trybie gnuplot (-p) przy odbiorcy wolniejszym od strumienia (#659).
 #
 # Do 2026-12-04 xqry wysylal pelny kadr na KAZDY wiersz. Cel `ninja ecg-qrs` (360 Hz, okno

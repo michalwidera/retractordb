@@ -451,3 +451,18 @@ TEST_F(ClientContract, malformed_stream_row_stops_producer_and_logs_the_cause) {
   boost::property_tree::ptree row;
   EXPECT_FALSE(client.popQueue(row));
 }
+
+// #659, kierunek B: o odcieciu klienta przez zywy serwer swiadczy wylacznie brak nazwy kolejki.
+// Kolejka istniejaca, takze ta, ktora serwer jeszcze trzyma, nie moze dac werdyktu "odciety".
+TEST_F(ClientContract, responseQueueGone_is_true_only_without_the_queue_object) {
+  // covers: ipcclient.ipc-client.13~1
+  const IpcClient client(1, 1, serverName);
+  EXPECT_TRUE(client.responseQueueGone());
+  {
+    const auto queue = ipc::security::createQueue(names.responseQueue(getpid()), 1, ipc::kResponseQueueMaxMessageSize);
+    EXPECT_FALSE(client.responseQueueGone());
+    EXPECT_TRUE(ipc::security::removeOwned(names.responseQueue(getpid())));
+    // Otwarty uchwyt nie podtrzymuje nazwy: tak widzi kolejke klient odciety w trakcie odbioru.
+    EXPECT_TRUE(client.responseQueueGone());
+  }
+}

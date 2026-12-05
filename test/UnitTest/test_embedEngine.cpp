@@ -153,7 +153,7 @@ TEST(embedEngine, open_storage_failure_is_engine_fatal_not_process_exit) {
 // Osiem rekordow wejscia daje osiem rekordow wyjscia, zadnego policzonego z all-null wstawionego za
 // koniec pliku - dokladnie artefakt `xretractor -u`.
 TEST(embedEnginePlan, compile_step_and_read_the_result) {
-  // covers: engine.engine.7~1, engine.engine.18~1, engine.engine.19~1, engine.engine.20~1, engine.engine.24~1
+  // covers: engine.engine.7~1, engine.engine.18~1, engine.engine.19~1, engine.engine.20~2, engine.engine.24~1
   // covers: engine.engine.29~1
   const std::vector<int> input{10, 20, 30, 40, 50, 60, 70, 80};
   writeSource("plan_data.txt", input);
@@ -459,7 +459,7 @@ TEST(embedEnginePlan, fault_in_a_slot_latches_the_plan) {
 }
 
 TEST(embedEnginePlan, shortest_input_eof_keeps_the_last_slot_and_stops_every_stream) {
-  // covers: engine.engine.18~1, engine.engine.19~1, engine.engine.20~1
+  // covers: engine.engine.18~1, engine.engine.19~1, engine.engine.20~2
   writeSource("short_input.txt", {7});
   writeSource("long_input.txt", {10, 20, 30});
   auto engine = rdbtest::ok(rdb::embed::Engine::create());
@@ -480,6 +480,26 @@ TEST(embedEnginePlan, shortest_input_eof_keeps_the_last_slot_and_stops_every_str
     EXPECT_EQ(engine->time(), boost::rational<std::int64_t>(1, 2));
     EXPECT_EQ(rdbtest::ok(engine->recordCount("long_dst")), 1U);
   }
+}
+
+// #659: jednorekordowe zrodlo stalych z LOOP zawija sie przy untilEof dalej, wiec koniec wejscia
+// wyznacza dopiero dluzsze zrodlo, a nie pierwszy okres stalych.
+TEST(embedEnginePlan, loop_source_wraps_and_does_not_end_the_plan) {
+  // covers: engine.engine.20~2
+  writeSource("loop_const.txt", {7});
+  writeSource("loop_signal.txt", {10, 20, 30});
+  auto engine = rdbtest::ok(rdb::embed::Engine::create());
+  ASSERT_RDB_OK(
+      engine->compile("DECLARE a INTEGER STREAM coef, 1/2 TEXTFILE 'loop_const.txt' LOOP\n"
+                      "DECLARE b INTEGER STREAM signal, 1/2 TEXTFILE 'loop_signal.txt'\n"
+                      "SELECT a*2 STREAM coef_dst FROM coef\n"
+                      "SELECT b*2 STREAM signal_dst FROM signal\n"));
+  while (rdbtest::ok(engine->step())) {}
+  EXPECT_TRUE(engine->endOfInput());
+  EXPECT_EQ(rdbtest::ok(engine->recordCount("signal_dst")), 3U);
+  ASSERT_EQ(rdbtest::ok(engine->recordCount("coef_dst")), 3U);
+  for (std::uint64_t i = 0; i < 3; ++i)
+    EXPECT_EQ(firstValue(rdbtest::ok(engine->record("coef_dst", i))), 14) << i;
 }
 
 TEST(embedEnginePlan, retained_boundaries_and_history_reads_do_not_consume_input) {

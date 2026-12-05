@@ -487,11 +487,13 @@ int executorsm::run(qTree &coreInstance, FlockServiceGuard &guard, bus::Bus &xrd
         // deklaracja niosla ONESHOT. Bez tego pytanie "czy wejscie sie skonczylo" nie ma odpowiedzi -
         // zrodlo zawijane po koncu pliku wraca na jego poczatek i produkuje rekordy z danych, ktore
         // juz raz przeszly. Ustawienie musi nastapic PRZED konstrukcja dataModel, bo to ona tworzy
-        // magazyny i przekazuje isOneShot do fabryki akcesorow.
+        // magazyny i przekazuje isOneShot do fabryki akcesorow. Deklaracja LOOP (#659) zostaje
+        // zawijana: jednorekordowe zrodlo stalych wyczerpywalo sie po pierwszym okresie i konczylo
+        // przebieg, zanim sygnal doszedl do konca.
         const bool until_eof_mode = untilEofMode;
         if (until_eof_mode)
           for (auto &q : *coreInstancePtr)
-            if (q.isDeclaration()) q.isOneShot = true;
+            if (q.isDeclaration() && !q.isLoop) q.isOneShot = true;
 
         // Hak testu it_plan_error_e4: zmiana pliku PO preflight, PRZED budowa modelu.
         // Jak bramka RDB_FAULT_ADHOC_OPEN_GATE, raz na proces i z ograniczonym czekaniem.

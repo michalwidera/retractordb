@@ -1058,7 +1058,7 @@ TEST(xcompiler, still_reports_true_circular_dependency) {
   qTree instance;
   auto [parseResult, firstKeyword, streamName] = parserRQLString(instance, R"(
         DECLARE value INTEGER STREAM src, 1 FILE 'a.txt'
-        SELECT * STREAM loop FROM src + loop
+        SELECT * STREAM cycle FROM src + cycle
       )");
   ASSERT_EQ(parseResult, "OK");
 
@@ -5244,6 +5244,7 @@ TEST(xparser, device_refuses_the_options_of_recorded_files) {
 
   qTree plan;
   ASSERT_EQ(std::get<0>(parserRQLString(plan, "DECLARE a BYTE STREAM legacy, 1 FILE '/dev/urandom' ONESHOT")), "OK");
+  EXPECT_FALSE(plan.getQuery("legacy").isLoop);
   EXPECT_TRUE(plan.getQuery("legacy").isOneShot);
   ASSERT_EQ(std::get<0>(parserRQLString(plan, "DECLARE a BYTE STREAM live, 1 DEVICE '/dev/urandom' TIMEOUT 0 ONESHOT")), "OK");
   EXPECT_TRUE(plan.getQuery("live").isOneShot);
@@ -5255,6 +5256,35 @@ TEST(xparser, device_refuses_the_options_of_recorded_files) {
         << keyword;
     const auto &f = files.getQuery("f");
     EXPECT_TRUE(f.isDisposable && f.isOneShot && f.isHold) << keyword;
+  }
+}
+
+// LOOP (#659): zrodlo zawijane takze przy --until-eof. Wyklucza ONESHOT, a DEVICE nigdy nie przewija,
+// wiec go nie przyjmuje. LOOP jest slowem zastrzezonym, jak ONESHOT i HOLD.
+TEST(xparser, loop_option_of_recorded_files) {
+  for (const auto *keyword : {"BINFILE 'a.bin'", "TEXTFILE 'a.txt'", "binfile 'a.bin'"}) {
+    qTree plan;
+    ASSERT_EQ(std::get<0>(parserRQLString(plan, std::string("DECLARE a BYTE STREAM f, 1 ") + keyword + " DISPOSABLE loop HOLD")),
+              "OK")
+        << keyword;
+    const auto &f = plan.getQuery("f");
+    EXPECT_TRUE(f.isLoop && f.isDisposable && f.isHold && !f.isOneShot) << keyword;
+  }
+  for (const auto &[rql, reason] : std::vector<std::pair<std::string, std::string>>{
+           {"DECLARE a BYTE STREAM s, 1 TEXTFILE 'a.txt' ONESHOT LOOP", "DECLARE s: LOOP and ONESHOT exclude each other"},
+           {"DECLARE a BYTE STREAM s, 1 DEVICE '/dev/zero' LOOP",
+            "DECLARE s: DEVICE does not take LOOP; a live source never rewinds"},
+           {"DECLARE a BYTE STREAM s, 1 FILE '/dev/zero' LOOP",
+            "DECLARE s: FILE '/dev/zero' resolves as DEVICE, which does not take LOOP; a live source never rewinds"},
+       }) {
+    const auto [parseResult, diagnostics] = parseCapturingStderr(rql);
+    EXPECT_TRUE(parseResult.contains(reason)) << rql << '\n' << parseResult;
+    EXPECT_TRUE(diagnostics.contains(reason)) << rql << '\n' << diagnostics;
+  }
+  for (const char *rql :
+       {"DECLARE v INTEGER STREAM loop, 1 BINFILE 'a.bin'", "DECLARE LOOP INTEGER STREAM s, 1 BINFILE 'a.bin'"}) {
+    const auto [parseResult, diagnostics] = parseCapturingStderr(rql);
+    EXPECT_TRUE(parseResult.contains("expecting ID")) << rql << '\n' << parseResult;
   }
 }
 

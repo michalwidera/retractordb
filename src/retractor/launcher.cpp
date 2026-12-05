@@ -143,8 +143,8 @@
 ///   powinowactwo CPU) dla deterministycznych interwałów przetwarzania.
 /// - [launcher.xretractor.37~1] Oferować tryb bez taktowania zegarem ściennym (--no-clock) dla przebiegów offline: pełna semantyka
 ///   interwałów planu, ale bez czekania na zegar. Wyklucza się z --realtime.
-/// - [launcher.xretractor.38~1] Oferować tryb liczenia do końca wejścia (--until-eof): źródła deklarowane czytane bez zawijania,
-///   a przebieg kończony w slocie, w którym pierwsze z nich wyczerpie dane. Zdejmuje dobieranie --llimitqry
+/// - [launcher.xretractor.38~2] Oferować tryb liczenia do końca wejścia (--until-eof): źródła deklarowane czytane bez zawijania,
+///   poza deklaracjami LOOP, które zawijają się dalej i nigdy się nie wyczerpują (#659), a przebieg kończony w slocie, w którym pierwsze z nich wyczerpie dane. Zdejmuje dobieranie --llimitqry
 ///   do długości serii danych.
 ///
 /// Konfiguracja:

@@ -56,6 +56,12 @@ static int exitCodeFor(selectResult result) {
     // awaria klienta, a nie stan serwera (#285).
     case selectResult::renderFailed:
       return system::errc::interrupted;
+    // Serwer zyje, ale zerwal subskrypcje tego klienta (#659): polaczenie przerwane po drugiej stronie.
+    case selectResult::clientDropped:
+      return system::errc::connection_aborted;
+    // Ten sam kod co cisza martwego serwera: strumien nie dal danych w limicie; przyczyne nazywa komunikat.
+    case selectResult::streamSilent:
+      return system::errc::timed_out;
   }
   return system::errc::interrupted;
 }

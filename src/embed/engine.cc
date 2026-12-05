@@ -200,10 +200,10 @@ Result<> Engine::compile(const std::string_view rql, const bool untilEof) {
   dropStalePlanArtifacts(plan->tree);
 
   // Jak `xretractor -u`: brak zawijania musi wejsc do modelu PRZED jego budowa, bo isOneShot trafia
-  // do fabryki akcesorow w konstruktorze streamInstance.
+  // do fabryki akcesorow w konstruktorze streamInstance. Deklaracja LOOP zostaje zawijana (#659).
   if (untilEof)
     for (auto &qry : plan->tree)
-      if (qry.isDeclaration()) qry.isOneShot = true;
+      if (qry.isDeclaration() && !qry.isLoop) qry.isOneShot = true;
 
   // Model dostaje Memory Store TEGO silnika - w tej chwili izolacja obejmuje plan, a nie tylko
   // magazyn otwarty przez openStorage().

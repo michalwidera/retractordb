@@ -75,12 +75,16 @@ select_statement    : SELECT select_list
 // timeout_value i nie pisza jej do interwalu deklaracji (RQLParser.cpp, isTimeoutValue). Minus jest
 // tu tylko po to, zeby wartosc ujemna dostala komunikat z nazwa strumienia zamiast bledu skladni;
 // odrzuca ja exitDeclare, tak jak TIMEOUT przy rodzaju innym niz DEVICE.
+// LOOP (#659): zrodlo zawijane zawsze, takze przy --until-eof, i nigdy nie liczone jako wyczerpane -
+// dla stalych w pliku, np. jednorekordowych wspolczynnikow filtra. Wyklucza ONESHOT i DEVICE
+// (odmowy w exitDeclare).
 declare_statement   : DECLARE field_declaration (COMMA field_declaration)*
                       STREAM stream_name=ID COMMA rational_se
                       kind=( BINFILE | TEXTFILE | DEVICE | FILE ) file_name=STRING
                       (TIMEOUT timeout_sign=MINUS? timeout_value=rational_se)?
                       (DISPOSABLE)?
                       (ONESHOT)?
+                      (LOOP)?
                       (HOLD)?
                     # Declare
                     ;
@@ -415,6 +419,7 @@ SUBSTRAT:           'SUBSTRAT'|'substrat';
 RULE:               'RULE'|'rule';
 DISPOSABLE:         'DISPOSABLE'|'disposable';
 ONESHOT:            'ONESHOT'|'oneshot';
+LOOP:               'LOOP'|'loop';
 HOLD:               'HOLD'|'hold';
 TIMEOUT:            'TIMEOUT'|'timeout';
 VOLATILE:           'VOLATILE'|'volatile';

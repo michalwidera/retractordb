@@ -1,0 +1,5 @@
+# Zapas kolejki odpowiedzi klienta: 1 s strumienia (1000 wierszy) zamiast domyslnych 10 s, zeby odciecie
+# wolnego klienta nastapilo po kilku sekundach, a nie po kilkunastu.
+[ipc]
+queue_buffer_seconds = 1
+min_queue_elements = 1

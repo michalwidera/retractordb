@@ -1053,7 +1053,10 @@ class ParserListener : public RQLBaseListener {
     qry.rInterval    = rationalResult;
     qry.isDisposable = (ctx->DISPOSABLE() != nullptr);
     qry.isOneShot    = (ctx->ONESHOT() != nullptr);
+    qry.isLoop       = (ctx->LOOP() != nullptr);
     qry.isHold       = (ctx->HOLD() != nullptr);
+    // LOOP (#659) to zawijanie wymuszone, ONESHOT - jego zakaz; razem nie maja znaczenia.
+    if (qry.isLoop && qry.isOneShot) reportSemanticError("DECLARE " + qry.id + ": LOOP and ONESHOT exclude each other");
     // DEVICE to zrodlo zywe (#346): HOLD nie zatrzymuje producenta, tylko gromadzi zaleglosc,
     // a DISPOSABLE kasowalby sciezke urzadzenia albo FIFO. ONESHOT jest dozwolony od #347:
     // wyczerpaniem DEVICE jest pierwszy EOF po otrzymaniu danych (binaryDeviceRO::fill).
@@ -1064,6 +1067,9 @@ class ParserListener : public RQLBaseListener {
         if (present)
           reportSemanticError("DECLARE " + qry.id + ": " + what + " does not take " + option +
                               "; DISPOSABLE and HOLD apply to BINFILE and TEXTFILE");
+      // DEVICE nigdy nie przewija (binaryDeviceRO), wiec LOOP nie mialby czego zawijac.
+      if (qry.isLoop)
+        reportSemanticError("DECLARE " + qry.id + ": " + what + " does not take LOOP; a live source never rewinds");
     }
     // TIMEOUT (#347) ma sens tylko przy zrodle zywym. Forma przestarzala nie przyjmuje klauzul
     // wcale - takze wtedy, gdy regula ze sciezki wybrala DEVICE - wiec komunikat podpowiada jawne

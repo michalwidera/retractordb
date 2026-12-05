@@ -71,7 +71,7 @@ namespace rdb::embed {
 /// - [engine.engine.18~1] przy pierwszym step wykonać krok zerowy deklaracji, a następnie wykonywać po jednym slocie logicznej osi czasu przez model danych, bez oczekiwania na zegar ścienny i bez uruchamiania obsługi IPC lub terminala.
 ///   Nietestowalne: brak taktowania sciennego, IPC i terminala potwierdza przeglad Engine::stepPlan; embedding_boundary kontroluje stan procesu i zakonczenie, nie dowodzi braku IPC.
 /// - [engine.engine.19~1] po udanym slocie zwracać jego kolejny indeks od zera, zwiększać slotsDone oraz udostępniać wymierny czas tego slotu przez time.
-/// - [engine.engine.20~1] przy untilEof włączonym czytać źródła deklarowane bez zawijania, a po wykryciu w slocie końca któregokolwiek wejścia zwrócić indeks tego slotu z ważnymi wynikami, oznaczyć endOfInput i w kolejnych step zwracać nullopt bez dalszego przeliczania.
+/// - [engine.engine.20~2] przy untilEof włączonym czytać źródła deklarowane bez zawijania, poza deklaracjami LOOP, które zawijają się dalej (#659), a po wykryciu w slocie końca któregokolwiek wejścia zwrócić indeks tego slotu z ważnymi wynikami, oznaczyć endOfInput i w kolejnych step zwracać nullopt bez dalszego przeliczania.
 /// - [engine.engine.21~1] przy untilEof wyłączonym czytać źródła deklarowane z zawijaniem i nie kończyć planu z powodu końca wejścia, pozostawiając liczbę slotów pod kontrolą hosta.
 /// - [engine.engine.22~1] zwracać obsługiwalne odmowy i błędy wykonania przez Result bez kończenia procesu hosta, zachowując kategorię i kod systemowy błędu przekazane przez warstwę, która go wykryła.
 /// - [engine.engine.23~1] po błędzie Result z wykonania slotu oznaczać plan jako failed i odmawiać kolejnych kroków z kategorią, kodem systemowym i przyczyną pierwszego błędu oraz numerem slotu, w którym plan się zatrzymał, aż do compile lub close, pozostawiając możliwość odczytu dostępnych wyników.
@@ -132,7 +132,7 @@ class Engine {
   /// @param untilEof zrodla deklarowane czytane BEZ zawijania, jak przy `xretractor -u`: po koncu
   ///        pliku step() zglasza koniec wejscia zamiast produkowac rekordy z danych, ktore juz raz
   ///        przeszly. Musi byc znane tutaj, nie przy step(): ONESHOT wchodzi do fabryki akcesorow
-  ///        przy budowie modelu.
+  ///        przy budowie modelu. Deklaracja LOOP zawija sie takze wtedy (#659).
   /// @return sukces albo blad Result z kategoria i komunikatem.
   [[nodiscard]] Result<> compile(std::string_view rql, bool untilEof = true);
 

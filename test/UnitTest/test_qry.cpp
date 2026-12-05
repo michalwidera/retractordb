@@ -539,7 +539,7 @@ TEST(xqry, select_reports_stream_not_found_separately) {
 // ani jeden element. Wcześniej `select()` zwracał `true` i klient kończył się
 // ZEREM; teraz musi zameldować, że kolejki nie było.
 TEST(xqry, select_does_not_report_success_when_no_element_was_read) {
-  // covers: qry.qry.8~1
+  // covers: qry.qry.8~2
   qry_fake_known_stream obj_known(2);  // dwie proby otwarcia, zeby test byl szybki
   boost::program_options::variables_map vm;
   // Przebieg z zadeklarowanym budzetem elementow (-m N), a nie nieograniczony: tylko taki
@@ -555,7 +555,7 @@ TEST(xqry, select_does_not_report_success_when_no_element_was_read) {
 }
 
 TEST(xqry, end_of_stream_before_the_first_row_reports_no_data) {
-  // covers: qry.qry.8~1
+  // covers: qry.qry.8~2
   namespace IPC   = boost::interprocess;
   const auto name = ipc::names().responseQueue(getpid());
   struct RemoveQueue {
@@ -584,9 +584,16 @@ TEST(xqry, end_of_stream_before_the_first_row_reports_no_data) {
 // ani wspólny dla różnych awarii.
 TEST(xqry, select_result_descriptions_are_distinct) {
   // covers: qry.to-string.2~1
-  const std::array<selectResult, 7> all{
-      selectResult::ok,     selectResult::streamNotFound, selectResult::serverNoResponse, selectResult::clientQueueMissing,
-      selectResult::noData, selectResult::noActivePlan,   selectResult::serverStopping};
+  const std::array<selectResult, 10> all{selectResult::ok,
+                                         selectResult::streamNotFound,
+                                         selectResult::serverNoResponse,
+                                         selectResult::clientQueueMissing,
+                                         selectResult::noData,
+                                         selectResult::noActivePlan,
+                                         selectResult::serverStopping,
+                                         selectResult::renderFailed,
+                                         selectResult::clientDropped,
+                                         selectResult::streamSilent};
   std::set<std::string> seen;
   for (const auto result : all) {
     const std::string text = toString(result);
@@ -801,15 +808,17 @@ TEST(xqry, select_subscribes_first_and_preserves_the_get_verdict_after_show_refu
 }
 
 TEST(xqry, result_descriptions_match_the_public_diagnostics) {
-  // covers: qry.to-string.1~1
-  const std::array<const char *, 8> expected{"ok",
-                                             "stream unknown to the server",
-                                             "server did not answer within the timeout",
-                                             "server did not create the client response queue",
-                                             "no data in stream",
-                                             "server has no plan loaded (idle); load one with --reset",
-                                             "server is shutting down",
-                                             "select loop failed in the client; reason in the client log"};
+  // covers: qry.to-string.1~2
+  const std::array<const char *, 10> expected{"ok",
+                                              "stream unknown to the server",
+                                              "server did not answer within the timeout",
+                                              "server did not create the client response queue",
+                                              "no data in stream",
+                                              "server has no plan loaded (idle); load one with --reset",
+                                              "server is shutting down",
+                                              "select loop failed in the client; reason in the client log",
+                                              "server dropped this client: it did not keep up with the stream",
+                                              "stream delivered nothing within the timeout; the server is alive"};
   for (std::size_t index = 0; index < expected.size(); ++index)
     EXPECT_STREQ(toString(static_cast<selectResult>(index)), expected[index]);
 }

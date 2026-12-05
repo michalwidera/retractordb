@@ -269,10 +269,16 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
   bool loopFailed = false;
   // Czy w oknie gnuplota sa wiersze, ktorych zaden kadr jeszcze nie pokazal.
   bool gnuplotFramePending = false;
+  auto lastGnuplotFrame    = std::chrono::steady_clock::now();
 
   // Hak testu it_select_loop_failure, ta sama droga co RDB_FAULT_SHOW po stronie serwera.
   // Wymusza wyjatek w petli renderowania przy pierwszym elemencie strumienia.
   const bool faultRender = std::getenv("RDB_FAULT_RENDER") != nullptr;
+  // Hak testu it_xqry_client_dropped (#659): jednorazowy zastoj petli renderowania przy pierwszym
+  // elemencie, dluzszy niz zapas kolejek. Bufor potoku do odbiorcy i kolejka SPSC pochlanialy
+  // zastoj wolnego czytelnika, zanim serwer zdazyl odciac klienta.
+  const char *faultStall = std::getenv("RDB_FAULT_RENDER_STALL_MS");
+  int faultStallMs       = faultStall != nullptr ? std::atoi(faultStall) : 0;
 
   ptree e_value;
   try {
@@ -295,6 +301,10 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
         for (auto &[w, k] : streamTable)
           if (w == streamN) {
             if (faultRender) throw std::runtime_error("RDB_FAULT_RENDER: wstrzyknieta awaria petli renderowania");
+            if (faultStallMs > 0) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(faultStallMs));
+              faultStallMs = 0;
+            }
             const int count = std::stoi(e_value.get("count", ""));
             if (outputFormatMode == formatMode::RAW)
               Formatter::renderRaw(e_value, count, nullmap, vm.contains("null"));
@@ -303,6 +313,12 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
             else if (outputFormatMode == formatMode::GNUPLOT) {
               formatter_->pushGnuplot(e_value, count, nullmap, gnuplotDim);
               gnuplotFramePending = true;
+              // Kolejka, ktora nie pustoszeje, nie moze wstrzymac kadrow na zawsze (#659).
+              if (const auto now = std::chrono::steady_clock::now(); now - lastGnuplotFrame >= kGnuplotMaxFrameInterval) {
+                formatter_->emitGnuplot(schema);
+                gnuplotFramePending = false;
+                lastGnuplotFrame    = now;
+              }
             } else if (outputFormatMode == formatMode::GRAPHITE)
               Formatter::renderGraphite(e_value, nullmap, input, schema);
             else if (outputFormatMode == formatMode::INFLUXDB)
@@ -326,6 +342,7 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
       if (gnuplotFramePending) {
         formatter_->emitGnuplot(schema);
         gnuplotFramePending = false;
+        lastGnuplotFrame    = std::chrono::steady_clock::now();
       }
       std::this_thread::sleep_for(ipc::kQueuePollInterval);
       if (++noDataCounter > serverNoDataTimeoutMs_) {
@@ -379,9 +396,35 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
   }
   if (serverWentSilent) {
     SPDLOG_ERROR("stream '{}' went silent for {} ms after {} element(s)", input, serverNoDataTimeoutMs_, rendered);
-    return selectResult::serverNoResponse;
+    return silenceVerdict();
   }
   return selectResult::ok;
+}
+
+// Cisza po danych ma trzy przyczyny i trzy rozne naprawy (#659, kierunek B). Do 2026-12-05 kazda
+// konczyla sie zdaniem "server did not answer within the timeout": takze klient odciety przez
+// zywy serwer za powolny odbior, ktory przez minute rysowal zalegle dane i obciazal serwer.
+// Odpowiedzi na komendy ida wspolnym segmentem, nie kolejka klienta, wiec 'hello' dziala
+// takze po odcieciu. O odcieciu mowi brak nazwy kolejki: serwer kasuje ja przy wypisaniu.
+selectResult qry::silenceVerdict() {
+  // netClient rzuca, gdy obiektow IPC serwera juz nie ma (serwer zamkniety albo posprzatany po nim):
+  // to tez serwer, ktory nie odpowiada, a nie awaria klienta.
+  bool alive = false;
+  try {
+    alive = serverVerdict(netClient("hello", "")) == "world";
+  } catch (const std::exception &e) {
+    SPDLOG_ERROR("'hello' after the silence failed: {}", e.what());
+  }
+  if (!alive) {
+    SPDLOG_ERROR("server did not answer 'hello' after the silence");
+    return selectResult::serverNoResponse;
+  }
+  if (transport_->responseQueueGone()) {
+    SPDLOG_ERROR("server is alive but removed this client's response queue: the client did not keep up with the stream");
+    return selectResult::clientDropped;
+  }
+  SPDLOG_ERROR("server is alive and this client is still subscribed; the stream produced nothing");
+  return selectResult::streamSilent;
 }
 
 const char *toString(selectResult result) {
@@ -402,6 +445,10 @@ const char *toString(selectResult result) {
       return "server is shutting down";
     case selectResult::renderFailed:
       return "select loop failed in the client; reason in the client log";
+    case selectResult::clientDropped:
+      return "server dropped this client: it did not keep up with the stream";
+    case selectResult::streamSilent:
+      return "stream delivered nothing within the timeout; the server is alive";
   }
   return "unknown";
 }
