@@ -352,7 +352,7 @@ if [ "$run_tests" = "1" ]; then
   # .circleci/config.yml), zeby CircleCI pokazywal wyniki macOS w tej samej
   # zakladce, a nie tylko jako dziennik. Lokalnie to jeden plik wiecej w katalogu
   # budowy i nic poza tym. Powtorka nieudanych nizej junita NIE nadpisuje.
-  ( cd "$build_dir" && ctest --output-on-failure -j "$jobs" -LE valgrind --output-junit test_results.xml ) 2>&1 |
+  ( cd "$build_dir" && ctest --output-on-failure -j "$jobs" -LE 'valgrind|api' --output-junit test_results.xml ) 2>&1 |
     tee -a "$log_file"
   ctest_status=${PIPESTATUS[0]}
   if [ "$ctest_status" -ne 0 ]; then
@@ -368,13 +368,9 @@ if [ "$run_tests" = "1" ]; then
   else
     note "-- OK: ctest"
   fi
-  # `ninja test-api` - JEDYNE wejscie do testow klienta C++ z api/. Cele z tego
-  # katalogu sa EXCLUDE_FROM_ALL, a same testy maja etykiete `api`, ktora zwykly
-  # przebieg odfiltrowuje: st_api_fake i st_api_real raportuja sie wtedy jako
-  # POMINIETE i latwo to przeoczyc w wierszu "100% tests passed". Tymczasem to
-  # wlasnie api/cpp/src/client.cpp dostal na Darwinie zamienniki pipe2() oraz
-  # environ - jedyny kod pisany pod ten system, ktory bez tego etapu nie zostalby
-  # nawet SKOMPILOWANY, nie mowiac o uruchomieniu.
+  # Zwykly przebieg odfiltrowuje etykiete `api`, bo klient testowy jest
+  # EXCLUDE_FROM_ALL. Target test-api buduje go przed st_api_fake i st_api_real,
+  # ktore sprawdzaja tez darwinowe zamienniki pipe2() oraz environ.
   stage "cmake build test-api (klient C++ + ctest -L api)" \
     cmake --build "$build_dir" --parallel "$jobs" --target test-api
 
