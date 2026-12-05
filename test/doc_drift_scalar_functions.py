@@ -15,6 +15,9 @@ Porownanie jest na pisowni KANONICZNEJ, nie na nazwie zlozonej do malych liter. 
 zapisuje do planu wlasnie postac kanoniczna, dokumentacja obiecuje to czytelnikowi wprost,
 wiec `sqrt` w tabeli zamiast `Sqrt` jest dryftem, a nie drobiazgiem typograficznym.
 
+Skrot z pola `.alias` (`int` dla `to_integer`) to druga pisownia, ktora parser przyjmuje, wiec
+dokumentacja moze go wymienic obok nazwy kanonicznej. Wymagana jest tylko nazwa kanoniczna.
+
 Uzycie:
     doc_drift_scalar_functions.py <rqlFunctions.hpp> <etykieta>=<plik.md> [...]
 """
@@ -25,6 +28,8 @@ import sys
 
 # `.canonical = "Sqrt"` - pole wyliczane wprost w kRqlFunctions, jeden wpis na linie.
 CANONICAL = re.compile(r'\.canonical\s*=\s*"([^"]+)"')
+# `.alias = "int"` - skrot nazwy, ta sama tabela; wpis bywa lamany na kilka linii.
+ALIAS = re.compile(r'\.alias\s*=\s*"([^"]+)"')
 
 # Naglowki tabeli funkcji w obu jezykach. Tabela jest rozpoznawana po naglowku, a nie po
 # pozycji w pliku, zeby przestawienie rozdzialow nie unieruchamialo tej kontroli.
@@ -69,6 +74,7 @@ def main() -> int:
 
     header = pathlib.Path(sys.argv[1])
     expected = canonical_names(header)
+    aliases = ALIAS.findall(header.read_text(encoding="utf-8"))
     duplicates = {name for name in expected if expected.count(name) > 1}
     problems: list[str] = []
 
@@ -85,7 +91,7 @@ def main() -> int:
             continue
 
         missing = [name for name in expected if name not in found]
-        extra = [name for name in found if name not in expected]
+        extra = [name for name in found if name not in expected and name not in aliases]
         if missing:
             problems.append(f"{label}: funkcje silnika nieopisane w dokumentacji: {', '.join(missing)}")
         if extra:
