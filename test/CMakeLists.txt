@@ -139,6 +139,12 @@ add_test(
     ${CMAKE_SOURCE_DIR}/src/rdb/lib/DESC.g4
     ${CMAKE_SOURCE_DIR}/src/retractor/lib/RQL.g4)
 
+# Profile scripts/test-ci.sh odwzorowuja joby .circleci/config.yml (#665, A4):
+# pokrycie instancji, executor, kroki, flagi, ctest, srodowisko i artefakty.
+add_test(NAME ci_mirror_guard
+         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/ci_mirror_guard.py
+                 ${CMAKE_SOURCE_DIR})
+
 # Dryft wobec dowodow Lean (math_proofs). Wartosci sprawdza ut_proofOracle na
 # tablicach z proofOracle.hpp; ten test pilnuje, ze kazde twierdzenie z Profs ma
 # wiersz w proof_manifest.tsv i ze tablice nie sa starsze od dowodow. Czyta

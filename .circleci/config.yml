@@ -766,7 +766,7 @@ jobs:
       # bez tego nieudany przebieg nie zostawia ani logow builda profili, ani
       # katalogu roboczego bramki.
       - store_artifacts:
-          path: build/Release/test/research_gate/gate-work
+          path: build/Release/research-gate-work/gate-work
           destination: research-gate
           when: always
       - store_artifacts:

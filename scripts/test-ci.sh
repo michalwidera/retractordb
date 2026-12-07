@@ -16,8 +16,9 @@
 # i narzedzie budowy sa wiec wlasnosciami profilu - patrz sekcja nizej.
 #
 # ZRODLEM PRAWDY POZOSTAJE .circleci/config.yml. Kazdy profil nizej jest recznym
-# odwzorowaniem jednego joba i przy zmianie tamtego pliku trzeba go poprawic -
-# nie ma mechanizmu, ktory by to zrobil sam.
+# odwzorowaniem jednego joba; rozjazd (instancja bez profilu, kroki, flagi,
+# ctest, srodowisko, artefakty) oblewa test ci_mirror_guard
+# (test/ci_mirror_guard.py).
 #
 # Uruchamiac z dowolnego katalogu; drzewo zrodlowe wynika ze sciezki skryptu.
 
@@ -427,13 +428,13 @@ prep_env() {
 }
 
 conan_install() {
-    step "Conan install ($build_type)"
+    step "Conan install (project dependencies)"
     conan source .
     conan install . -s build_type="$build_type" --build missing
 }
 
 conan_build() {
-    step "Conan build ($build_type, $build_tool)"
+    step "Conan build ($build_tool)"
     conan build . -s build_type="$build_type" --build missing
     (cd "build/$build_type" && "$build_tool" install)
 }
@@ -621,12 +622,14 @@ case "$profile" in
         prep_env
         conan_install
         ablation_build OFF OFF OFF OFF OFF OFF
+        smoke_test
         run_tests || status=$?
         ;;
     ablation-probe-on)
         prep_env
         conan_install
         ablation_build ON ON ON ON ON ON
+        smoke_test
         run_tests || status=$?
         ;;
     gate)
@@ -671,7 +674,7 @@ if [ "$profile" = "nightly-sanitize" ]; then
     copy_out "$work_dir/build/sanitizer-logs"
 fi
 if [ "$profile" = "gate" ]; then
-    copy_out "$work_dir/build/research-gate-work"
+    copy_out "$work_dir/build/Release/research-gate-work/gate-work"
     copy_out "$work_dir/build/gate-profiles-logs"
 fi
 
