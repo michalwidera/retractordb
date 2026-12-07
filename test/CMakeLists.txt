@@ -99,6 +99,15 @@ add_test(NAME exception_mode_guard
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/exception_mode_guard.py
                  ${CMAKE_BINARY_DIR})
 
+# Straznicy regul repozytorium (#665, A1): reguly, ktore dotad staly tylko w
+# prozie instrukcji dla agentow - galaz platformowa przez RDB_HAS_*, naglowki
+# C++, compare.sh, przestarzale RQL (zapadka), bez Haiku, DISABLED tylko pod
+# ablacja, function_call bez COMMA, nazwy funkcji poza tokenami leksera. Czyta
+# drzewo zrodlowe; samotest wewnatrz skryptu.
+add_test(NAME rule_guards
+         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/rule_guards.py
+                 ${CMAKE_SOURCE_DIR})
+
 # Dryft wobec dowodow Lean (math_proofs). Wartosci sprawdza ut_proofOracle na
 # tablicach z proofOracle.hpp; ten test pilnuje, ze kazde twierdzenie z Profs ma
 # wiersz w proof_manifest.tsv i ze tablice nie sa starsze od dowodow. Czyta
