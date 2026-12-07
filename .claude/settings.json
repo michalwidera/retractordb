@@ -13,6 +13,10 @@
       "Bash(cmake-format --check *)",
       "Bash(scripts/hygiene-check.sh)",
       "Bash(scripts/hygiene-check.sh *)",
+      "Bash(scripts/pre-handoff.py)",
+      "Bash(scripts/pre-handoff.py *)",
+      "Bash(scripts/ablation-floor.sh)",
+      "Bash(scripts/ablation-floor.sh *)",
       "Bash(cmp *)",
       "Bash(readlink *)",
       "Bash(git grep *)",
@@ -37,6 +41,11 @@
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/plan-guard.sh\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/session-context.py\"",
+            "timeout": 20
           }
         ]
       }
@@ -54,6 +63,37 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/engine-word-guard.py\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/git-guard.py\"",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/one-build-guard.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/watermark-strict.py\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/tool-count.py\"",
+            "timeout": 5
           }
         ]
       }

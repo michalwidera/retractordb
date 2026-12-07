@@ -50,4 +50,4 @@ Local notebooks:
 - [j1_engine.ipynb](notebooks/j1_engine.ipynb): execution, NumPy, DLPack and recompilation.
 - [colab_quickstart.ipynb](notebooks/colab_quickstart.ipynb): wheel installation and optional CPU/CUDA training; follow its wheel and source-revision setup instructions.
 
-See [type declarations](retractordb/_core.pyi) and [Python array/window helpers](retractordb/engine.py) for implementation details. Repository build and test rules are in [CLAUDE.md](../../CLAUDE.md).
+See [type declarations](retractordb/_core.pyi) and [Python array/window helpers](retractordb/engine.py) for implementation details. Building and testing the repository is described in [CONTRIBUTING.md](../../CONTRIBUTING.md#building-and-testing).

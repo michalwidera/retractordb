@@ -16,6 +16,27 @@ file(
   DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/..
   PATTERN "CMakeLists.txt" EXCLUDE)
 
+# Manifest SHA-256 zrodel test/IntegrationTest/ z chwili kopiowania - tylko
+# kopie tego katalogu czytaja testy z oprawa it_provenance. Oprawa
+# (provenance_guard.py) porownuje z nim biezace zrodla i odmawia testow
+# integracyjnych, gdy kopia jest stara. Kopii z manifestem nie porownuje, bo
+# testy nadpisuja i kasuja wlasne kopie. Brak python3 zostawia manifest
+# niezapisany, a straznik zglasza to jawnie.
+set(IT_PROVENANCE_MANIFEST ${CMAKE_CURRENT_BINARY_DIR}/.provenance-manifest)
+find_program(RDB_TEST_PYTHON3 python3)
+if(RDB_TEST_PYTHON3)
+  execute_process(
+    COMMAND ${RDB_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/provenance_guard.py
+            --write-manifest ${CMAKE_SOURCE_DIR} ${IT_PROVENANCE_MANIFEST}
+    RESULT_VARIABLE _it_manifest_rc)
+  if(NOT _it_manifest_rc EQUAL 0)
+    message(
+      WARNING "provenance_guard: manifest kopii test/ nie zostal zapisany")
+  endif()
+else()
+  message(WARNING "python3 not found - integration tests will refuse to run")
+endif()
+
 file(
   GLOB V_GLOB
   LIST_DIRECTORIES true
@@ -98,6 +119,46 @@ add_test(NAME embedding_boundary
 add_test(NAME exception_mode_guard
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/exception_mode_guard.py
                  ${CMAKE_BINARY_DIR})
+
+# Straznicy regul repozytorium (#665, A1): reguly, ktore dotad staly tylko w
+# prozie instrukcji dla agentow - galaz platformowa przez RDB_HAS_*, naglowki
+# C++, compare.sh, przestarzale RQL (zapadka), bez Haiku, DISABLED tylko pod
+# ablacja, function_call bez COMMA, nazwy funkcji poza tokenami leksera. Czyta
+# drzewo zrodlowe; samotest wewnatrz skryptu.
+add_test(NAME rule_guards
+         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/rule_guards.py
+                 ${CMAKE_SOURCE_DIR})
+
+# Pliki .antlr/ sa wynikiem gramatyk, nie edycji recznej (#665, A3): ANTLR z tej
+# samej Javy i jara co cele descgrammar/rqlgrammar generuje do katalogu
+# tymczasowego, a skrypt porownuje wynik bajtowo z .antlr/.
+add_test(
+  NAME antlr_regen_guard
+  COMMAND
+    python3 ${CMAKE_CURRENT_SOURCE_DIR}/antlr_regen_guard.py ${javaPath}/java
+    ${antlr4Path}/res/antlr-complete.jar
+    ${CMAKE_SOURCE_DIR}/src/rdb/lib/DESC.g4
+    ${CMAKE_SOURCE_DIR}/src/retractor/lib/RQL.g4)
+
+# Profile scripts/test-ci.sh odwzorowuja joby .circleci/config.yml (#665, A4):
+# pokrycie instancji, executor, kroki, flagi, ctest, srodowisko i artefakty.
+add_test(NAME ci_mirror_guard
+         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/ci_mirror_guard.py
+                 ${CMAKE_SOURCE_DIR})
+
+# Hooki sesji agenta (.claude/hooks) i scripts/pre-handoff.py (#665, etap B):
+# reguly gita, jeden build naraz, stan na starcie sesji, licznik wywolan,
+# kontrole przed handoffem. W sesjach dzialaja tylko u agenta, ale ich logika
+# biegnie tutaj, takze w CI. Skan znakow wodnych (B1) potrzebuje
+# watermarks-remover, ktorego CI nie ma - bez niego SKIP.
+add_test(NAME claude_hooks-selftest
+         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/claude_hooks_selftest.py
+                 ${CMAKE_SOURCE_DIR})
+add_test(NAME claude_hooks-watermark-selftest
+         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/claude_hooks_selftest.py
+                 ${CMAKE_SOURCE_DIR} --watermark)
+set_tests_properties(claude_hooks-watermark-selftest PROPERTIES SKIP_RETURN_CODE
+                                                                77)
 
 # Dryft wobec dowodow Lean (math_proofs). Wartosci sprawdza ut_proofOracle na
 # tablicach z proofOracle.hpp; ten test pilnuje, ze kazde twierdzenie z Profs ma

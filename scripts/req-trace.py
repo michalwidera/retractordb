@@ -7,12 +7,18 @@ Wymaganie to punkt bloku "... powinna:" w src/ lub api/, zaczynajacy sie od ID z
 
 ID: czlony malymi literami, cyframi i '-' rozdzielone kropka, pierwszy zaczyna sie od litery,
 co najmniej dwa czlony; wersja ~N rosnie, gdy zmienia sie sens wymagania (nie przy poprawce
-redakcyjnej). Test pokrywajacy wymaganie deklaruje to komentarzem na poczatku linii, w C++
-na poczatku ciala TEST, w Pythonie i bashu na poczatku funkcji testu albo pliku, w CMake
-bezposrednio nad add_test testu integracyjnego:
+redakcyjnej). ID zmigrowane 2026-10-17 maja postac <plik>.<symbol>.<n>~1; nowy punkt bierze
+nastepne wolne <n> swojego bloku, istniejacego ID nigdy sie nie przenumerowuje. Test pokrywajacy
+wymaganie deklaruje to komentarzem na poczatku linii, w C++ na poczatku ciala TEST (albo tuz nad
+static_assert), w Pythonie i bashu na poczatku funkcji testu albo pliku (run.sh, verify*.py),
+w CMake bezposrednio nad add_test testu integracyjnego:
 
     // covers: svc.write.empty-content~1, svc.write.tmp-rename~1
     # covers: xtrdb.command.usage~1
+
+W CMake linia `covers:` otwiera blok komentarza: .cmake-format.yaml zostawia doslownie blok, ktory
+sie od niej zaczyna; postawiona pod proza zostalaby zawinieta razem z nia i stracila znacznik.
+Linia "///   Zakres testow: ..." niesie proze o tym, czego testy siegaja, i nie jest sprawdzana.
 
 Blok trwa od linii konczacej sie "powinna:" (powinien, powinno, powinny, powinni) do pierwszej
 linii, ktora nie jest komentarzem ///; strefa punktu siega do nastepnego punktu. Linia strefy

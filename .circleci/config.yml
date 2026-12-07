@@ -474,7 +474,7 @@ commands:
           command: |
             export PATH="$HOME/.local/bin:$PATH"
             ( cd build/<< parameters.build_type >>/test \
-              && ctest -j "<< parameters.ctest_jobs >>" -V -LE valgrind << parameters.ctest_args >> --output-junit test_results.xml ) && rc=0 || rc=$?
+              && ctest -j "<< parameters.ctest_jobs >>" -V -LE 'valgrind|api' << parameters.ctest_args >> --output-junit test_results.xml ) && rc=0 || rc=$?
             python3 scripts/collect-test-failures.py build/<< parameters.build_type >> --ctest-status "$rc"
             exit "$rc"
       - store_test_results:
@@ -490,6 +490,15 @@ commands:
           when: always
           path: build/<< parameters.build_type >>/test-failure-report
           destination: test-failure-report
+      # Testy api osobno: klient testowy jest EXCLUDE_FROM_ALL, a CTest >= 4.5 (cmake z
+      # pip w jobach make) daje dla niezbudowanego $<TARGET_FILE:test_api_client> "Not
+      # Run" zamiast pominiecia przez SKIP_RETURN_CODE 77. Target test-api buduje
+      # klienta i uruchamia `ctest -L api` - jak scripts/macos-build.sh od 1559413f.
+      - run:
+          name: API client tests
+          command: |
+            export PATH="$HOME/.local/bin:$PATH"
+            cmake --build build/<< parameters.build_type >> --target test-api
   run-valgrind:
     steps:
       - run:
@@ -766,7 +775,7 @@ jobs:
       # bez tego nieudany przebieg nie zostawia ani logow builda profili, ani
       # katalogu roboczego bramki.
       - store_artifacts:
-          path: build/Release/test/research_gate/gate-work
+          path: build/Release/research-gate-work/gate-work
           destination: research-gate
           when: always
       - store_artifacts:

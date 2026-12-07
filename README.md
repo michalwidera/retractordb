@@ -52,7 +52,7 @@ For local examples, see [RQL plans](examples/) and [Python notebooks](api/python
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [CLAUDE.md](CLAUDE.md) for repository build, test and collaboration rules. Release packaging is documented in [scripts/release_package/README.md](scripts/release_package/README.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [building and testing](CONTRIBUTING.md#building-and-testing), and [CLAUDE.md](CLAUDE.md) for the collaboration rules binding coding agents. Release packaging is documented in [scripts/release_package/README.md](scripts/release_package/README.md).
 
 ## License and author
 

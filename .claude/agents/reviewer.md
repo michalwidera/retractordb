@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Niezależny przegląd gotowego diffu pod kątem reguł repozytorium i zatwierdzonego planu (Sonnet) - edycje chirurgiczne, osierocony kod, kolejność includów, pułapka średnika w add_test, compare.sh, rozdział kształtu i wartości przy ablacji, embargo korpusu. Tylko na prośbę człowieka. Tylko odczyt.
+description: Niezależny przegląd gotowego diffu pod kątem reguł repozytorium i zatwierdzonego planu (Sonnet) - edycje chirurgiczne, osierocony kod, kolejność includów, rozdział kształtu i wartości przy ablacji, embargo korpusu. Tylko na prośbę człowieka. Tylko odczyt.
 model: sonnet
 effort: high
 tools: Read, Bash
@@ -16,12 +16,10 @@ Mark each item `OK`, `FINDING` or `N/A`.
 
 1. **Plan** - every changed file is in the plan's file list, nothing the plan required is missing, and nothing goes beyond the goal (*Code Guidelines* 3 in `CLAUDE.md`).
 2. **Orphans** - imports, variables, functions and files made unused by this diff are removed; pre-existing dead code is untouched (*Code Guidelines* 4).
-3. **Style** - include blocks and their order, C++ headers instead of C headers, source comments in Polish, ASCII hyphen in repository text, one paragraph per line in Markdown. Skip what `ninja cformat` already enforces.
-4. **Tests** (when `test/` or CMake changed; read `test/CLAUDE.md`) - no semicolon inside an `add_test` `-c` argument, output compared through `compare.sh` rather than `cmake -E compare_files`, an entry that asserts both that a pass fired and the computed value is split, and `DISABLED` / `WILL_FAIL` appear only as *Ablation floor* in `CLAUDE.md` allows.
-5. **Platform** - new platform code branches on `RDB_HAS_*`, never on `__APPLE__` or another OS macro.
-6. **Grammar** - generated ANTLR files are not edited by hand, and RQL function arguments use no `COMMA` (`src/retractor/lib/CLAUDE.md`).
-7. **Embargo** - nothing from `paper-arXiv/usecases` (plan text, generated data, generator source, README prose) has entered the repository.
-8. **Correctness** - anything in the changed lines that looks like a defect.
+3. **Style** - include blocks and their order, source comments in Polish, one paragraph per line in Markdown. The rest of the style, the test-harness rules, platform macros and the grammar are checked by `ninja cformat`, `rule_guards` and the other `ctest` guards - do not re-check them.
+4. **Tests** (when `test/` changed; read `test/CLAUDE.md`) - an entry that asserts both that a pass fired and the computed value is split.
+5. **Embargo** - nothing from `paper-arXiv/usecases` (plan text, generated data, generator source, README prose) has entered the repository.
+6. **Correctness** - anything in the changed lines that looks like a defect.
 
 ## Report
 

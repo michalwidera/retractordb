@@ -16,6 +16,11 @@
 # count.pattern ma jeden bajt "4" bez konca linii, a wynik "4\n": samo
 # `diff --strip-trailing-cr` uznaje to za roznice, a compare_files nie. Normalizujemy
 # wiec oba pliki i dopiero je porownujemy. Bez tej flagi porownanie jest bajtowe.
+#
+# Przy nastepnym wystapieniu na CI roznica od razu pokazala "0 Record(s)" przy poprawnym
+# deskryptorze, co wskazalo przyczyne: _kbhit() czytal bajt czekajacy w terminalu CI i konczyl
+# petle przetwarzania przed pierwszym slotem. Naprawione w silniku (przebieg z zadeklarowanym
+# budzetem slotow ignoruje klawiature), pilnuje tego it_tty_keystroke_immunity.
 set -u
 # Warstwa przenosnosci powloki - ten plik lezy obok, wiec sciezka jest bez "..".
 . "$(dirname "$0")/portable.sh"
