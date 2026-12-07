@@ -481,9 +481,13 @@ run_tests() {
     step "Integration & Unit test"
     local rc=0
     (cd "build/$build_type/test" && script -qefc \
-        "ctest -j $ctest_jobs -V -LE valgrind $ctest_args --output-junit test_results.xml" /dev/null < /dev/null) || rc=$?
+        "ctest -j $ctest_jobs -V -LE 'valgrind|api' $ctest_args --output-junit test_results.xml" /dev/null < /dev/null) || rc=$?
     python3 scripts/collect-test-failures.py "build/$build_type" --ctest-status "$rc"
-    return "$rc"
+    [ "$rc" -eq 0 ] || return "$rc"
+
+    # Odpowiednik kroku `API client tests` z config.yml (testy api poza glownym ctest).
+    step "API client tests"
+    cmake --build "build/$build_type" --target test-api
 }
 
 # Osobny przebieg pamieciowy tylko dla Debug w manual-nightly-full.
