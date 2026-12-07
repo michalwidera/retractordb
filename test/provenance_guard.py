@@ -10,7 +10,8 @@ oba po cichu testuja cos innego niz biezace zrodla:
     konfiguracji all-off (#328);
   - kopia Release w ~/.local/bin wywracala testy markerow INFO (service_idle), a objaw
     wygladal jak regresja silnika;
-  - zmieniony `.rql`, `.sh` albo plik danych w `test/` nie trafia do kopii bez `cmake .`.
+  - zmieniony `.rql`, `.sh` albo plik danych w `test/IntegrationTest/` nie trafia do kopii
+    bez `cmake .`.
 
 Ten skrypt jest oprawa FIXTURES_SETUP `it_provenance`, ktorej wymaga kazdy test z makra
 `add_test` drzewa IntegrationTest. Gdy odmawia, CTest nie uruchamia testow integracyjnych
@@ -22,13 +23,16 @@ Kontrole:
   1. programy - kazdy program rozwiazany przez PATH tego procesu jest bajtowo rowny celowi
      tego drzewa. CTest daje straznikowi to samo ENVIRONMENT_MODIFICATION co testom
      (katalog instalacji dopisany na koniec PATH), wiec straznik widzi ich PATH.
-  2. kopia test/ - biezace zrodla `test/` zgadzaja sie z manifestem SHA-256 zapisanym przy
-     konfiguracji, w chwili kopiowania. Porownanie kopii ze zrodlem nie wystarcza: testy
-     nadpisuja i kasuja wlasne kopie (pomiar 2026-12-07 po pelnym `ninja test`: piec plikow,
-     m.in. sledzony issue96_no_substrat_reduction/out-compile.txt), wiec od drugiego przebiegu
-     bylby to falszywy alarm. Zbior plikow jest ten sam co w rule_guards.py: widoczne dla gita
-     (sledzone i niesledzone nieignorowane), bez CMakeLists.txt, ktorych konfiguracja nie
-     kopiuje.
+  2. kopia test/IntegrationTest/ - biezace zrodla tego katalogu zgadzaja sie z manifestem
+     SHA-256 zapisanym przy konfiguracji, w chwili kopiowania. Porownanie kopii ze zrodlem
+     nie wystarcza: testy nadpisuja i kasuja wlasne kopie (pomiar 2026-12-07 po pelnym
+     `ninja test`: piec plikow, m.in. sledzony issue96_no_substrat_reduction/out-compile.txt),
+     wiec od drugiego przebiegu bylby to falszywy alarm. Pliki wybiera ta sama funkcja co
+     w rule_guards.py: widoczne dla gita (sledzone i niesledzone nieignorowane), bez
+     CMakeLists.txt, ktorych konfiguracja nie kopiuje. Tylko ten katalog: testy z oprawa
+     czytaja wylacznie jego kopie (pozostale pliki `test/` - `valgrind.supp`, ten skrypt -
+     wolaja ze zrodel), a manifest calego `test/` zatrzymywal je do `cmake .` po kazdej
+     zmianie testu jednostkowego (#665, A5).
 
 Samotest idzie pierwszy: straznik, ktory nie umie oblac, niczego nie pilnuje.
 
@@ -51,7 +55,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 from rule_guards import list_files  # noqa: E402
 
-TREE = "test/"
+TREE = "test/IntegrationTest/"
 
 
 def digest(path: Path) -> str:
@@ -137,15 +141,20 @@ def selftest() -> list[str]:
         expect("program/brak celu", check_program("xretractor", work / "nie-ma", str(same)), True)
 
         root = work / "repo"
-        (root / "test" / "x").mkdir(parents=True)
-        (root / "test" / "x" / "data.txt").write_text("1\n")
-        (root / "test" / "x" / "CMakeLists.txt").write_text("add_test()\n")
+        it_dir, unit_dir = root / "test" / "IntegrationTest" / "x", root / "test" / "UnitTest"
+        it_dir.mkdir(parents=True)
+        unit_dir.mkdir(parents=True)
+        (it_dir / "data.txt").write_text("1\n")
+        (it_dir / "CMakeLists.txt").write_text("add_test()\n")
+        (unit_dir / "test_x.cpp").write_text("1\n")
         manifest = work / "manifest"
         write_manifest(root, manifest)
         expect("manifest/zapis i odczyt", check_copy(read_manifest(manifest), test_sources(root)), False)
-        if "test/x/CMakeLists.txt" in read_manifest(manifest):
+        if "test/IntegrationTest/x/CMakeLists.txt" in read_manifest(manifest):
             failures.append("samotest manifest: CMakeLists.txt w manifescie, a konfiguracja go nie kopiuje")
-        (root / "test" / "x" / "data.txt").write_text("2\n")
+        (unit_dir / "test_x.cpp").write_text("2\n")
+        expect("manifest/zmiana poza IntegrationTest", check_copy(read_manifest(manifest), test_sources(root)), False)
+        (it_dir / "data.txt").write_text("2\n")
         expect("manifest/zmiana na dysku", check_copy(read_manifest(manifest), test_sources(root)), True)
     return failures
 
@@ -167,7 +176,7 @@ def main(argv: list[str]) -> int:
     root, manifest = Path(argv[0]).resolve(), Path(argv[1])
     problems = []
     if not manifest.is_file():
-        problems.append(f"{manifest}: brak manifestu kopii test/ - konfiguracja go nie zapisala "
+        problems.append(f"{manifest}: brak manifestu kopii test/IntegrationTest/ - konfiguracja go nie zapisala "
                         "(brak python3 przy `cmake`?); uruchom `cmake .`")
     else:
         problems += check_copy(read_manifest(manifest), test_sources(root))
@@ -180,7 +189,7 @@ def main(argv: list[str]) -> int:
         print("provenance_guard: ODMOWA - testy integracyjne sprawdzalyby nie te binarki albo nie te dane:")
         print("\n".join(f"  {p}" for p in problems))
         return 1
-    print(f"provenance_guard: samotest, kopia test/ i {len(argv) - 2} programy - zgodne z tym drzewem")
+    print(f"provenance_guard: samotest, kopia test/IntegrationTest/ i {len(argv) - 2} programy - zgodne z tym drzewem")
     return 0
 
 

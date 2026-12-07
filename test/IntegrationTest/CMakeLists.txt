@@ -270,9 +270,9 @@ endforeach()
 # Straznik pochodzenia (#665, A2): oprawa SETUP it_provenance, ktorej wymaga
 # kazdy test z makra add_test. Odmawia, gdy program wolany gola nazwa nie jest
 # bajtowo celem TEGO drzewa (floor ablacji bez prefiksu PATH - #328, kopia
-# Release w ~/.local/bin - service_idle) albo gdy zrodla test/ zmienily sie po
-# konfiguracji, a kopia w buildzie jest stara. PATH ten sam co w makrze:
-# straznik ma widziec dokladnie to, co zobacza testy. Rejestracja przez
+# Release w ~/.local/bin - service_idle) albo gdy zrodla test/IntegrationTest/
+# zmienily sie po konfiguracji, a kopia w buildzie jest stara. PATH ten sam co w
+# makrze: straznik ma widziec dokladnie to, co zobacza testy. Rejestracja przez
 # _add_test, bo makro dokladaloby oprawie wymaganie samej siebie.
 _add_test(
   NAME
