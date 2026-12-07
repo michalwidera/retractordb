@@ -160,6 +160,8 @@ macro(add_test)
         PROPERTIES
           RUN_SERIAL
           TRUE
+          FIXTURES_REQUIRED
+          it_provenance
           ENVIRONMENT_MODIFICATION
           "PATH=path_list_append:${CMAKE_INSTALL_PREFIX}/bin;XDG_CONFIG_HOME=set:${CMAKE_CURRENT_BINARY_DIR}/.config;RDB_SANITIZE=set:${RDB_SANITIZE}"
       )
@@ -188,13 +190,17 @@ macro(add_test)
       # wymagajacych tej oprawy, wiec kasowanie segmentow puli nie ma jak trafic
       # w biegnaca instancje. Oprawa nie ma czesci SETUP -- pule zaklada sam
       # start pierwszego serwera.
+      #
+      # Druga oprawa, it_provenance, jest tylko czescia SETUP: straznik
+      # pochodzenia (nizej) biegnie przed testem i przy odmowie zostawia go jako
+      # Not Run. Wymaga jej takze galaz IT_NO_NAMESPACE.
       set_tests_properties(
         ${_it_test_name}
         PROPERTIES
           RESOURCE_LOCK
           ${_it_namespace}
           FIXTURES_REQUIRED
-          it_namespace_pool
+          "it_namespace_pool;it_provenance"
           ENVIRONMENT
           "RDB_NAMESPACE=${_it_namespace};TMPDIR=${_it_tmpdir}"
           ENVIRONMENT_MODIFICATION
@@ -260,6 +266,31 @@ foreach(item ${V_GLOB})
     add_subdirectory(${item})
   endif()
 endforeach()
+
+# Straznik pochodzenia (#665, A2): oprawa SETUP it_provenance, ktorej wymaga
+# kazdy test z makra add_test. Odmawia, gdy program wolany gola nazwa nie jest
+# bajtowo celem TEGO drzewa (floor ablacji bez prefiksu PATH - #328, kopia
+# Release w ~/.local/bin - service_idle) albo gdy zrodla test/ zmienily sie po
+# konfiguracji, a kopia w buildzie jest stara. PATH ten sam co w makrze:
+# straznik ma widziec dokladnie to, co zobacza testy. Rejestracja przez
+# _add_test, bo makro dokladaloby oprawie wymaganie samej siebie.
+_add_test(
+  NAME
+  it_provenance_guard
+  WORKING_DIRECTORY
+  ${CMAKE_CURRENT_BINARY_DIR}
+  COMMAND
+  python3
+  ${CMAKE_CURRENT_SOURCE_DIR}/../provenance_guard.py
+  ${CMAKE_SOURCE_DIR}
+  ${IT_PROVENANCE_MANIFEST}
+  xretractor=$<TARGET_FILE:xretractor>
+  xqry=$<TARGET_FILE:xqry>
+  xtrdb=$<TARGET_FILE:xtrdb>)
+set_tests_properties(
+  it_provenance_guard
+  PROPERTIES FIXTURES_SETUP it_provenance ENVIRONMENT_MODIFICATION
+             "PATH=path_list_append:${CMAKE_INSTALL_PREFIX}/bin")
 
 # Zwrot pamieci dzielonej zajetej przez pule po zwyklych testach integracyjnych.
 # Ten test pozostaje w normalnym zestawie: po przebiegu serwerow segmenty

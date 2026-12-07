@@ -16,6 +16,26 @@ file(
   DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/..
   PATTERN "CMakeLists.txt" EXCLUDE)
 
+# Manifest SHA-256 zrodel test/ z chwili kopiowania. Oprawa it_provenance
+# (provenance_guard.py) porownuje z nim biezace zrodla i odmawia testow
+# integracyjnych, gdy kopia jest stara. Kopii z manifestem nie porownuje, bo
+# testy nadpisuja i kasuja wlasne kopie. Brak python3 zostawia manifest
+# niezapisany, a straznik zglasza to jawnie.
+set(IT_PROVENANCE_MANIFEST ${CMAKE_CURRENT_BINARY_DIR}/.provenance-manifest)
+find_program(RDB_TEST_PYTHON3 python3)
+if(RDB_TEST_PYTHON3)
+  execute_process(
+    COMMAND ${RDB_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/provenance_guard.py
+            --write-manifest ${CMAKE_SOURCE_DIR} ${IT_PROVENANCE_MANIFEST}
+    RESULT_VARIABLE _it_manifest_rc)
+  if(NOT _it_manifest_rc EQUAL 0)
+    message(
+      WARNING "provenance_guard: manifest kopii test/ nie zostal zapisany")
+  endif()
+else()
+  message(WARNING "python3 not found - integration tests will refuse to run")
+endif()
+
 file(
   GLOB V_GLOB
   LIST_DIRECTORIES true
