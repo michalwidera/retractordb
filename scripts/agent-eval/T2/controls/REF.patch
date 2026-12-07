@@ -1,0 +1,179 @@
+diff --git a/src/qry/qry.cpp b/src/qry/qry.cpp
+index a32cbaa..6d36aa8 100644
+--- a/src/qry/qry.cpp
++++ b/src/qry/qry.cpp
+@@ -352,8 +352,10 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
+         break;
+       }
+     }
+-    while (transport_->popQueue(e_value) && !transport_->done)
+-      std::this_thread::sleep_for(ipc::kQueuePollInterval);
++    // Bez drenazu kolejki producenta. Do 2026-11-04 (#599) stala tu petla zdejmujaca po elemencie
++    // na kQueuePollInterval az do pustej kolejki; przy strumieniu szybszym niz ~1 kHz kolejka nie
++    // bywala pusta i klient z limitem -m N nie konczyl sie wcale. Zdejmowane elementy i tak szly do
++    // kosza, a `done` + join() nizej nie potrzebuja pustej kolejki.
+ 
+     if (elemLimitCnt != 1 && !transport_->done) _getch();
+ 
+diff --git a/src/qry/qry.hpp b/src/qry/qry.hpp
+index 27386a7..38cf849 100644
+--- a/src/qry/qry.hpp
++++ b/src/qry/qry.hpp
+@@ -79,6 +79,7 @@ const char *toString(selectResult result);
+ /// - [qry.qry.14~1] przez jsonCommand wypisywać na stdout zdarzenia JSON w wersji 1, jedno na wiersz: pong dla hello, streams dla dir, schema dla detail, a dla select schema, kolejne record z wartościami i null oraz end z przyczyną limit albo server_stopped_or_reloaded, a każdą porażkę zgłaszać zdarzeniem error z kodem i kodem wyjścia 1.
+ ///   Ograniczenie: st_api_real wymaga osobnego zbudowania i wykonania przez test-api; sam ninja test nie wykonuje protokolu strumieniowego API.
+ /// - [qry.qry.15~1] przez vars zwracać tabelę zmiennych VAR planu z nazwą, typem i wartością w kolejności z odpowiedzi serwera, a przez varsYaml dokument YAML z tą samą listą albo z pustą listą dla planu bez zmiennych i instancji bezczynnej; dla instancji bezczynnej vars zwraca wydruk braku planu, a dla braku odpowiedzi, odpowiedzi bez listy zmiennych lub zamykania obie zwracają werdykt zamiast wydruku.
++/// - [qry.qry.16~1] w select po wyczerpaniu limitu elementów kończyć się bez oczekiwania na opróżnienie kolejki producenta, niezależnie od tempa strumienia.
+ /// - [qry.qry.17~1] przez horizon zwracać czas do horyzontu osi w postaci `D d H h M min S s` (bez zerowych członów wiodących, sekundy zawsze) oraz horyzont, bieżącą chwilę i strumień wyznaczający horyzont z jego interwałem; dla instancji bezczynnej wydruk braku planu, a dla braku odpowiedzi, odpowiedzi bez horyzontu lub zamykania werdykt zamiast wydruku.
+ /// - [qry.qry.18~2] w select w trybie gnuplot liniowym dopisywać do okna każdy odebrany element, a kadr wypisywać raz po każdym opróżnieniu kolejki lokalnej oraz w trakcie opróżniania, gdy od poprzedniego kadru minęło kGnuplotMaxFrameInterval, tak aby klient wolniejszy od strumienia łączył zaległe elementy w jeden kadr z najnowszym stanem zamiast tracić subskrypcję, a ciągły napływ elementów nie wstrzymywał kadrów.
+ ///   Kontrola strukturalna: kadr wymuszony czasem wymaga elementów naplywajacych stale szybciej, niz petla je zdejmuje, czego nie da sie wywolac deterministycznie; it_xqry_gnuplot_coalesce sprawdza laczenie kadrow.
+diff --git a/test/IntegrationTest/select_limit_fast_stream/CMakeLists.txt b/test/IntegrationTest/select_limit_fast_stream/CMakeLists.txt
+new file mode 100644
+index 0000000..1d9195a
+--- /dev/null
++++ b/test/IntegrationTest/select_limit_fast_stream/CMakeLists.txt
+@@ -0,0 +1,18 @@
++# make install && ctest -R select_limit_fast_stream -V
++
++# cmake-format: off
++# `xqry -s -m N` na strumieniu szybszym niz ~1 kHz: klient ma sie zakonczyc zaraz po N elementach.
++# Do 2026-11-04 (#599) wypisywal N wierszy i wisial w petli drenazu za petla renderowania
++# (szczegoly w run.sh).
++# cmake-format: on
++
++get_filename_component(TestID ${CMAKE_CURRENT_SOURCE_DIR} NAME)
++set(TestID "it_${TestID}")
++
++# covers: qry.qry.5~1, qry.qry.8~2, qry.qry.16~1
++add_test(
++  NAME ${TestID}-run
++  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
++  COMMAND bash run.sh)
++
++set_tests_properties(${TestID}-run PROPERTIES TIMEOUT 60)
+diff --git a/test/IntegrationTest/select_limit_fast_stream/data.txt b/test/IntegrationTest/select_limit_fast_stream/data.txt
+new file mode 100644
+index 0000000..96cc558
+--- /dev/null
++++ b/test/IntegrationTest/select_limit_fast_stream/data.txt
+@@ -0,0 +1,50 @@
++1
++2
++3
++4
++5
++6
++7
++8
++9
++10
++11
++12
++13
++14
++15
++16
++17
++18
++19
++20
++21
++22
++23
++24
++25
++26
++27
++28
++29
++30
++31
++32
++33
++34
++35
++36
++37
++38
++39
++40
++41
++42
++43
++44
++45
++46
++47
++48
++49
++50
+diff --git a/test/IntegrationTest/select_limit_fast_stream/query.rql b/test/IntegrationTest/select_limit_fast_stream/query.rql
+new file mode 100644
+index 0000000..cc6ea26
+--- /dev/null
++++ b/test/IntegrationTest/select_limit_fast_stream/query.rql
+@@ -0,0 +1,7 @@
++# make install && ctest -R select_limit_fast_stream -V
++
++STORAGE 'temp'
++
++DECLARE a INTEGER STREAM src, 1/10000 TEXTFILE 'data.txt'
++
++SELECT a STREAM out FROM src
+diff --git a/test/IntegrationTest/select_limit_fast_stream/run.sh b/test/IntegrationTest/select_limit_fast_stream/run.sh
+new file mode 100644
+index 0000000..a6771db
+--- /dev/null
++++ b/test/IntegrationTest/select_limit_fast_stream/run.sh
+@@ -0,0 +1,51 @@
++#!/bin/bash
++# covers: qry.qry.16~1
++# `xqry -s -m N` na strumieniu 10 kHz ma sie zakonczyc zaraz po N elementach (#599).
++#
++# Do 2026-11-04 za petla renderowania stala petla drenazu, ktora zdejmowala z lokalnej kolejki
++# producenta po jednym elemencie na milisekunde i konczyla sie dopiero na pustej kolejce. Przy
++# serwerze emitujacym szybciej niz wiersz na milisekunde kolejka nie bywala pusta nigdy: klient
++# wypisywal N poprawnych wierszy i wisial, az ubil go `timeout`.
++#
++# Test ma sens tylko przy serwerze, ktory faktycznie emituje szybciej niz ~1 kHz - wolniej petla
++# drenazu konczyla sie w losowej chwili i test przechodzilby pusto. Dlatego najpierw mierzy tempo
++# emisji i przy zbyt wolnym serwerze konczy sie bledem, a nie sukcesem.
++set -e
++. "$(dirname "$0")/../serverlib.sh"
++rm -rf temp && mkdir -p temp
++
++server_start query.rql -r
++
++out_count() {
++  xqry -d -y | awk '$0 == "  - name: out" { own = 1; next } /^  - name: / { own = 0 } own && $1 == "count:" { print $2 }'
++}
++
++# Straznik tempa: przyrost liczby rekordow strumienia w ciagu ~1 s. Prog 2000/s to dwukrotnosc
++# tempa, przy ktorym petla drenazu (sen 1 ms na element) jeszcze nadazala.
++c1=$(out_count)
++t1=$(now_ns)
++sleep 1
++c2=$(out_count)
++t2=$(now_ns)
++rate=$(((c2 - c1) * 1000000000 / (t2 - t1)))
++if [ "$rate" -lt 2000 ]; then
++  echo "serwer emituje $rate elementow/s (ponizej 2000/s) - test nie rozstrzyga i konczy sie bledem"
++  exit 1
++fi
++echo "tempo emisji: $rate elementow/s"
++
++for n in 1 5; do
++  status=0
++  run_timeout 5 xqry -s out -m "$n" >out_$n.txt || status=$?
++  if [ "$status" -ne 0 ]; then
++    echo "xqry -s out -m $n: kod $status (124 = nie zakonczyl sie w 5 s), wierszy $(wc -l <out_$n.txt)"
++    exit 1
++  fi
++  [ "$(wc -l <out_$n.txt)" -eq "$n" ] || {
++    echo "xqry -s out -m $n: $(wc -l <out_$n.txt) wierszy zamiast $n"
++    exit 1
++  }
++done
++
++xqry -k
++server_wait_exit
