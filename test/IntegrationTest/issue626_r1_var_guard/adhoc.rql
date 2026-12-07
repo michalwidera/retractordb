@@ -1,0 +1,20 @@
+# Plan testu it_issue626_r1_var_guard-adhoc (#626). Plan deklaruje VAR, ale ani przepisywany
+# strumien opt_plain, ani nic w dol od niego VAR nie czyta i SET nie wykonuje - regule
+# DO SET na ref_plain i opt_plain dolacza dopiero verify_adhoc.sh kanalem ad hoc (D7).
+# Straznik ograniczony do stozka konsumentow wpuscilby tu R1 i skrocil ogon opt_plain
+# z 2 do 0; straznik #626 wylacza R1 w kazdym planie z VAR.
+DEFAULT VOLATILE
+DECLARE value INTEGER STREAM A, 1/10 TEXTFILE 'source.txt'
+DECLARE value INTEGER STREAM B, 1/5 TEXTFILE 'source.txt'
+DECLARE pulse INTEGER STREAM clock_src, 1/15 TEXTFILE 'source.txt'
+
+VAR ref_last = 0
+VAR opt_last = 0
+
+SELECT * STREAM shifted_a FROM A>2
+SELECT * STREAM shifted_b FROM B>1
+SELECT * STREAM ref_plain FROM shifted_a#shifted_b
+SELECT * STREAM opt_plain FROM (A>2)#(B>1)
+
+# Czytelnik obu zmiennych poza stozkiem opt_plain: czyta clock_src.
+SELECT ?ref_last, ?opt_last STREAM seen FROM clock_src

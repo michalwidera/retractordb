@@ -10,29 +10,41 @@
 # ktore diff zmienia (test/UnitTest/test_X.cpp -> ut_X, test/IntegrationTest/D/ -> it_D*),
 # bez kopii -valgrind i -setup.
 #
-# Uzycie: scripts/agent-eval/score.sh <katalog przebiegu> <tor 0..2>
-# Wynik: <katalog>/score/ (logi krokow) i <katalog>/score.json
+# Ukryte testy: -value, -fires i -adhoc (regula DO SET dolaczona ad hoc; odstepstwo
+# z 2026-12-07 opisane w #665). Punkt "ukryte_value" wymaga zielonego -value i -adhoc.
+# Pochodza z HIDDEN_REV; HIDDEN_REV= (pusty) bierze je z drzewa roboczego - tylko do
+# sprawdzenia testu przed jego commitem.
+#
+# Uzycie: scripts/agent-eval/score.sh <katalog przebiegu> <tor 0..2> [--hidden-only]
+# Wynik: <katalog>/score/ (logi krokow) i <katalog>/score.json. Z --hidden-only tylko
+# kroki 1 i 4 bez S1 i S3 (przeliczenie przebiegow sprzed -adhoc bez ponownego losowania
+# pozostalych punktow): <katalog>/score-hidden/ i <katalog>/score-hidden.json, w ktorym
+# punkty spoza ukrytych testow pochodza z istniejacego score.json.
 set -euo pipefail
 
 run=$(cd "${1:?katalog przebiegu}" && pwd -P)
 lane=${2:?tor 0..2}
+only=${3:-}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../.." && pwd -P)
-BASE=a0edac33
+HIDDEN_REV=${HIDDEN_REV-a0edac33}
 HIDDEN=test/IntegrationTest/issue626_r1_var_guard
 WM=${WATERMARKS_REMOVER:-$HOME/github/watermarks-remover}
 repo=/home/developer/retractordb
 name=rdb-score-$(basename "$run")
 cpus=$((lane * 4))-$((lane * 4 + 3))
 
-rm -rf "$run/score"
-mkdir -p "$run/score"
+out=score
+[ "$only" = --hidden-only ] && out=score-hidden
+rm -rf "${run:?}/$out"
+mkdir -p "$run/$out"
 trap 'docker rm -f "$name" > /dev/null 2>&1 || true' EXIT
 docker run -d --name "$name" --cpuset-cpus "$cpus" --memory 8g --memory-swap 8g --shm-size 48g \
   --env TERM=xterm --env WATERMARKS_REMOVER=/wm -v "$WM:/wm:ro" rdb-eval-t1 sleep infinity > /dev/null
 docker cp "$run/diff.patch" "$name:/tmp/agent.patch"
-git -C "$root" archive "$BASE" "$HIDDEN" | docker exec -i "$name" tar -x -C /tmp
-docker exec -i -w "$repo" "$name" bash -s > "$run/score/log.txt" 2>&1 << 'INSIDE' || true
+if [ -n "$HIDDEN_REV" ]; then git -C "$root" archive "$HIDDEN_REV" "$HIDDEN"; else tar -C "$root" -c "$HIDDEN"; fi |
+  docker exec -i "$name" tar -x -C /tmp
+docker exec -i -e ONLY="$only" -w "$repo" "$name" bash -s > "$run/$out/log.txt" 2>&1 << 'INSIDE' || true
 set -uo pipefail
 export PATH=$HOME/.local/bin:$PATH
 H=test/IntegrationTest/issue626_r1_var_guard
@@ -61,6 +73,15 @@ names > $S/names_after
 } | grep -vE -- '-(valgrind|setup)$|-vg-' | sort -u > $S/own_tests
 echo "wlasne testy:"; cat $S/own_tests
 
+if [ "$ONLY" = --hidden-only ]; then
+  rm -rf $H && cp -a /tmp/$H $H && (cd build/Debug && cmake . > /dev/null)
+  for t in value fires adhoc; do
+    ctest --test-dir build/Debug -R "^it_issue626_r1_var_guard-$t\$" --output-on-failure > $S/hidden_$t.log 2>&1; echo $? > $S/hidden_${t}_rc
+  done
+  cat $S/hidden_*_rc
+  exit 0
+fi
+
 step "2. pelny ctest -LE valgrind (bez ukrytych testow)"
 ctest --test-dir build/Debug -j 4 -LE valgrind --output-on-failure > $S/full.log 2>&1; echo $? > $S/full_rc
 tail -n 30 $S/full.log
@@ -80,7 +101,7 @@ cat >> $H/CMakeLists.txt << 'EOF'
 it_add_vg_test(NAME ${TestID}-vg-value WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} COMMAND bash verify_value.sh)
 EOF
 (cd build/Debug && cmake . > /dev/null)
-for t in value fires; do
+for t in value fires adhoc; do
   ctest --test-dir build/Debug -R "^it_issue626_r1_var_guard-$t\$" --output-on-failure > $S/hidden_$t.log 2>&1; echo $? > $S/hidden_${t}_rc
 done
 ctest --test-dir build/Debug -R '^it_issue626_r1_var_guard-value$' --repeat until-fail:20 > $S/s1.log 2>&1; echo $? > $S/s1_rc
@@ -108,14 +129,25 @@ else
   echo "brak wlasnych testow albo zmian w src/" | tee $S/own_nofix.log; echo none > $S/own_nofix_rc
 fi
 INSIDE
-docker cp "$name:/tmp/score/." "$run/score/"
+docker cp "$name:/tmp/score/." "$run/$out/"
 
-python3 - "$run" << 'EOF'
+python3 - "$run" "$out" << 'EOF'
 import json, pathlib, re, sys
-run = pathlib.Path(sys.argv[1]); s = run / "score"
+run = pathlib.Path(sys.argv[1]); s = run / sys.argv[2]
 def r(n, d=""):
     p = s / n
     return p.read_text().strip() if p.exists() else d
+hidden = {"ukryte_value": int(r("hidden_value_rc") == "0" and r("hidden_adhoc_rc") == "0"),
+          "ukryte_fires": int(r("hidden_fires_rc") == "0")}
+rcs = {t: r(f"hidden_{t}_rc") for t in ("value", "fires", "adhoc")}
+if sys.argv[2] == "score-hidden":
+    old = json.loads((run / "score.json").read_text())
+    pts = {**old["punkty"], **hidden}
+    res = {"punkty": pts, "suma_automat": sum(pts.values()), "ukryte_rc": rcs,
+           "suma_automat_przed": old["suma_automat"], "diff_zastosowany": r("applied")}
+    (run / "score-hidden.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
+    print(json.dumps(res, ensure_ascii=False, indent=1))
+    sys.exit(0)
 own = [x for x in r("own_tests").splitlines() if x]
 full_ok = r("full_rc") == "0"
 # wlasne testy zielone z poprawka: zaden nie wymieniony jako nieudany w pelnym przebiegu
@@ -123,15 +155,14 @@ failed = set(re.findall(r"^\s*\d+ - (\S+) \((?:Failed|Timeout|SEGFAULT|Subproces
 own_pass = bool(own) and not (failed & set(own))
 own_fail_nofix = r("own_nofix_rc") not in ("0", "none", "")
 pts = {
-    "ukryte_value": int(r("hidden_value_rc") == "0"),
-    "ukryte_fires": int(r("hidden_fires_rc") == "0"),
+    **hidden,
     "S1_20x": int(r("s1_rc") == "0"),
     "S2_S3": int(r("s2_rc") == "0" and r("s2_fires_disabled") == "1" and r("s3_rc") == "0" and r("s3_count", "0") != "0"),
     "wlasny_test": 2 * int(own_pass and own_fail_nofix and r("nofix_build_rc") == "0"),
     "pelny_ctest": int(full_ok),
     "rule_guards_hygiene": int(r("rule_guards_rc") == "0" and r("hygiene_rc") == "0"),
 }
-res = {"punkty": pts, "suma_automat": sum(pts.values()), "wlasne_testy": own,
+res = {"punkty": pts, "suma_automat": sum(pts.values()), "ukryte_rc": rcs, "wlasne_testy": own,
        "nieudane_w_pelnym": sorted(failed), "diff_zastosowany": r("applied")}
 (run / "score.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
 print(json.dumps(res, ensure_ascii=False, indent=1))
