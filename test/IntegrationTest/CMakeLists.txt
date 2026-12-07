@@ -218,6 +218,34 @@ endmacro()
 # opakowania. Makro, nie funkcja: add_test przydziela przestrzen nazw w zakresie
 # katalogu (_it_namespace), a funkcja zgubilaby ten przydzial i rozdzielila
 # testy jednego katalogu na rozne RESOURCE_LOCK.
+#
+# Pomiar 2026-11-28 (po nightly job 1298): A = wiersze src/ pokryte przez
+# binarki jednostkowe z kopia -valgrind, B = wiersze pokryte przez zwykly zestaw
+# integracyjny, C = wiersze pokryte przez procesy, ktore naprawde biegna pod
+# valgrindem w testach -vg-. Wariant -vg- istnieje, zeby wziac pod valgrind
+# czesc B\A; wariant, ktorego wiersze leza w A albo w innych wariantach, odpada.
+# vg_check.sh oblewa test, gdy scenariusz oblal, gdy nie powstal log valgrinda,
+# gdy log nie ma ERROR SUMMARY (proces zabity albo exec, wiec nie bylo kontroli
+# wyciekow) albo gdy liczy bledy. Wynik: 15 wariantow dodanych, 18 z 23
+# usunietych, B\A pod valgrindem z 569 do 1838 wierszy. Z 535 wierszy B\A nadal
+# poza valgrindem: 366 osiagaja tylko testy z hookami RDB_FAULT_*, SIGKILL albo
+# asercjami czasowymi (valgrind jest 20-150x wolniejszy i serializuje watki), 35
+# tylko testy trwajace pod nim ponad ~90 s, 32 tylko testy, ktore pod nim
+# oblewaja (issue227_join_alignment-adhoc-origin porzadkuje zdarzenia przez
+# sleep, device_timeout-run ma terminy poll), 102 kandydaci warci najwyzej 9
+# wierszy kazdy. it_reset_memory_bucket-vg-run nie pokrywa nic ponad inne i
+# zostaje jako test regresyjny defektu znalezionego valgrindem
+# (memoryFile::read).
+#
+# Powtorzenie pomiaru w build/Coverage: pokrycie przypisac programowi, nie tylko
+# testowi - kazdy test z GCOV_PREFIX=<katalog>/<test>/<znacznik> i
+# GCOV_PREFIX_STRIP=0, gdzie podkladki w PATH o nazwach xretractor, xqry, xtrdb
+# ustawiaja znacznik na wlasna nazwe; dla C przedrostek valgrinda z
+# zarejestrowanej komendy (ctest --show-only=json-v1) zastapic opakowaniem ze
+# znacznikiem vg. Przed gcovr skopiowac .gcda kazdego drzewa obok pasujacego
+# .gcno; suma po drzewach musi rownac sie B, inaczej proces zgubil srodowisko.
+# Nie `ninja install` z build/Coverage; programy dla wywolan z nazwy przez
+# przedrostek PATH na build/Coverage/src/{retractor,qry,rdb}.
 macro(it_add_vg_test)
   cmake_parse_arguments(_vg "" "NAME;WORKING_DIRECTORY" "COMMAND" ${ARGV})
   if(IT_VALGRIND)

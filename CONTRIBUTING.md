@@ -16,6 +16,7 @@ If there is an issue that this Guide is not covering - please do not hestitate t
   - [I Want To Contribute](#i-want-to-contribute)
   - [Reporting Bugs](#reporting-bugs)
   - [Suggesting Enhancements](#suggesting-enhancements)
+- [Building and testing](#building-and-testing)
 
 ## I Have a Question
 
@@ -90,6 +91,36 @@ Enhancement suggestions are tracked as [GitHub issues](https://github.com/michal
 - **Describe the current behavior** and **explain which behavior you expected to see instead** and why. At this point you can also tell which alternatives do not work for you.
 - You may want to **include screenshots or screen recordings** which help you demonstrate the steps or point out the part which the suggestion is related to. You can use [LICEcap](https://www.cockos.com/licecap/) to record GIFs on macOS and Windows, and the built-in [screen recorder in GNOME](https://help.gnome.org/users/gnome-help/stable/screen-shot-record.html.en) or [SimpleScreenRecorder](https://github.com/MaartenBaert/ssr) on Linux. <!-- this should only be included if the project has a GUI -->
 - **Explain why this enhancement would be useful** to most RetractorDB users. You may also want to point out the other projects that solved it better and which could serve as inspiration.
+
+## Building and testing
+
+The build uses Conan 2, CMake and Ninja; `scripts/buildrdb.sh` sets everything up and works from the repository root, `scripts/` or `build/Debug/`:
+
+```bash
+scripts/buildrdb.sh toolchain   # apt packages + Python venv + Conan
+scripts/buildrdb.sh conan       # detect profile, set C++23
+scripts/buildrdb.sh ninja       # add Ninja generator to profile
+scripts/buildrdb.sh bashrc      # add ~/.local/bin to PATH (matches install prefix)
+scripts/buildrdb.sh debug       # conan install + build (Debug)
+scripts/buildrdb.sh release     # conan install + build (Release)
+scripts/buildrdb.sh package     # cpack DEB/TGZ
+scripts/buildrdb.sh coverage    # coverage build in build/Coverage + gcovr report in coverage/coverage.html
+```
+
+Options chain: `scripts/buildrdb.sh conan ninja debug`. Incremental work runs from `build/Debug`:
+
+```bash
+ninja               # build
+ninja install       # install to ~/.local/bin (no sudo)
+ninja test          # unit + integration tests
+ninja test-valgrind # unit tests and -vg- integration checks under Valgrind (Linux)
+ninja cformat       # format C++/CMake sources
+ninja descgrammar   # regenerate the ANTLR4 parser from src/rdb/lib/DESC.g4
+ninja rqlgrammar    # regenerate the ANTLR4 parser from src/retractor/lib/RQL.g4
+ninja test-ci       # the CircleCI commit job in a local Docker container
+```
+
+Integration tests run the *installed* programs, so run `ninja install` before `ninja test`. Generated ANTLR files under `.antlr/` are never edited by hand. On macOS use `scripts/macos-build.sh`.
 
 ## On AI use in RetractorDB
 Guidelines for AI use when contributing to RetractorDB.

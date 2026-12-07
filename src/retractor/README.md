@@ -40,4 +40,4 @@ Clocked processing and optional Linux real-time scheduling do not provide hard r
 | Named instances and resource ownership | [Magistrala](https://dokumentacja.retractordb.com/architektura-systemu-przetwarzania-danych/wiele-instancji-i-magistrala.html) | [Instances and bus](https://documentation.retractordb.com/data-processing-system-architecture/multiple-instances-and-bus.html) |
 | RQL syntax and operators | [Język zapytań](https://dokumentacja.retractordb.com/konstrukcja-jezyka-zapytan/) | [Query language](https://documentation.retractordb.com/query-language-construction/) |
 
-See also [example plans](../../examples/) and the [declared-source state diagram](UML/storage-access-state.puml). Repository build and test rules are in [CLAUDE.md](../../CLAUDE.md).
+See also [example plans](../../examples/) and the [declared-source state diagram](UML/storage-access-state.puml). Building and testing is described in [CONTRIBUTING.md](../../CONTRIBUTING.md#building-and-testing).

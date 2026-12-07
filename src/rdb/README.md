@@ -41,4 +41,4 @@ For live results use [`xqry`](../qry/README.md). For programmatic offline reads 
 | Files, descriptors and metadata | [Pliki](https://dokumentacja.retractordb.com/architektura-systemu-przetwarzania-danych/format-zapisu-danych/pliki.html) | [Files](https://documentation.retractordb.com/data-processing-system-architecture/data-storage-format/files.html) |
 | Rotation and retention | [Rotacja](https://dokumentacja.retractordb.com/architektura-systemu-przetwarzania-danych/format-zapisu-danych/rotacja.html) | [Rotation](https://documentation.retractordb.com/data-processing-system-architecture/data-storage-format/rotation.html) |
 
-The underlying C++ storage library is in [lib/](lib/); repository build and test rules are in [CLAUDE.md](../../CLAUDE.md).
+The underlying C++ storage library is in [lib/](lib/); building and testing is described in [CONTRIBUTING.md](../../CONTRIBUTING.md#building-and-testing).
