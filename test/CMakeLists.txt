@@ -146,6 +146,20 @@ add_test(NAME ci_mirror_guard
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/ci_mirror_guard.py
                  ${CMAKE_SOURCE_DIR})
 
+# Hooki sesji agenta (.claude/hooks) i scripts/pre-handoff.py (#665, etap B):
+# reguly gita, jeden build naraz, stan na starcie sesji, licznik wywolan,
+# kontrole przed handoffem. W sesjach dzialaja tylko u agenta, ale ich logika
+# biegnie tutaj, takze w CI. Skan znakow wodnych (B1) potrzebuje
+# watermarks-remover, ktorego CI nie ma - bez niego SKIP.
+add_test(NAME claude_hooks-selftest
+         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/claude_hooks_selftest.py
+                 ${CMAKE_SOURCE_DIR})
+add_test(NAME claude_hooks-watermark-selftest
+         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/claude_hooks_selftest.py
+                 ${CMAKE_SOURCE_DIR} --watermark)
+set_tests_properties(claude_hooks-watermark-selftest PROPERTIES SKIP_RETURN_CODE
+                                                                77)
+
 # Dryft wobec dowodow Lean (math_proofs). Wartosci sprawdza ut_proofOracle na
 # tablicach z proofOracle.hpp; ten test pilnuje, ze kazde twierdzenie z Profs ma
 # wiersz w proof_manifest.tsv i ze tablice nie sa starsze od dowodow. Czyta
