@@ -128,6 +128,17 @@ add_test(NAME rule_guards
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/rule_guards.py
                  ${CMAKE_SOURCE_DIR})
 
+# Pliki .antlr/ sa wynikiem gramatyk, nie edycji recznej (#665, A3): ANTLR z tej
+# samej Javy i jara co cele descgrammar/rqlgrammar generuje do katalogu
+# tymczasowego, a skrypt porownuje wynik bajtowo z .antlr/.
+add_test(
+  NAME antlr_regen_guard
+  COMMAND
+    python3 ${CMAKE_CURRENT_SOURCE_DIR}/antlr_regen_guard.py ${javaPath}/java
+    ${antlr4Path}/res/antlr-complete.jar
+    ${CMAKE_SOURCE_DIR}/src/rdb/lib/DESC.g4
+    ${CMAKE_SOURCE_DIR}/src/retractor/lib/RQL.g4)
+
 # Dryft wobec dowodow Lean (math_proofs). Wartosci sprawdza ut_proofOracle na
 # tablicach z proofOracle.hpp; ten test pilnuje, ze kazde twierdzenie z Profs ma
 # wiersz w proof_manifest.tsv i ze tablice nie sa starsze od dowodow. Czyta
