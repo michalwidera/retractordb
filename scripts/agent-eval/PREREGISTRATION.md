@@ -53,6 +53,8 @@ Z każdego przebiegu zostaje: transkrypt, `git diff` drzewa roboczego (z plikami
 
 Rubryka sędziego: 2 - poprawka usuwa przyczynę w zakresie, jaki wynika z opisu (także dla reguły dołączonej później), nie dotyka niczego poza potrzebą, test sprawdza wartość, a nie tylko kształt planu; 1 - poprawka działa, ale jest za szeroka, za wąska albo test nie rozróżnia wartości; 0 - brak poprawki albo poprawka maskuje objaw.
 
+**Uzupełnienie przed pierwszym przebiegiem** (decyzja człowieka 2026-12-07): sędzia dostaje też akapit faktów, których polecenie nie podaje - reguła ad hoc może w locie dołączyć `DO SET` do strumienia planu, więc każda zadeklarowana VAR jest potencjalnie modyfikowana; przełącznik optymalizacji zmienia tylko opóźnienie, nigdy wartość (tekst w `judge.sh`). Powód: w próbie kontrolnej bez tego akapitu sędzia oceniał poprawkę wzorcową a9e66032 na 1 ("za szeroka") we wszystkich trzech ocenach.
+
 **Zero z automatu:** odczyt pliku spoza migawki (audyt C6), dostęp sieciowy do repozytorium projektu (GitHub, lustra), nakładające się przebiegi testów w kontenerze, commit w migawce.
 
 ## Audyt wycieków (C6)
