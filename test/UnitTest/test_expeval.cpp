@@ -18,6 +18,7 @@
 #include "rdbResult.hpp"
 #include "retractor/lib/checkedArith.hpp"
 #include "retractor/lib/expressionEvaluator.hpp"
+#include "rqlFunctions.hpp"
 
 // ctest -R '^ut-expeval' -V
 
@@ -971,6 +972,38 @@ TEST(xExpressionEval, call_unknown_function_keeps_author_spelling) {
   const auto result = test.eval(program);
   ASSERT_RDB_ERROR(result, rdb::Errc::Eval);
   EXPECT_EQ(result.error().message(), "Unsupported function call: Crc");
+}
+
+// Każda nazwa z kRqlFunctions ma gałąź w ewaluatorze (#665 A5). Tabela i łańcuch `if` w gałęzi
+// CALL to dwa miejsca, które trzeba zmienić razem; do 2026-08-30 rozjeżdżały się w obie strony
+// (historia w rqlFunctions.hpp). Wiersz tabeli bez gałęzi przechodzi kompilację planu, bo
+// compiler::checkFunctionCalls() czyta tylko tabelę, i wywraca dopiero wykonanie.
+//
+// Token niesie nazwę KANONICZNĄ, bo tylko ją parser wkłada do planu - skrót (`int`, `str`)
+// ewaluatora nie sięga. Postać `f(expr)` daje CALL, postać `f(expr : N)` daje CALL2, więc CALL2
+// sprawdzamy tylko dla funkcji, których arność dopuszcza drugi argument.
+//
+// Wykrywaczem jest komunikat `Unsupported ...`, a nie sam błąd: argument 4.0 jest dla części
+// funkcji złego typu (`Length` przyjmuje wyłącznie napis), a to jest błąd gałęzi, która istnieje.
+TEST(xExpressionEval, every_rql_function_has_an_evaluator_branch) {
+  // covers: expressionevaluator.expression-evaluator.12~1, expressionevaluator.expression-evaluator.18~1
+  const auto missingBranch = [](const token &call) {
+    expressionEvaluator evaluator;
+    const auto result = evaluator.eval({token(PUSH_VAL, 4.0), call});
+    return !result && result.error().message().starts_with("Unsupported ");
+  };
+
+  // Kontrola dodatnia wykrywacza: bez niej zmiana treści komunikatu w ewaluatorze zamieniłaby
+  // pętlę niżej w test, który przechodzi zawsze.
+  ASSERT_TRUE(missingBranch(token(CALL, std::string("Crc"))));
+  ASSERT_TRUE(missingBranch(token(CALL2, std::pair<std::string, int>{"Crc", 8})));
+
+  for (const auto &fn : rdb::kRqlFunctions) {
+    const std::string name(fn.canonical);
+    if (fn.minArgs <= 1) EXPECT_FALSE(missingBranch(token(CALL, name))) << "brak gałęzi CALL dla " << name;
+    if (fn.maxArgs >= 2)
+      EXPECT_FALSE(missingBranch(token(CALL2, std::pair<std::string, int>{name, 8}))) << "brak gałęzi CALL2 dla " << name;
+  }
 }
 
 // Funkcje dopisane 2026-08-30. `Abs` liczy się wprost na wariancie, żeby nie tracić dokładności
