@@ -4,8 +4,10 @@
 Rekord jest zapisywany w trakcie swojego slotu (zapis bez bufora), wiec chwila wzrostu pliku
 to chwila slotu z dokladnoscia do odpytywania (~0,5 ms). Zegar monotoniczny, wylacznie roznice.
 
-  watch STOP BYTES OUT PLIK...     zapisuje do OUT wiersze "<plik> <indeks> <czas [s]>",
-                                   az powstanie plik STOP (ostatnie odpytanie juz po nim)
+  watch STOP BYTES OUT PLIK...     zapisuje do OUT wiersze "<plik> <indeks> <czas [s]> <przerwa [s]>",
+                                   az powstanie plik STOP (ostatnie odpytanie juz po nim); przerwa to
+                                   odstep od poprzedniego odpytania, czyli niepewnosc chwili rekordu
+                                   po stronie obserwatora
   drift OUT PLIK OKRES LIMIT       przesuniecie wzgledem siatki nie rosnie: mediana w ostatniej
                                    tercji minus mediana w srodkowej < LIMIT
   catchup OUT PLIK OKRES PRZESTOJ LIMIT
@@ -18,7 +20,11 @@ to chwila slotu z dokladnoscia do odpytywania (~0,5 ms). Zegar monotoniczny, wyl
                                    po kotwicy); mediana, bo jitter budzika jednego rekordu (macOS,
                                    #408) przesuwalby cala os
 
-Kod wyjscia 1 i opis, gdy warunek nie zachodzi.
+Kod wyjscia 1 i opis, gdy warunek nie zachodzi. Przed opisem idzie rozpiska rekordow: przesuniecie
+kazdego wzgledem siatki i przerwa odpytania, w ktorej go zauwazono. Z CI (macOS) zostaje tylko log,
+a sam rozrzut nie mowi, czy spoznil sie silnik, czy obserwator, ktoremu macOS wydluza sen 0,5 ms
+(koalescencja budzikow, job 1348): rekord spozniony o mniej niz swoja przerwe odpytania mogl lezec
+na siatce.
 """
 
 import os
@@ -29,17 +35,20 @@ import time
 
 def watch(stop, record_bytes, out, paths):
     seen = {path: 0 for path in paths}
+    previous = None
     with open(out, "w") as sink:
         while True:
             finished = os.path.exists(stop)
             now = time.monotonic()
+            gap = 0.0 if previous is None else now - previous
+            previous = now
             for path in paths:
                 try:
                     count = os.stat(path).st_size // record_bytes
                 except FileNotFoundError:
                     count = 0
                 while seen[path] < count:
-                    sink.write(f"{path} {seen[path]} {now:.6f}\n")
+                    sink.write(f"{path} {seen[path]} {now:.6f} {gap:.6f}\n")
                     seen[path] += 1
             if finished:
                 return 0
@@ -51,6 +60,22 @@ def load(out, path):
     if len(times) < 9:
         sys.exit(f"{path}: tylko {len(times)} rekordow - za malo do oceny harmonogramu")
     return times
+
+
+def gaps_of(out, path):
+    return [float(fields[3]) if len(fields) > 3 else 0.0 for fields in map(str.split, open(out)) if fields[0] == path]
+
+
+def fail(out, path, period, message, offs=None):
+    """Rozpiska rekordow do logu, potem opis porazki i kod wyjscia 1."""
+    times = load(out, path)
+    offs = offsets(times, period) if offs is None else offs
+    gaps = gaps_of(out, path)
+    print(f"{path}: rekord, przesuniecie wzgledem siatki, przerwa odpytania obserwatora")
+    for k, (off, gap) in enumerate(zip(offs, gaps)):
+        print(f"  {k:3d} {ms(off):>10} {ms(gap):>10}")
+    print(f"{path}: najdluzsza przerwa odpytania {ms(max(gaps))}, mediana {ms(statistics.median(gaps))}")
+    sys.exit(message)
 
 
 def offsets(times, period):
@@ -68,7 +93,7 @@ def drift(out, path, period, limit):
     last = statistics.median(offs[2 * n // 3 :])
     print(f"drift {path}: {n} rekordow, mediana srodkowej tercji {ms(middle)}, ostatniej {ms(last)}")
     if last - middle >= limit:
-        sys.exit(f"opoznienie rosnie o {ms(last - middle)} (limit {ms(limit)}) - sloty przesuwa czas pracy")
+        fail(out, path, period, f"opoznienie rosnie o {ms(last - middle)} (limit {ms(limit)}) - sloty przesuwa czas pracy")
     return 0
 
 
@@ -80,16 +105,16 @@ def catchup(out, path, period, stall, limit):
     overdue = int(stall / period) - 1
     after = s + int(stall / period) + 2
     if gaps[s] < 0.8 * stall or overdue < 2 or len(times) - after < 5:
-        sys.exit(f"przestoj nie wystapil jak zaplanowano: najwieksza przerwa {ms(gaps[s])} po rekordzie {s}")
+        fail(out, path, period, f"przestoj nie wystapil jak zaplanowano: najwieksza przerwa {ms(gaps[s])} po rekordzie {s}")
     burst = times[s + overdue] - times[s + 1]
     before = statistics.median(offs[: s + 1])
     back = statistics.median(offs[after:])
     print(f"catchup {path}: przestoj {ms(gaps[s])} po rekordzie {s}, {overdue} zaleglych slotow w {ms(burst)}, "
           f"przesuniecie przed {ms(before)}, po powrocie {ms(back)}")
     if burst >= period / 2:
-        sys.exit(f"zalegle sloty nie poszly bez snu: {overdue} slotow w {ms(burst)}")
+        fail(out, path, period, f"zalegle sloty nie poszly bez snu: {overdue} slotow w {ms(burst)}")
     if back - before >= limit:
-        sys.exit(f"wykonanie nie wrocilo na siatke: przesuniecie {ms(back - before)} (limit {ms(limit)})")
+        fail(out, path, period, f"wykonanie nie wrocilo na siatke: przesuniecie {ms(back - before)} (limit {ms(limit)})")
     return 0
 
 
@@ -98,7 +123,7 @@ def grid(out, path, period, limit):
     spread = max(offs) - min(offs)
     print(f"grid {path}: {len(offs)} rekordow, rozrzut przesuniec {ms(spread)}")
     if spread >= limit:
-        sys.exit(f"rekordy zeszly z siatki: rozrzut {ms(spread)} (limit {ms(limit)})")
+        fail(out, path, period, f"rekordy zeszly z siatki: rozrzut {ms(spread)} (limit {ms(limit)})")
     return 0
 
 
@@ -109,7 +134,7 @@ def phase(out, path, period, reference, reference_period, limit):
     worst = max(residuals, key=abs)
     print(f"phase {path}: {len(times)} rekordow, najwieksze odchylenie od siatki kotwicy {ms(worst)}")
     if abs(worst) >= limit:
-        sys.exit(f"strumien zszedl z osi kotwicy: odchylenie {ms(worst)} (limit {ms(limit)})")
+        fail(out, path, period, f"strumien zszedl z osi kotwicy: odchylenie {ms(worst)} (limit {ms(limit)})", residuals)
     return 0
 
 

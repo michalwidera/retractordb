@@ -256,7 +256,12 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
   ptree schema;
   if (outputFormatMode != formatMode::RAW) schema = netClient("detail", input);
 
-  int noDataCounter = 0;
+  // Limit ciszy liczony zegarem monotonicznym od ostatniego elementu tego strumienia. Do 2026-12-08
+  // byl liczony w obrotach petli po kQueuePollInterval, czyli zakladal, ze sen trwa tyle, ile zamowiono.
+  // Na macOS CI (job 1348) koalescencja budzikow wydluzala obrot ponad 5x: limit 1 s trwal dluzej
+  // niz 5 s, a wiersze NULL ze slotu DEVICE po TIMEOUT 5 s zerowaly licznik, zanim cisza zostala
+  // nazwana. Tak samo liczy cisze jsonCommand (idle timeout).
+  auto lastData = std::chrono::steady_clock::now();
   // Liczba faktycznie wyrenderowanych elementów. Bez niej „koniec pętli" i „nic
   // nie przyszło" były nieodróżnialne, a klient meldował sukces po zerze danych.
   long long rendered = 0;
@@ -326,7 +331,7 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
 
             if (elemLimitCnt > 1) --elemLimitCnt;
             ++rendered;
-            noDataCounter = 0;
+            lastData = std::chrono::steady_clock::now();
           }
         // Budzet elementow (-m N) musi zamykac TAKZE ta petle, nie tylko zewnetrzna.
         // Pojedynczy obrot oproznia kolejke do konca, wiec gdy producent zdazyl wlozyc
@@ -345,7 +350,7 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
         lastGnuplotFrame    = std::chrono::steady_clock::now();
       }
       std::this_thread::sleep_for(ipc::kQueuePollInterval);
-      if (++noDataCounter > serverNoDataTimeoutMs_) {
+      if (std::chrono::steady_clock::now() - lastData > std::chrono::milliseconds(serverNoDataTimeoutMs_)) {
         SPDLOG_WARN("No data received for {} ms, assuming server is dead.", serverNoDataTimeoutMs_);
         transport_->done = true;
         serverWentSilent = true;
