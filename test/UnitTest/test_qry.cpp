@@ -3,9 +3,13 @@
 #include <unistd.h>
 
 #include <array>
+#include <chrono>
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <thread>
+#include <tuple>
 #include <vector>
 
 #include <boost/interprocess/ipc/message_queue.hpp>
@@ -68,6 +72,7 @@ TEST(xqry, test_dir) {
 
 class qry_fake_detail : public qry {
  public:
+  using qry::qry;
   boost::property_tree::ptree netClient(const std::string &cmd, const std::string &arg) override;
 };
 
@@ -578,6 +583,67 @@ TEST(xqry, end_of_stream_before_the_first_row_reports_no_data) {
   const auto output = testing::internal::GetCapturedStdout();
   EXPECT_EQ(result, selectResult::noData);
   EXPECT_TRUE(output.empty());
+}
+
+TEST(xqry, completed_select_takes_precedence_over_the_silence_timeout) {
+  // covers: qry.qry.5~1, qry.qry.6~1, qry.qry.19~1
+  using namespace std::chrono_literals;
+  namespace IPC   = boost::interprocess;
+  const auto name = ipc::names().responseQueue(getpid());
+  struct RemoveQueue {
+    std::string name;
+    ~RemoveQueue() { IPC::message_queue::remove(name.c_str()); }
+  } cleanup{name};
+  IPC::message_queue::remove(name.c_str());
+  IPC::message_queue queue(IPC::create_only, name.c_str(), 3, ipc::kResponseQueueMaxMessageSize,
+                           IPC::permissions(ipc::kObjectPermissions));
+
+  class QueuedRows : public qry_fake_detail {
+    IPC::message_queue &queue_;
+
+   public:
+    bool killRequested = false;
+
+    explicit QueuedRows(IPC::message_queue &queue) : qry_fake_detail(1), queue_(queue) {}
+
+    boost::property_tree::ptree netClient(const std::string &cmd, const std::string &arg) override {
+      // Ostatnia wiadomosc jest nadmiarowa. Gdy producent ja zdejmie, wszystkie poprzednie
+      // czekaja juz w kolejce lokalnej, zanim select uruchomi licznik ciszy.
+      if (cmd == "detail") {
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (queue_.get_num_msg() && std::chrono::steady_clock::now() < deadline)
+          std::this_thread::sleep_for(1ms);
+        EXPECT_EQ(queue_.get_num_msg(), 0);
+      }
+      if (cmd == "kill") killRequested = true;
+      return qry_fake_detail::netClient(cmd, arg);
+    }
+  };
+
+  const std::array cases{std::tuple{"limit", 1, false, selectResult::ok},
+                         std::tuple{"koniec strumienia", 2, true, selectResult::ok},
+                         std::tuple{"cisza", 2, false, selectResult::streamSilent}};
+  for (const auto &[label, limit, sendEnd, expected] : cases) {
+    SCOPED_TRACE(label);
+    const auto send = [&](std::string_view message) { return queue.try_send(message.data(), message.size(), 0); };
+    ASSERT_TRUE(send("stream core0\ncount 1\n0 17\n"));
+    if (sendEnd) {
+      ASSERT_TRUE(send("stream " + std::string(constants::Reserved_id_oob) + "\n"));
+    }
+    ASSERT_TRUE(send(limit == 1 ? "stream core0\ncount 1\n0 18\n" : "stream inny\n"));
+
+    QueuedRows client(queue);
+    client.outputFormatMode = formatMode::GNUPLOT;
+    boost::program_options::variables_map options;
+    if (limit == 1) options.insert({"kill", {true, false}});
+    testing::internal::CaptureStdout();
+    const auto actual = client.select(options, limit, "core0", {1, 0, 0});
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(actual, expected);
+    EXPECT_EQ(client.killRequested, limit == 1);
+    EXPECT_NE(output.find("0 17\r\n"), std::string::npos);
+    EXPECT_EQ(output.find("0 18\r\n"), std::string::npos);
+  }
 }
 
 // Każdy tryb ma własny, niepusty opis - komunikat operatora nie może być pusty

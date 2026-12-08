@@ -21,7 +21,7 @@ import re
 import subprocess
 import sys
 
-CODE = re.compile(r"\.(cpp|hpp|h|c|g4|in)$")
+CODE = re.compile(r"\.(cpp|cc|hpp|hh|h|c|g4|in)$")
 CMAKE = re.compile(r"(^|/)CMakeLists\.txt$|\.cmake$")
 CONAN = re.compile(r"^conanfile[^/]*$|^conan/")
 # Katalogi najwyzszego poziomu zbyt ogolne, zeby ich nazwa w pliku testu znaczyla, ze test czyta caly katalog.
@@ -141,9 +141,11 @@ def main(argv=None):
         else:
             print(f"pominiete  {check} - {SKIP_REASON[check]}")
     if checks["ctest w build/Release (jak CI)"]:
-        print("Release: w build/Release `ninja && ninja install`, potem ctest w build/Release/test (testy integracyjne "
-              "wolaja zainstalowane programy - it_provenance_guard odmowi innych); na koniec `ninja install` w "
-              "build/Debug.")
+        print("Release - polecenia z korzenia repozytorium:")
+        print("  ninja -C build/Release && ninja -C build/Release install")
+        print("  ctest --test-dir build/Release/test -LE 'valgrind|api' --output-on-failure")
+        print("  cmake --build build/Release --target test-api  # takze po niepowodzeniu ctest")
+        print("  ninja -C build/Debug install  # przywroc programy Debug po probach Release")
     if platform.system() == "Darwin":
         print("macOS: zamiast ninja test-valgrind pelny ctest w buildzie z -DRDB_SANITIZE=address,undefined.")
     return 0

@@ -229,6 +229,8 @@ def check(cfg: dict, script_text: str) -> list[str]:
             problems.append(f"{inst[0]}/{inst[1]}: nie ma takiej instancji w config.yml - popraw PROFILES/NOT_MIRRORED")
     if sorted(script.names) != sorted(PROFILES):
         problems.append(f"profile_names w test-ci.sh {script.names} != PROFILES straznika {sorted(PROFILES)}")
+    if sorted(script.branches) != sorted(PROFILES):
+        problems.append(f"galezie case w test-ci.sh {sorted(script.branches)} != PROFILES straznika {sorted(PROFILES)}")
 
     for profile, insts in PROFILES.items():
         if profile not in script.names or profile not in script.branches:
@@ -325,6 +327,9 @@ def selftest(cfg: dict, script_text: str) -> list[str]:
         job_steps(c, "build-release").append({"run": {"name": "Nowy krok", "command": "true"}})
 
     failures = []
+    missing_branch = script_text.replace("    commit|nightly-debug|release)\n", "    nightly-debug|release)\n", 1)
+    if not any("galezie case" in text for text in set(check(cfg, missing_branch)) - base):
+        failures.append("brak galezi commit w case nie dal nowego problemu")
     for label, mutate in (("nowa instancja", m_new_instance), ("ctest_jobs", m_ctest_jobs),
                           ("usunieta flaga -D", m_drop_flag), ("sciezka artefaktu", m_artifact),
                           ("srodowisko", m_env), ("obraz", m_image), ("nowy krok", m_new_step)):

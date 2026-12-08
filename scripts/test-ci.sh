@@ -658,6 +658,10 @@ case "$profile" in
         step "Research gate H9/H10"
         cmake --build build/Release --target test_gate --parallel 4
         ;;
+    *)
+        echo "test-ci: brak implementacji profilu $profile" >&2
+        exit 2
+        ;;
 esac
 
 exit "$status"

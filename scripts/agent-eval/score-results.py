@@ -83,8 +83,8 @@ def score(run, directory, task):
     failed = failures(full)
     own_pass = bool(own) and all(full.get(test) == "run" for test in own)
     nofix = report("own_nofix")
-    # Jak kod wyjscia w rejestracji: oblany albo zablokowany (np. oprawa) wlasny test.
-    own_regression = any(nofix.get(test) in ("fail", "blocked") for test in own)
+    # Tylko porazka wykonanego testu dowodzi, ze wykrywa regresje bez poprawki.
+    own_regression = any(nofix.get(test) == "fail" for test in own)
 
     # Kazde powtorzenie musi wykonac wskazany test. Zielona oprawa sama nie wystarcza.
     rerun = {}
