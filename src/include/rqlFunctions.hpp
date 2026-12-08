@@ -31,6 +31,25 @@
 /// - `RQLParser::exitExpression` i `exprSimplify` porownuja `getStr_() == "to_string"`
 ///   doslownie. Bez kanonizacji `TO_STRING(x:16)` przeszloby te warunki bokiem i dalo
 ///   zla szerokosc pola w deskryptorze.
+///
+/// Ograniczenia gramatyki (do 2026-12-08 w `src/retractor/lib/CLAUDE.md`). Pilnuja ich
+/// `rule_guards` (brak `COMMA` w `function_call`, nazwa nie koliduje z tokenem leksera)
+/// i `every_rql_function_has_an_evaluator_branch` (kazdy wiersz ma galaz w ewaluatorze);
+/// nowa funkcja nie wymaga zmiany gramatyki, tylko wiersza ponizej i galezi ewaluatora:
+///
+/// - BEZ `COMMA` w argumentach: `select_list` rozdziela wyrazenia przecinkiem, a tryb SLL
+///   ANTLR4 ignoruje kontekst stosu wywolan, wiec `f(a, b)` w wielopozycyjnym SELECT
+///   parsuje sie jako `f(a)` i osobna pozycja listy `b`;
+/// - gramatyka ma dokladnie dwa ksztalty: `f(expr)` i `f(expr : int_const)`. Drugi nalezy
+///   tylko do `to_string`: `N` (literal albo stala `LET` `?NAZWA`, #440) to zadeklarowana
+///   szerokosc pola wyjsciowego niesiona w tokenie jako `IDXPAIR`, nie wartosc na stosie.
+///   Funkcja z dwoma OBLICZANYMI argumentami potrzebuje nowej alternatywy gramatyki
+///   (sprawdzone: `fn=ID '(' expression_factor ( COLON expression_factor )* ')'` parsuje sie)
+///   i wiersza arnosci;
+/// - `MIN`, `MAX`, `AVG`, `SUMC` sa tokenami leksera, wiec minimum skalarne potrzebuje innej
+///   nazwy. Sluza reduktorowi strumienia `MIN(s)` we `FROM` i agregatowi okna rekordow
+///   `MIN(expr : N)` w wyrazeniu `SELECT` (`window_agg`), ktory dzieli ksztalt `expr : N`
+///   z `to_string`, ale nie jego znaczenie.
 namespace rdb {
 
 /// @requirements-exempt RqlFunction: Rekord katalogu funkcji RQL: nazwy i dopuszczalna liczba argumentow.

@@ -42,7 +42,7 @@ set_property(GLOBAL PROPERTY IT_NAMESPACE_NEXT 0)
 
 # Testy integracyjne wolaja xretractor / xqry / xtrdb GOLA NAZWA, czyli z PATH-u
 # - i celowo, bo sprawdzaja binarium ZAINSTALOWANE, a nie to z drzewa budowy
-# (patrz test/CLAUDE.md). Katalog instalacji (${CMAKE_INSTALL_PREFIX}/bin,
+# (patrz CONTRIBUTING.md). Katalog instalacji (${CMAKE_INSTALL_PREFIX}/bin,
 # domyslnie ~/.local/bin) nie zawsze jest jednak w PATH - na macOS i w powloce
 # nielogowanej zwykle go nie ma - i wtedy WSZYSTKIE te testy padaja na "command
 # not found", bez zwiazku z tym, co badaja.

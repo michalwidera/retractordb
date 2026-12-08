@@ -5,7 +5,7 @@ description: Przepis na pomiar porównawczy silnika na korpusie paper-arXiv/usec
 
 # Comparative measurement - przepis
 
-Reguła (każdy werdykt wydajnościowy na rodzinach uc01..uc08) i embargo publikacyjne są w `CLAUDE.md`, sekcja *Comparative measurement*. Ten plik zawiera przepis.
+Reguła: każde twierdzenie o wydajności silnika - kandydat na optymalizację, regresja, A/B dwóch commitów - mierzy się na ośmiu rodzinach `uc01`..`uc08` z siostrzanego `paper-arXiv/usecases`. Potok EKG i plan z jednym węzłem ADD to tylko szybkie sondy; werdykt na nich nie stoi. Korpus jest objęty embargiem z `CLAUDE.md` (*Publication embargo*).
 
 **Two workloads are not a sample.** Issue #272 drew a conclusion about the instruction-to-time converter from the ADD plan and ECG alone; the eight families retracted it - both sat at the bottom of the spread, and the converter ranged 0,00 (uc05) to 0,36 (uc06). The converter is a property of the PAIR (change, workload) and says nothing on its own; `uc05` is the standing counterexample: -3,65 % instructions, exactly zero time.
 

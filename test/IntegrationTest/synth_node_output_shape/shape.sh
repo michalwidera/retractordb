@@ -1,7 +1,7 @@
 #!/bin/bash
 # KSZTALT: typy pol wyjsciowych w `-c`. Jawna lista i `SELECT *` nad tym samym wezlem daja ten sam typ.
 #
-# Wartosci liczy value.sh (regula przy issue202_hash_shift_e2e w CLAUDE.md).
+# Wartosci liczy value.sh (regula przy issue202_hash_shift_e2e w CONTRIBUTING.md).
 set -e
 mkdir -p temp
 

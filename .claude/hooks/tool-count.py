@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# PostToolUse: licznik wywolan narzedzi w sesji (#665, B7) - zamiast liczenia "na oko" z *Context hygiene*.
+# PostToolUse: licznik wywolan narzedzi w sesji (#665, B7) - zamiast liczenia "na oko" (dawne *Context hygiene*).
 # Kazde wywolanie czyta caly kontekst, wiec koszt sesji rosnie mniej wiecej z kwadratem jej dlugosci
 # (2026-10-02/03: trzy sesje po 270-410 wywolan kosztowaly tyle, co osiem sesji z 2026-09-29..10-01).
-# Przy THRESHOLD wywolaniach, a potem co STEP, hook dopisuje do kontekstu ostrzezenie z CLAUDE.md.
+# Przy THRESHOLD wywolaniach, a potem co STEP, hook dopisuje do kontekstu ostrzezenie (WARNING).
 # Wywolania subagentow (pole agent_id) nie licza sie - nie rozpychaja kontekstu glownej sesji.
 # Stan: plik na sesje w $RDB_HOOK_STATE_DIR (domyslnie $XDG_RUNTIME_DIR albo /tmp, podkatalog
 # rdb-claude-toolcount); flock, bo rownolegle wywolania odpalaja hook jednoczesnie.
@@ -37,7 +37,7 @@ def main() -> int:
         f.truncate()
         f.write(str(n))
     if n >= THRESHOLD and (n - THRESHOLD) % STEP == 0:
-        msg = (f"To {n}. wywolanie narzedzia w tej sesji (CLAUDE.md, *Context hygiene*). Powiedz czlowiekowi: "
+        msg = (f"To {n}. wywolanie narzedzia w tej sesji (#665, B7). Powiedz czlowiekowi: "
                f"\"{WARNING}\" i zaproponuj (a) commit biezacego stanu i koniec sesji albo (b) przeniesienie "
                "reszty pracy do nowej sesji z notatka przekazania.")
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))

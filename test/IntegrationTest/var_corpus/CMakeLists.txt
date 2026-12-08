@@ -27,7 +27,7 @@ foreach(
 endforeach()
 
 # Pod valgrindem tylko dwa przypadki: pokrycie src/ pozostalych miesci sie w
-# calosci w uc12 i uc15 (pomiar 2026-11-28, test/CLAUDE.md "Valgrind copies
+# calosci w uc12 i uc15 (pomiar 2026-11-28, CONTRIBUTING.md "Valgrind copies
 # check code, not tests"). uc15 jako jedyny prowadzi przez IS_NQ w parserze i
 # zatrzymanie po wyczerpaniu wejscia, uc12 przez porownanie FLOAT w
 # streamInstance. Najdluzszy dawny wariant, uc13 (~35 s), nie wnosil nic.

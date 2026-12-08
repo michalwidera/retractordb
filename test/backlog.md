@@ -1,6 +1,6 @@
 # Backlog silnika
 
-Lista zmian w silniku (`src/`), które trzeba wdrożyć w przyszłości, ale które świadomie nie weszły do sesji, w której się pojawiły. Źródłem wpisu jest zwykle praca nad czymś innym: przy naprawie testu, przeglądzie kodu albo przebiegu ablacji wychodzi pomysł, brakująca reguła lub brakujące sprawdzenie. Zgodnie z `CLAUDE.md` („Surgical edits") taka rzecz nie jest robiona przy okazji - zostaje zapisana tutaj, a decyzja o realizacji należy do człowieka i jest osobnym zadaniem.
+Lista zmian w silniku (`src/`), które trzeba wdrożyć w przyszłości, ale które świadomie nie weszły do sesji, w której się pojawiły. Źródłem wpisu jest zwykle praca nad czymś innym: przy naprawie testu, przeglądzie kodu albo przebiegu ablacji wychodzi pomysł, brakująca reguła lub brakujące sprawdzenie. Taka rzecz nie jest robiona przy okazji - zostaje zapisana tutaj, a decyzja o realizacji należy do człowieka i jest osobnym zadaniem.
 
 Plik jest pamięcią projektu, nie trackerem zgłoszeń. Wpis ma pozwolić podjąć temat po tygodniach bez odtwarzania kontekstu: skąd się wziął, jak wygląda kod dziś, jak go zrealizować i po czym poznać, że jest gotowe.
 

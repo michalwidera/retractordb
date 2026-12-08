@@ -5,7 +5,7 @@ description: Recepty watermarks-remover - naprawa punktowa trafienia w kodzie i 
 
 # Watermark check - recepty
 
-Reguła jest w `CLAUDE.md`, sekcja „AI watermark hygiene (text)". Skan kodu po edycji robi hook `watermark-strict.py`, kontrolę przed commitem i pushem `scripts/hygiene-check.sh`. Lokalne skrypty, bez Docker/HTTP i bez warstwy B.
+Tekst wchodzący do repozytorium - źródła, skrypty, `.md`, `.rql`, `.g4`, CMake, TOML/YAML, wiadomości commitów - nie ma znaków pochodzenia AI (niewidoczne Unicode, homoglify spacji); obrazy poza zakresem. Nie wklejaj do pliku źródłowego wyjścia modelu, przeglądarki ani czatu. Trafienie w kodzie: stop, zgłoś człowiekowi plik, linię i codepoint. Skan kodu po edycji robi hook `watermark-strict.py`, kontrolę przed commitem i pushem `scripts/hygiene-check.sh`. Lokalne skrypty, bez Docker/HTTP i bez warstwy B.
 
 ```bash
 WM="${WATERMARKS_REMOVER:-$HOME/github/watermarks-remover}/service/scripts"

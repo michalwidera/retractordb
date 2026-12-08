@@ -14,7 +14,7 @@ set(TestID "it_${TestID}")
 # zapisywalo 16777220 zamiast 16777218, tylko przy
 # RDB_OPT_SIMPLIFY_EXPRESSIONS=ON.
 #
-# DWA wpisy (regula przy issue202_hash_shift_e2e w CLAUDE.md). Oczekiwany
+# DWA wpisy (regula przy issue202_hash_shift_e2e w CONTRIBUTING.md). Oczekiwany
 # ksztalt (brak przepisania) jest prawdziwy takze przy wylaczonym przebiegu,
 # wiec zaden wpis nie dostaje DISABLED pod ablacja.
 

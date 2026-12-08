@@ -15,8 +15,8 @@ set(TestID "it_${TestID}")
 #
 # DWA wpisy: asercja o ksztalcie planu i asercja o policzonej wartosci nie
 # dziela jednego wpisu ctest - patrz regula przy issue202_hash_shift_e2e w
-# CLAUDE.md. Oczekiwany ksztalt (brak przepisania) jest prawdziwy takze przy
-# wylaczonym przebiegu, wiec zaden wpis nie dostaje DISABLED pod ablacja.
+# CONTRIBUTING.md. Oczekiwany ksztalt (brak przepisania) jest prawdziwy takze
+# przy wylaczonym przebiegu, wiec zaden wpis nie dostaje DISABLED pod ablacja.
 
 add_test(
   NAME ${TestID}-shape

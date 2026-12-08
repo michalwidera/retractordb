@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # PreToolUse (Bash): ctest i ninja test* zwracaja tylko ogon wyjscia, calosc idzie do logu.
-# Powod: pelny log testow wczytany do sesji wraca w kazdej kolejnej turze (CLAUDE.md,
-# "Delegation to subagents"). Przepisujemy tylko proste polecenia: `ctest ...` albo
+# Powod: pelny log testow wczytany do sesji wraca w kazdej kolejnej turze (skill
+# delegation). Przepisujemy tylko proste polecenia: `ctest ...` albo
 # `ninja [-C <katalog>] test|test-valgrind|test_gate`, oba opcjonalnie po `cd <katalog> &&`.
 # Poza cudzyslowem nie moze byc innego operatora (potok, przekierowanie, srednik, podpowloka),
 # a $, ` i \ tylko w apostrofach; listowanie (-N, --show-only) ma byc widoczne w calosci.

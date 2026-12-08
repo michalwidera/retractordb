@@ -5,7 +5,7 @@ description: Reguły delegowania do subagentów z .claude/agents - tabela, co wo
 
 # Delegowanie do subagentów - tabela i reguły prowadzenia
 
-Reguła stała (delegowanie jest wyjątkiem, co zostaje w głównej sesji) jest w `CLAUDE.md`, sekcja *Delegation to subagents*. Ten plik zawiera resztę.
+Delegowanie jest wyjątkiem. Główna sesja zachowuje cel, plan, decyzje projektowe, analizę przyczyny, każdy wniosek przekazywany człowiekowi oraz commit albo handoff, i czyta każdy diff wytworzony przez agenta. Model i effort wybiera człowiek; `high` jest domyślny, `xhigh` dla planowania zmian w kompilatorze albo we współbieżności.
 
 **Why delegation is the exception.** Measured on 2026-10-03 (the #269 session): in the window in which agents worked, the main session cost about four times as much as the agents themselves - every agent report wakes the main session on its whole context, the self-contained prompt is written in the most expensive kind of token, and the main session re-checked what the agents had checked. Delegate only where that overhead is clearly smaller than doing the work in place. A short build, `ninja test`, searches inside this repository, ordinary edits, debug loops that need raw output and the pre-handoff check stay in the main session.
 
@@ -27,6 +27,6 @@ Delegate only this:
 - Agents load only at session start. If `.claude/agents/` changed during the session, do the work in place - never emulate an agent by pasting its definition into a `general-purpose` prompt.
 - While an agent runs in the background, wait for its notification: do not poll it (`ps`, `kill -0`, reading its output file), and do not run the same check in the main session. A check is either delegated or run in place - never both. `one-build-guard.py` refuses a second build or test run beside a running one; `investigator` copies never touch a shared build directory or install.
 - An agent's report is evidence, not a verdict. Before telling the human that a check passed, read the verbatim lines it returned (ctest summary, exit codes, `cmp` results); a missing line means the check was not run. Reading those lines is the verification - do not repeat the check.
-- Agents never commit, push, open pull requests or touch CI, and the embargo in *Comparative measurement* binds them as it binds the main session. A permission prompt raised by an agent is a stop signal: read the command before approving it.
-- Files changed by `implementer` count toward the *Planning threshold*, and the main session reads its diff before the handoff.
+- Agents never commit, push, open pull requests or touch CI, and the *Publication embargo* in `CLAUDE.md` binds them as it binds the main session. A permission prompt raised by an agent is a stop signal: read the command before approving it.
+- Files changed by `implementer` count toward the planning threshold in `CLAUDE.md` (*Planning*), and the main session reads its diff before the handoff.
 - A failed agent run is retried at most once, with a corrected prompt; after that the main session does the work itself.

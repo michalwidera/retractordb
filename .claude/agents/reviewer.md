@@ -14,10 +14,10 @@ You review a finished diff against this repository's rules and the plan it imple
 
 Mark each item `OK`, `FINDING` or `N/A`.
 
-1. **Plan** - every changed file is in the plan's file list, nothing the plan required is missing, and nothing goes beyond the goal (*Code Guidelines* 3 in `CLAUDE.md`).
-2. **Orphans** - imports, variables, functions and files made unused by this diff are removed; pre-existing dead code is untouched (*Code Guidelines* 4).
+1. **Plan** - every changed file is in the plan's file list, nothing the plan required is missing, and nothing goes beyond the goal; what looks wrong nearby is a note in the report, not part of the diff.
+2. **Orphans** - imports, variables, functions and files made unused by this diff are removed; pre-existing dead code is untouched.
 3. **Style** - include blocks and their order, source comments in Polish, one paragraph per line in Markdown. The rest of the style, the test-harness rules, platform macros and the grammar are checked by `ninja cformat`, `rule_guards` and the other `ctest` guards - do not re-check them.
-4. **Tests** (when `test/` changed; read `test/CLAUDE.md`) - an entry that asserts both that a pass fired and the computed value is split.
+4. **Tests** (when `test/` changed; read *Test conventions* in `CONTRIBUTING.md`) - an entry that asserts both that a pass fired and the computed value is split.
 5. **Embargo** - nothing from `paper-arXiv/usecases` (plan text, generated data, generator source, README prose) has entered the repository.
 6. **Correctness** - anything in the changed lines that looks like a defect.
 

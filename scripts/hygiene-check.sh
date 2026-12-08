@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# Kontrola przed oddaniem diffu, commitem lub pushem (CLAUDE.md: "AI watermark
-# hygiene", "Code Style"). Zastepuje agenta hygiene-check: wszystkie sprawdzenia
+# Kontrola przed oddaniem diffu, commitem lub pushem (CLAUDE.md, *Commits, push
+# and CI*; skill watermark-check). Zastepuje agenta hygiene-check: wszystkie sprawdzenia
 # sa deterministyczne, wiec nie potrzebuja modelu.
 #
 # Tylko raportuje - niczego nie czysci, nie formatuje i nie stage'uje.

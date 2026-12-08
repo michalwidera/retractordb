@@ -3,7 +3,7 @@
 #
 # Asercje dotycza wylacznie tego, CZY plan sie kompiluje, co mowi komunikat i jaki offset
 # dostaje poprawne odwolanie. Wartosci liczy value.sh (regula przy issue202_hash_shift_e2e
-# w CLAUDE.md).
+# w CONTRIBUTING.md).
 set -e
 . "$(dirname "$0")/../portable.sh"
 mkdir -p temp
