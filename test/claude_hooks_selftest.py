@@ -76,7 +76,7 @@ def test_git_guard(tmp):
         ("git push --all origin", proj, "deny"),
         ("git push origin 'refs/heads/*:refs/heads/*'", proj, "deny"),
         ("git push origin --delete master", proj, "deny"),
-        ("git push -u origin fix/x", proj, ""),  # #669: liczy sie cel, nie biezaca galaz
+        ("git push -u origin fix/x:refs/heads/fix/x", proj, ""),  # #669: rozstrzyga jawny cel
         ("git push -o ci.skip origin HEAD:fix/x", proj, ""),
         ("git push origin dev/muro:fix/x", proj, ""),
         (f"cd {proj} && git commit -am x", tmp, "deny"),
@@ -98,7 +98,9 @@ def test_git_guard(tmp):
         got = run(cmd, cwd)
         expect(f"git-guard [{cmd}] cwd={os.path.basename(cwd)}", got == want, f"oczekiwano {want!r}, jest {got!r}")
     sh(proj, "git", "switch", "-q", "-c", "feature")
-    for cmd, want in [("git commit -m x", ""), ("git push origin feature", ""), ("git push", ""),
+    for cmd, want in [("git commit -m x", ""), ("git push origin feature", "deny"), ("git push", "deny"),
+                      ("git push origin feature:", "deny"), ("git push origin HEAD", "deny"),
+                      ("git push origin HEAD:refs/heads/feature", ""), ("git push --delete origin feature", ""),
                       ("git push origin master", "deny"),
                       ("git push origin HEAD:master", "deny"), ("git push origin +HEAD:refs/heads/dev/muro", "deny")]:
         got = run(cmd)
@@ -187,15 +189,19 @@ def test_tool_count(tmp):
 
 # ---------------------------------------------------------------- B3 pre-handoff
 def test_pre_handoff(tmp):
+    def report(*files):
+        p = subprocess.run([sys.executable, PRE_HANDOFF, "--files", *files], capture_output=True, text=True, check=True)
+        return p.stdout.splitlines()
+
     def required(*files):
-        p = subprocess.run([sys.executable, PRE_HANDOFF, "--files", *files], capture_output=True, text=True)
-        return {ln.split("  <-")[0].removeprefix("WYMAGANE").strip()[:12] for ln in p.stdout.split("\n")
+        return {ln.split("  <-")[0].removeprefix("WYMAGANE").strip()[:12] for ln in report(*files)
                 if ln.startswith("WYMAGANE")}
 
     suite = {"ninja test", "ninja test-v"}
     cases = [
         (["README.md"], set()),
         (["src/retractor/lib/compiler.cpp"], suite | {"ctest w buil", "ninja test_g", "floor ablacj", "wiazanie Pyt"}),
+        (["src/embed/engine.cc"], suite | {"ctest w buil", "ninja test_g", "wiazanie Pyt"}),
         (["test/CMakeLists.txt"], suite | {"ctest w buil"}),
         (["test/UnitTest/test_expeval.cpp"], suite | {"ctest w buil"}),
         (["api/python/retractordb/__init__.py"], suite | {"wiazanie Pyt"}),
@@ -208,6 +214,12 @@ def test_pre_handoff(tmp):
     for files, want in cases:
         got = required(*files)
         expect(f"pre-handoff {files}", got == want, f"oczekiwano {sorted(want)}, jest {sorted(got)}")
+
+    release = report("src/embed/engine.cc")
+    expect("pre-handoff Release - zestaw jak w CI",
+           any("ctest --test-dir build/Release/test -LE 'valgrind|api'" in ln for ln in release))
+    expect("pre-handoff Release - API budowane i uruchamiane osobno",
+           any("cmake --build build/Release --target test-api" in ln for ln in release))
 
     proj = os.path.join(tmp, "handoff")
     repo(proj, "topic")

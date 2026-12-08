@@ -2,8 +2,8 @@
 # PreToolUse (Bash): reguly gita z CLAUDE.md (*Commits, push and CI*) wymuszone kodem (#665, B2).
 #   - `git commit` na `dev/muro` i `master` - odmowa (tam commituje tylko czlowiek);
 #   - `git push` z celem `dev/muro` albo `master` - odmowa (tam pushuje tylko czlowiek, `master` dostaje zmiany
-#     wylacznie przez pull request). O odmowie decyduje galaz docelowa, nie biezaca: push bez refspecu i `HEAD`
-#     bez `:` ida do galezi o nazwie biezacej, `--all`, `--mirror` i refspec z `*` - zawsze odmowa (#669);
+#     wylacznie przez pull request). Cel musi byc jawny: bez prawej strony refspecu Git moze wybrac
+#     cel z konfiguracji. Wyjatek to `--delete <cel>`. `--all`, `--mirror` i refspec z `*` sa odrzucane;
 #   - `git stash` - odmowa poza `list` i `show` (w repozytorium bywa cudzy schowek, ktory `pop` zdejmie);
 #   - przelaczenie na `master` (`git checkout master`, `git switch master`) - pytanie do czlowieka.
 # Hook dotyczy tylko tego repozytorium (takze jego worktree): katalog polecenia wyznacza `cd X` przed `git`
@@ -43,9 +43,9 @@ def common_dir(d: str) -> str:
     return os.path.realpath(c) if c else ""
 
 
-def push_targets(args: list[str], branch: str) -> list[str]:
+def push_targets(args: list[str]) -> list[str]:
     """Galezie docelowe `git push`; "*" oznacza cel nieustalony albo wiele galezi naraz."""
-    pos, repo_opt, k = [], False, 0
+    pos, repo_opt, delete, k = [], False, False, 0
     while k < len(args):
         a = args[k]
         if a == "--":
@@ -53,8 +53,10 @@ def push_targets(args: list[str], branch: str) -> list[str]:
             break
         if a in ("--all", "--mirror", "--branches"):
             return ["*"]
-        if a.startswith("--repo"):
+        if a == "--repo" or a.startswith("--repo="):
             repo_opt = True
+        if a in ("-d", "--delete"):
+            delete = True
         if a.startswith("-"):
             k += 2 if a in PUSH_OPTS_WITH_ARG else 1
             continue
@@ -62,13 +64,11 @@ def push_targets(args: list[str], branch: str) -> list[str]:
         k += 1
     refspecs = pos if repo_opt else pos[1:]
     if not refspecs:
-        return [branch or "*"]
+        return ["*"]
     out = []
     for r in refspecs:
-        r = r.removeprefix("+")
-        src, colon, dst = r.partition(":")
-        dst = dst if colon else (branch if src in ("HEAD", "@") else src)
-        if "*" in dst:
+        _, colon, dst = r.removeprefix("+").rpartition(":")
+        if not (colon or delete) or not dst or "*" in dst:
             return ["*"]
         out.append(dst.removeprefix("refs/heads/"))
     return out
@@ -108,12 +108,10 @@ def check(cmd: str, cwd: str, project: str) -> tuple[str, str]:
                 return "deny", (f"git commit na galezi {branch} jest zastrzezony dla czlowieka (CLAUDE.md, *Commits, "
                                 "push and CI*). Oddaj diff do przegladu; commit wykonuje czlowiek.")
         elif sub == "push":
-            branch = git(gd, "branch", "--show-current")
-            for dst in push_targets(args, branch):
+            for dst in push_targets(args):
                 if dst == "*":
-                    return "deny", ("git push bez jednoznacznej galezi docelowej (--all, --mirror, refspec z *, "
-                                    "odlaczony HEAD) moze trafic w master/dev/muro - zastrzezony dla czlowieka. "
-                                    "Podaj galaz docelowa jawnie.")
+                    return "deny", ("git push wymaga jawnego celu w refspecu <zrodlo>:<cel>. "
+                                    "Cel z konfiguracji albo wiele galezi moze objac master/dev/muro.")
                 if dst in PROTECTED:
                     return "deny", (f"git push do {dst} jest zastrzezony dla czlowieka (CLAUDE.md, *Commits, push "
                                     "and CI*; master tylko przez pull request).")

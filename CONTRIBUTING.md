@@ -145,7 +145,7 @@ Integration tests run the *installed* programs, so run `ninja install` before `n
 
 ### Test conventions
 
-Enforced by tests and not repeated here: stale installed binaries or a stale build copy of `test/IntegrationTest/` (`it_provenance_guard`), semicolons inside an `add_test` `-c` argument (`harness_command_integrity`), `cmake -E compare_files` instead of `compare.sh` and the form of `DISABLED` (`rule_guards`), requirement IDs and `covers` (`st_req_trace`; the syntax is in `scripts/req-trace.py`). Diagnosing a CI failure: `scripts/collect-test-failures.py`.
+Enforced by tests and not repeated here: stale installed binaries or a stale build copy of `test/IntegrationTest/` (`it_provenance_guard`), semicolons inside an `add_test` `-c` argument (`harness_command_integrity`), the use of `compare.sh` to print differences on failure and the form of `DISABLED` (`rule_guards`), requirement IDs and `covers` (`st_req_trace`; the syntax is in `scripts/req-trace.py`). Diagnosing a CI failure: `scripts/collect-test-failures.py`.
 
 **Installed binary, build copy, namespaces.** A program called by name runs the *installed* binary, and the script runs from its *build copy*: after editing an integration `.sh` and the C++ it exercises, `cmake . && ninja && ninja install && ctest`. Some tests name a build-tree target instead (`$<TARGET_FILE:...>`, `${CMAKE_BINARY_DIR}/src/...`) - the registered command (`ctest -N -V -R '<test name>'`) shows which. Every integration directory gets its own `RDB_NAMESPACE`, `TMPDIR` and `RESOURCE_LOCK` from the `add_test` macro, which documents the opt-out `IT_NO_NAMESPACE`; the engine logs to `$TMPDIR/xretractor.log`, not to the working directory.
 

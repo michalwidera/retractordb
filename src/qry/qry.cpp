@@ -289,13 +289,6 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
   try {
     while (!transport_->done) {
       if (_kbhit(ignoreAnyKey)) break;
-      if (elemLimitCnt == 1) {
-        if (vm.contains("kill")) {
-          netClient("kill", "");
-          transport_->done = true;
-        }
-        break;
-      }
       while (transport_->popQueue(e_value)) {
         const std::string streamN = e_value.get("stream", "");
         const std::string nullmap = e_value.get("nullmap", "");
@@ -333,11 +326,8 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
             ++rendered;
             lastData = std::chrono::steady_clock::now();
           }
-        // Budzet elementow (-m N) musi zamykac TAKZE ta petle, nie tylko zewnetrzna.
-        // Pojedynczy obrot oproznia kolejke do konca, wiec gdy producent zdazyl wlozyc
-        // wiecej niz jeden wiersz, wszystkie szly na wyjscie i dopiero potem petla
-        // zewnetrzna sprawdzala budzet. `-m 1` na strumieniu z tablica dawalo dwie klatki
-        // gnuplota zamiast jednej -- wynik zalezny od wyscigu, a mial byc powtarzalny.
+        // Po odebraniu N elementow zostaw reszte kolejki producenta. `-m 1` ma wypisac
+        // jeden rekord takze wtedy, gdy kolejka ma ich juz kilka.
         if (elemLimitCnt == 1) break;
       }
       // Jeden kadr na oproznienie kolejki, nie na wiersz (#659). Przy 360 Hz i oknie 1440 x 3
@@ -349,13 +339,21 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
         gnuplotFramePending = false;
         lastGnuplotFrame    = std::chrono::steady_clock::now();
       }
-      std::this_thread::sleep_for(ipc::kQueuePollInterval);
+      // Po wypisaniu ostatniego kadru koniec strumienia albo wyczerpany limit rozstrzygaja
+      // odbior. Opoznienie budzika po N-tym rekordzie nie moze zmienic sukcesu w blad ciszy.
+      if (transport_->done) break;
+      if (elemLimitCnt == 1) {
+        if (vm.contains("kill")) netClient("kill", "");
+        break;
+      }
+      // Po snie wracamy najpierw do kolejki: mogl juz nadejsc rekord albo znacznik konca.
       if (std::chrono::steady_clock::now() - lastData > std::chrono::milliseconds(serverNoDataTimeoutMs_)) {
         SPDLOG_WARN("No data received for {} ms, assuming server is dead.", serverNoDataTimeoutMs_);
         transport_->done = true;
         serverWentSilent = true;
         break;
       }
+      std::this_thread::sleep_for(ipc::kQueuePollInterval);
     }
     // Bez drenazu kolejki producenta. Do 2026-11-04 (#599) stala tu petla zdejmujaca po elemencie
     // na kQueuePollInterval az do pustej kolejki; przy strumieniu szybszym niz ~1 kHz kolejka nie
