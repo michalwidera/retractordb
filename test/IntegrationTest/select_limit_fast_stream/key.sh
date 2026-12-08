@@ -1,5 +1,5 @@
 #!/bin/bash
-# covers: qry.qry.5~1
+# covers: qry.qry.5~1, qry.qry.6~1
 # `xqry -s` bez limitu, zatrzymany klawiszem operatora na strumieniu 10 kHz, ma sie zakonczyc
 # zaraz po klawiszu (#599, sciezka klawisza; run.sh sprawdza sciezke limitu -m N).
 #

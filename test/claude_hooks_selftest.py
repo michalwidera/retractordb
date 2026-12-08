@@ -189,8 +189,9 @@ def test_pre_handoff():
     suite = {"ninja test", "ninja test-v"}
     cases = [
         (["README.md"], set()),
-        (["src/retractor/lib/compiler.cpp"], suite | {"ninja test_g", "floor ablacj", "wiazanie Pyt"}),
-        (["test/CMakeLists.txt"], suite),
+        (["src/retractor/lib/compiler.cpp"], suite | {"ctest w buil", "ninja test_g", "floor ablacj", "wiazanie Pyt"}),
+        (["test/CMakeLists.txt"], suite | {"ctest w buil"}),
+        (["test/UnitTest/test_expeval.cpp"], suite | {"ctest w buil"}),
         (["api/python/retractordb/__init__.py"], suite | {"wiazanie Pyt"}),
         ([".circleci/config.yml"], suite),
         ([".claude/hooks/git-guard.py"], suite),

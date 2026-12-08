@@ -718,10 +718,15 @@ add_dependencies(
   rdb_monitor)
 
 # `ninja test-api` - testy API, budowane i uruchamiane wylacznie na zadanie.
+# Raport JUnit w api-results/ (poza test/, ktore CI zbiera osobno) czyta krok
+# store_test_results po `API client tests` w .circleci/config.yml.
 add_custom_target(
   test-api
-  COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR} -L api
-          --output-on-failure
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/api-results
+  COMMAND
+    ${CMAKE_CTEST_COMMAND} --test-dir ${CMAKE_BINARY_DIR} -L api
+    --output-on-failure --output-junit
+    ${CMAKE_BINARY_DIR}/api-results/test_results.xml
   COMMENT "Testy API klienckiego (ctest -L api)")
 add_dependencies(test-api xretractor xqry test_api_client test_api_spawn)
 

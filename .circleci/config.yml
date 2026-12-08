@@ -494,11 +494,17 @@ commands:
       # pip w jobach make) daje dla niezbudowanego $<TARGET_FILE:test_api_client> "Not
       # Run" zamiast pominiecia przez SKIP_RETURN_CODE 77. Target test-api buduje
       # klienta i uruchamia `ctest -L api` - jak scripts/macos-build.sh od 1559413f.
+      # `when: always`: testy api niosa wlasna informacje takze wtedy, gdy glowny ctest
+      # oblal; job i tak pada na kodzie poprzedniego kroku.
       - run:
           name: API client tests
+          when: always
           command: |
             export PATH="$HOME/.local/bin:$PATH"
             cmake --build build/<< parameters.build_type >> --target test-api
+      - store_test_results:
+          when: always
+          path: build/<< parameters.build_type >>/api-results
   run-valgrind:
     steps:
       - run:
