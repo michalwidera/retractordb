@@ -108,22 +108,18 @@ def test_one_build_guard():
     # Biegnacy proces o nazwie ninja: kazde polecenie budowy/testu dostaje odmowe.
     fake = subprocess.Popen(["bash", "-c", "exec -a ninja sleep 60"])
     try:
-        # Czekanie, az proces bedzie widoczny w /proc jako ninja; inaczej opis tego, co widac
-        # (CI ARM 2026-12-07: hook nie widzial procesu, przyczyna nieustalona).
+        # Czekanie, az `ps` pokaze proces jako ninja (to samo zrodlo co hook - na Darwinie nie ma /proc);
+        # inaczej opis tego, co widac (CI ARM 2026-12-07: hook nie widzial procesu, przyczyna nieustalona).
         seen, deadline = "", time.time() + 5
         while time.time() < deadline:
-            try:
-                with open(f"/proc/{fake.pid}/cmdline", "rb") as f:
-                    seen = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
-                owner = os.stat(f"/proc/{fake.pid}").st_uid
-            except OSError as e:
-                seen, owner = f"({e})", None
-            if seen.split(" ")[:1] == ["ninja"] and owner == os.getuid():
+            p = subprocess.run(["ps", "-ww", "-o", "uid=,args=", "-p", str(fake.pid)], capture_output=True, text=True)
+            seen = p.stdout.strip() or f"(ps: kod {p.returncode})"
+            if seen.split()[:2] == [str(os.getuid()), "ninja"]:
                 break
             time.sleep(0.05)
         else:
             expect("one-build-guard: falszywy proces ninja", False,
-                   f"pid {fake.pid} cmdline={seen!r} wlasciciel /proc={owner} uid={os.getuid()} poll={fake.poll()}")
+                   f"pid {fake.pid} ps={seen!r} uid={os.getuid()} poll={fake.poll()}")
         for cmd in ("ninja", "cd build/Debug && ninja test", "timeout 600 ctest -R x", "bash scripts/buildrdb.sh debug",
                     "cmake --build build/Debug", "env A=1 nice -n 5 ctest", "scripts/" + "ablation-floor.sh -R x"):
             got = run(cmd)

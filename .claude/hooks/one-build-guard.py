@@ -10,6 +10,7 @@
 # Wejscie: JSON na stdin. Wyjscie: {} (bez decyzji) albo deny.
 import json
 import os
+import subprocess
 import sys
 
 from cmdsplit import simple_commands
@@ -45,29 +46,32 @@ def launches(cmd: str) -> bool:
     return False
 
 
+def processes() -> list[tuple[int, int, int, list[str]]]:
+    """(pid, ppid, uid, slowa polecenia) kazdego procesu z `ps` - Linux i macOS (Darwin nie ma /proc).
+
+    Slowa z podzialu `args` na bialych znakach: liczy sie tylko nazwa programu i pierwszy argument."""
+    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,uid=,args="], capture_output=True, text=True,
+                         timeout=5).stdout
+    result = []
+    for line in out.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) == 4 and parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit():
+            result.append((int(parts[0]), int(parts[1]), int(parts[2]), parts[3].split()))
+    return result
+
+
 def running() -> str:
     """Opis pierwszego biegnacego procesu budowy/testu tego uzytkownika albo pusty napis.
 
     Przodkowie hooka sie nie licza (pod ctest samotest ma za przodka sam ctest)."""
+    procs = processes()
+    parent = {pid: ppid for pid, ppid, _, _ in procs}
     uid, skip, pid = os.getuid(), set(), os.getpid()
     while pid > 1 and pid not in skip:
         skip.add(pid)
-        try:
-            with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
-                pid = int(f.read().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            break
-    for pid in os.listdir("/proc"):
-        if not pid.isdigit() or int(pid) in skip:
-            continue
-        try:
-            if os.stat(f"/proc/{pid}").st_uid != uid:
-                continue
-            with open(f"/proc/{pid}/cmdline", "rb") as f:
-                args = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
-        except OSError:
-            continue
-        if not args:
+        pid = parent.get(pid, 0)
+    for pid, _, owner, args in procs:
+        if pid in skip or owner != uid or not args:
             continue
         names = [os.path.basename(a) for a in args[:2]]
         hit = names[0] in TOOLS and not any(a.split("=")[0] in READ_ONLY[names[0]] for a in args[1:])
@@ -84,7 +88,10 @@ def main() -> int:
         print("{}")
         return 0
     cmd = (data.get("tool_input") or {}).get("command") if data.get("tool_name") == "Bash" else None
-    busy = running() if isinstance(cmd, str) and launches(cmd) else ""
+    try:
+        busy = running() if isinstance(cmd, str) and launches(cmd) else ""
+    except (OSError, subprocess.SubprocessError):
+        busy = ""  # bez listy procesow hook nie rozstrzyga i niczego nie blokuje
     if not busy:
         print("{}")
         return 0

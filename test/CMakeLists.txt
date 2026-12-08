@@ -141,10 +141,12 @@ add_test(
     ${CMAKE_SOURCE_DIR}/src/retractor/lib/RQL.g4)
 
 # Profile scripts/test-ci.sh odwzorowuja joby .circleci/config.yml (#665, A4):
-# pokrycie instancji, executor, kroki, flagi, ctest, srodowisko i artefakty.
+# pokrycie instancji, executor, kroki, flagi, ctest, srodowisko i artefakty. Bez
+# PyYAML (macOS: conan z brew) straznik konczy sie kodem 77 - Skipped.
 add_test(NAME ci_mirror_guard
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/ci_mirror_guard.py
                  ${CMAKE_SOURCE_DIR})
+set_tests_properties(ci_mirror_guard PROPERTIES SKIP_RETURN_CODE 77)
 
 # Hooki sesji agenta (.claude/hooks) i scripts/pre-handoff.py (#665, etap B):
 # reguly gita, jeden build naraz, stan na starcie sesji, licznik wywolan,
