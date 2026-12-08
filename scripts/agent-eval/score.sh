@@ -74,7 +74,12 @@ names > $S/names_after
   comm -13 $S/names_before $S/names_after
   for f in $(git diff HEAD --name-only -- test/); do
     case $f in
-      test/UnitTest/test_*.cpp) b=${f##*/test_}; echo "ut_${b%.cpp}" ;;
+      # Nazwa ut_<x> pochodzi od celu add_executable, nie od pliku (test_qry.cpp -> test_xqry -> ut_xqry).
+      test/UnitTest/test_*.cpp)
+        b=${f##*/}
+        tgt=$(grep -oP "add_executable\(\K\S+(?= [^)]*\b${b//./\\.}\b)" test/UnitTest/CMakeLists.txt | head -1)
+        [ -n "$tgt" ] || tgt=${b%.cpp}
+        echo "ut_${tgt#test_}" ;;
       test/IntegrationTest/*/*) d=${f#test/IntegrationTest/}; d=${d%%/*}; grep -E "^it_${d}(-|$)" $S/names_after ;;
     esac
   done
