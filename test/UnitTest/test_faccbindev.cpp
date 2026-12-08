@@ -39,6 +39,8 @@ int readFaultFd     = -1;
 int injectedReads   = 0;
 bool failPoll       = false;
 int injectedPolls   = 0;
+// Wywolania poll() z niezerowym timeoutem - jedyna droga, ktora awaitRecords czeka.
+int waitingPolls = 0;
 }  // namespace
 
 extern "C" ssize_t __real_read(int, void *, size_t);
@@ -55,6 +57,7 @@ extern "C" ssize_t __wrap_read(int fd, void *buffer, size_t size) {
   return __real_read(fd, buffer, size);
 }
 extern "C" int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout) {
+  if (timeout != 0) ++waitingPolls;
   if (failPoll) {
     ++injectedPolls;
     errno = EINVAL;
@@ -434,6 +437,11 @@ TEST_F(BinaryDeviceROTest, binfile_refuses_a_character_device_and_device_a_regul
 // ---- Faza DEVICE (#347): jedno poll() na wszystkie zrodla, terminy od poczatku slotu ----
 
 // TIMEOUT 0: jedna proba nieblokujaca, bez czekania.
+//
+// Czekanie poznajemy po poll() z niezerowym timeoutem, nie po czasie zegarowym: do 2026-12-08
+// test zadal fazy krotszej niz 50 ms, a CircleCI (job 1338, master 3d9ffbba) zmierzyl 66 ms przy
+// silniku, ktory dla terminu juz minionego poll() nie wola wcale, wiec byl to przestoj procesu na
+// obciazonym CI (lokalnie pod CPUQuota=400% z 24 sasiadami 0/40). Licznik nie zalezy od obciazenia.
 TEST_F(BinaryDeviceROTest, await_with_zero_timeout_does_not_wait) {
   // covers: faccbindev.await-records.1~1
   auto path = sandboxPath("empty.fifo");
@@ -442,8 +450,16 @@ TEST_F(BinaryDeviceROTest, await_with_zero_timeout_does_not_wait) {
   auto desc        = fixedIntDescriptor();
   rdb::binaryDeviceRO dev(path, desc, true, "DEVICE");
 
-  EXPECT_LT(timedAwait({{&dev, std::chrono::milliseconds(0)}}), std::chrono::milliseconds(50));
+  waitingPolls = 0;
+  timedAwait({{&dev, std::chrono::milliseconds(0)}});
+  EXPECT_EQ(waitingPolls, 0) << "faza DEVICE z terminem 0 nie moze czekac w poll()";
   EXPECT_EQ(readRecord(dev), std::nullopt);
+
+  // Kontrola dodatnia wykrywacza: termin w przyszlosci na pustym FIFO czeka w poll(). Bez niej
+  // wrapper, ktory przestalby przechwytywac poll(), zamienilby asercje wyzej w zawsze prawdziwa.
+  waitingPolls = 0;
+  timedAwait({{&dev, std::chrono::milliseconds(20)}});
+  EXPECT_GT(waitingPolls, 0) << "wrapper poll() nie widzi czekania - asercja zera nic nie sprawdza";
   ::close(writer);
 }
 
