@@ -343,8 +343,11 @@ def main(argv: list[str]) -> int:
         print("\n".join(__doc__.strip().splitlines()[-2:]), file=sys.stderr)
         return 2
     if yaml is None:
-        print("ci_mirror_guard: brak modulu yaml (PyYAML przychodzi z conanem w ~/.venv) - NIESPRAWDZONY")
-        return 1
+        # 77 = SKIP w ctest (jawne "Skipped", nie zielony wynik). Straznik sprawdza wlasnosc repozytorium
+        # niezalezna od platformy; rozstrzyga Linux, gdzie PyYAML przychodzi z conanem w ~/.venv. Na macOS
+        # conan jest z brew i python3 z PATH yaml nie widzi (manual-macos, job 1340).
+        print("ci_mirror_guard: brak modulu yaml (PyYAML przychodzi z conanem w ~/.venv) - NIESPRAWDZONY, SKIP")
+        return 77
     root = Path(argv[0])
     cfg = yaml.safe_load((root / ".circleci/config.yml").read_text())
     script_text = (root / "scripts/test-ci.sh").read_text()

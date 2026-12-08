@@ -336,16 +336,22 @@ jobs=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
 # roznica miedzy jedna iteracja a dziesiecioma.
 stage "cmake build (-j$jobs, keep-going)" cmake --build "$build_dir" --parallel "$jobs" -- -k 0
 
+if [ "$run_tests" = "1" ]; then
+  # Rekonfiguracja przed testami: test/CMakeLists.txt kopiuje drzewo testow do
+  # katalogu budowy na etapie KONFIGURACJI, a testy integracyjne porownuja
+  # artefakty z plikami wzorcowymi z tej kopii. Przed instalacja, nie po niej:
+  # ponowny build linkuje xretractor, xqry i xtrdb od nowa, wiec instalacja
+  # sprzed niego zostawialaby w ~/.local/bin starsze binarki i it_provenance_guard
+  # odmawialby testow integracyjnych (manual-macos, job 1340).
+  stage "cmake reconfigure (odswiezenie kopii testow)" cmake -S "$source_dir" -B "$build_dir"
+  stage "cmake build (po rekonfiguracji)" cmake --build "$build_dir" --parallel "$jobs" -- -k 0
+fi
+
 # Testy integracyjne uruchamiaja binarium ZAINSTALOWANE (patrz CONTRIBUTING.md),
 # wiec instalacja jest czescia przebiegu, a nie krokiem opcjonalnym.
 stage "cmake install" cmake --install "$build_dir"
 
 if [ "$run_tests" = "1" ]; then
-  # Rekonfiguracja przed testami: test/CMakeLists.txt kopiuje drzewo testow do
-  # katalogu budowy na etapie KONFIGURACJI, a testy integracyjne porownuja
-  # artefakty z plikami wzorcowymi z tej kopii.
-  stage "cmake reconfigure (odswiezenie kopii testow)" cmake -S "$source_dir" -B "$build_dir"
-  stage "cmake build (po rekonfiguracji)" cmake --build "$build_dir" --parallel "$jobs" -- -k 0
   banner "CTEST"
   # --output-on-failure: bez tego z dziennika nie da sie odczytac, CO padlo.
   # --output-junit: ten sam plik, ktory zbiera job linuksowy (patrz run-test w
