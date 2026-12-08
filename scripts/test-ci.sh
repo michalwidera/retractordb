@@ -483,11 +483,17 @@ run_tests() {
     (cd "build/$build_type/test" && script -qefc \
         "ctest -j $ctest_jobs -V -LE 'valgrind|api' $ctest_args --output-junit test_results.xml" /dev/null < /dev/null) || rc=$?
     python3 scripts/collect-test-failures.py "build/$build_type" --ctest-status "$rc"
-    [ "$rc" -eq 0 ] || return "$rc"
 
     # Odpowiednik kroku `API client tests` z config.yml (testy api poza glownym ctest).
+    # W CI `when: always` - krok biegnie takze po czerwonych testach; zwracamy pierwszy
+    # niezerowy kod, jak job, ktory pada na pierwszym czerwonym kroku.
     step "API client tests"
-    cmake --build "build/$build_type" --target test-api
+    local api_rc=0
+    cmake --build "build/$build_type" --target test-api || api_rc=$?
+    if [ "$rc" -ne 0 ]; then
+        return "$rc"
+    fi
+    return "$api_rc"
 }
 
 # Osobny przebieg pamieciowy tylko dla Debug w manual-nightly-full.
@@ -669,6 +675,7 @@ copy_out() {
 }
 
 copy_out "$work_dir/build/$build_type/test/test_results.xml"
+copy_out "$work_dir/build/$build_type/api-results"
 if [ "$profile" = "nightly-debug" ]; then
     docker cp "$container:$work_dir/build/Debug/test/valgrind-results/test_results.xml" \
         "$profile_out/valgrind_results.xml" > /dev/null 2>&1 || true

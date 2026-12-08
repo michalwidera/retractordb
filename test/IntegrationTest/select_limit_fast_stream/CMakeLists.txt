@@ -18,7 +18,7 @@ add_test(
 set_tests_properties(${TestID}-run PROPERTIES TIMEOUT 60)
 
 # Zatrzymanie klawiszem przebiegu bez limitu na tym samym strumieniu (key.sh).
-# covers: qry.qry.5~1
+# covers: qry.qry.5~1, qry.qry.6~1
 add_test(
   NAME ${TestID}-key
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}

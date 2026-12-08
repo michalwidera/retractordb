@@ -83,9 +83,13 @@ def classify(root, files, diff_text):
     python = [f for f in files
               if (f.startswith("src/") and (CODE.search(f) or CMAKE.search(f))) or f.startswith(("api/python/", "cmake/"))
               or f in ("CMakeLists.txt", "scripts/check-python.sh") or CONAN.search(f)]
+    # Kod kompilowany: Release (-O2, NDEBUG) lapie inne UB i nie ma asercji, wiec Debug z Valgrindem nie
+    # wystarcza - CI testuje Release. Skrypty i dokumenty buduja sie tak samo w obu trybach.
+    release = [f for f in files if CODE.search(f) or CMAKE.search(f) or CONAN.search(f)]
     return {
         "ninja test": suite,
         "ninja test-valgrind": suite,
+        "ctest w build/Release (jak CI)": release,
         "ninja test_gate": gate,
         "floor ablacji (skill ablation-floor, scripts/ablation-floor.sh)": ablation,
         "wiazanie Pythona (skill python-binding-check)": python,
@@ -95,6 +99,7 @@ def classify(root, files, diff_text):
 SKIP_REASON = {
     "ninja test": "zadna zmiana w zrodlach, gramatykach, CMake, drzewie test/ ani w pliku czytanym przez test",
     "ninja test-valgrind": "ten sam warunek co ninja test",
+    "ctest w build/Release (jak CI)": "brak zmian w kodzie kompilowanym (C++, gramatyki, CMake, Conan)",
     "ninja test_gate": "brak zmian w src/",
     "floor ablacji (skill ablation-floor, scripts/ablation-floor.sh)":
         "brak zmian w compiler.cpp, SOperations.hpp, computeStartupLatency ani w kodzie z RDB_OPT_*",
@@ -123,12 +128,17 @@ def main(argv=None):
         return 2
     print(f"Zmienione pliki ({len(files)}):" + "".join(f"\n  {f}" for f in files[:15]) +
           (f"\n  ... i {len(files) - 15} wiecej" if len(files) > 15 else ""))
-    for check, why in classify(root, files, diff_text).items():
+    checks = classify(root, files, diff_text)
+    for check, why in checks.items():
         if why:
             shown = ", ".join(why[:5]) + (f" (+{len(why) - 5})" if len(why) > 5 else "")
             print(f"WYMAGANE   {check}  <- {shown}")
         else:
             print(f"pominiete  {check} - {SKIP_REASON[check]}")
+    if checks["ctest w build/Release (jak CI)"]:
+        print("Release: w build/Release `ninja && ninja install`, potem ctest w build/Release/test (testy integracyjne "
+              "wolaja zainstalowane programy - it_provenance_guard odmowi innych); na koniec `ninja install` w "
+              "build/Debug.")
     if platform.system() == "Darwin":
         print("macOS: zamiast ninja test-valgrind pelny ctest w buildzie z -DRDB_SANITIZE=address,undefined.")
     return 0
