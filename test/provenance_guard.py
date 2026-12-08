@@ -23,8 +23,8 @@ Kontrole:
   1. programy - kazdy program rozwiazany przez PATH tego procesu jest bajtowo rowny celowi
      tego drzewa. CTest daje straznikowi to samo ENVIRONMENT_MODIFICATION co testom
      (katalog instalacji dopisany na koniec PATH), wiec straznik widzi ich PATH.
-  2. kopia test/IntegrationTest/ - biezace zrodla tego katalogu zgadzaja sie z manifestem
-     SHA-256 zapisanym przy konfiguracji, w chwili kopiowania. Porownanie kopii ze zrodlem
+  2. kopia test/IntegrationTest/ - tresc i bity wykonywalnosci zrodel tego katalogu zgadzaja
+     sie z manifestem zapisanym przy konfiguracji, w chwili kopiowania. Porownanie kopii ze zrodlem
      nie wystarcza: testy nadpisuja i kasuja wlasne kopie (pomiar 2026-12-07 po pelnym
      `ninja test`: piec plikow, m.in. sledzony issue96_no_substrat_reduction/out-compile.txt),
      wiec od drugiego przebiegu bylby to falszywy alarm. Pliki wybiera ta sama funkcja co
@@ -59,7 +59,8 @@ TREE = "test/IntegrationTest/"
 
 
 def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    executable_bits = path.stat().st_mode & 0o111
+    return f"{hashlib.sha256(path.read_bytes()).hexdigest()}:{executable_bits:03o}"
 
 
 def test_sources(root: Path) -> dict[str, str]:
@@ -154,6 +155,11 @@ def selftest() -> list[str]:
             failures.append("samotest manifest: CMakeLists.txt w manifescie, a konfiguracja go nie kopiuje")
         (unit_dir / "test_x.cpp").write_text("2\n")
         expect("manifest/zmiana poza IntegrationTest", check_copy(read_manifest(manifest), test_sources(root)), False)
+        fixture = it_dir / "data.txt"
+        mode = fixture.stat().st_mode
+        fixture.chmod(mode ^ 0o100)
+        expect("manifest/zmiana bitu wykonywalnosci", check_copy(read_manifest(manifest), test_sources(root)), True)
+        fixture.chmod(mode)
         (it_dir / "data.txt").write_text("2\n")
         expect("manifest/zmiana na dysku", check_copy(read_manifest(manifest), test_sources(root)), True)
     return failures
