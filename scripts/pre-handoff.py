@@ -43,7 +43,11 @@ def changed(root, staged, base):
     return sorted(set(files + git(root, "ls-files", "--others", "--exclude-standard")))
 
 
-def read(root, path):
+def read(root, path, staged=False):
+    if staged:
+        p = subprocess.run(["git", "-C", root, "show", f":{path}"], capture_output=True,
+                           encoding="utf-8", errors="replace")
+        return p.stdout if p.returncode == 0 else ""  # np. plik usuniety z indeksu
     try:
         with open(os.path.join(root, path), encoding="utf-8", errors="replace") as f:
             return f.read()
@@ -51,7 +55,7 @@ def read(root, path):
         return ""  # plik usuniety
 
 
-def called_by_tests(root, path):
+def called_by_tests(root, path, staged=False):
     """Czy sciezka albo jej katalog nadrzedny wystepuje w plikach drzewa test/ (bez .md) jako sciezka od korzenia.
 
     Przed nazwa nie moze stac znak sciezki (`test/x/README.md` nie wskazuje `README.md` z korzenia), chyba ze
@@ -60,24 +64,25 @@ def called_by_tests(root, path):
     parts = path.split("/")
     cands = ["/".join(parts[:k]) for k in range(len(parts), 0, -1)]
     cands = [c for c in cands if "/" in c or (c not in GENERIC_TOP and (c.startswith(".") or c != path))]
+    scope = "--cached" if staged else "--untracked"
     for c in cands:
-        hit = subprocess.run(["git", "-C", root, "grep", "--untracked", "-l", "-F", "-e", c, "--", "test", ":!*.md"],
-                             capture_output=True, text=True).stdout.split("\n")
+        hit = subprocess.run(["git", "-C", root, "grep", scope, "-lz", "-F", "-e", c, "--", "test", ":!*.md"],
+                             capture_output=True, text=True).stdout.split("\0")
         rx = re.compile(r"(?:^|[^\w./-]|\}/)" + re.escape(c) + r"(?![\w/-])", re.M)
-        if any(f and rx.search(read(root, f)) for f in hit):
+        if any(f and rx.search(read(root, f, staged)) for f in hit):
             return True
     return False
 
 
-def classify(root, files, diff_text):
+def classify(root, files, diff_text, staged=False):
     """Slownik kontrola -> lista plikow, ktore ja wymuszaja."""
     suite = [f for f in files
              if f.startswith(("src/", "test/", "api/")) or CODE.search(f) or CMAKE.search(f) or CONAN.search(f)
-             or called_by_tests(root, f)]
+             or called_by_tests(root, f, staged)]
     gate = [f for f in files if f.startswith("src/")]
     ablation = [f for f in files
                 if f in ABLATION_FILES or (f.startswith(("src/", "cmake/")) or CMAKE.search(f))
-                and "RDB_OPT_" in read(root, f)]
+                and "RDB_OPT_" in read(root, f, staged)]
     if "computeStartupLatency" in diff_text:
         ablation.append("(diff: computeStartupLatency)")
     python = [f for f in files
@@ -128,7 +133,7 @@ def main(argv=None):
         return 2
     print(f"Zmienione pliki ({len(files)}):" + "".join(f"\n  {f}" for f in files[:15]) +
           (f"\n  ... i {len(files) - 15} wiecej" if len(files) > 15 else ""))
-    checks = classify(root, files, diff_text)
+    checks = classify(root, files, diff_text, a.staged)
     for check, why in checks.items():
         if why:
             shown = ", ".join(why[:5]) + (f" (+{len(why) - 5})" if len(why) > 5 else "")

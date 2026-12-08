@@ -176,7 +176,7 @@ def test_tool_count(tmp):
 
 
 # ---------------------------------------------------------------- B3 pre-handoff
-def test_pre_handoff():
+def test_pre_handoff(tmp):
     def required(*files):
         p = subprocess.run([sys.executable, PRE_HANDOFF, "--files", *files], capture_output=True, text=True)
         return {ln.split("  <-")[0].removeprefix("WYMAGANE").strip()[:12] for ln in p.stdout.split("\n")
@@ -198,6 +198,31 @@ def test_pre_handoff():
     for files, want in cases:
         got = required(*files)
         expect(f"pre-handoff {files}", got == want, f"oczekiwano {sorted(want)}, jest {sorted(got)}")
+
+    proj = os.path.join(tmp, "handoff")
+    repo(proj, "topic")
+    for subdir in ("scripts", "src", "test"):
+        os.mkdir(os.path.join(proj, subdir))
+    script = shutil.copy(PRE_HANDOFF, os.path.join(proj, "scripts"))
+    helper = os.path.join(proj, "scripts", "example.sh")
+    engine = os.path.join(proj, "src", "example.cpp")
+    test = os.path.join(proj, "test", "example.sh")
+    with open(helper, "w", encoding="utf-8") as f:
+        f.write("echo changed\n")
+    with open(engine, "w", encoding="utf-8") as f:
+        f.write("#if RDB_OPT_EXAMPLE\nint value;\n#endif\n")
+    with open(test, "w", encoding="utf-8") as f:
+        f.write("bash scripts/example.sh\n")
+    sh(proj, "git", "add", "src", "test", "scripts/example.sh")
+    for path in (engine, test):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n")
+
+    p = subprocess.run([sys.executable, script, "--staged"], capture_output=True, text=True, check=True)
+    lines = p.stdout.splitlines()
+    expect("pre-handoff --staged ablacja", any(ln.startswith("WYMAGANE   floor ablacji") for ln in lines), p.stdout)
+    expect("pre-handoff --staged odwolywanie z testu",
+           any(ln.startswith("WYMAGANE   ninja test  <-") and "scripts/example.sh" in ln for ln in lines), p.stdout)
 
 
 # ---------------------------------------------------------------- B1 watermark-strict
@@ -252,7 +277,7 @@ def main():
             test_one_build_guard()
             test_session_context(tmp)
             test_tool_count(tmp)
-            test_pre_handoff()
+            test_pre_handoff(tmp)
     for p in problems:
         print("BLAD", p)
     print("OK" if not problems else f"{len(problems)} rozbieznosci")

@@ -44,6 +44,8 @@ docker run -d --name "$name" --cpuset-cpus "$cpus" --memory 8g --memory-swap 8g 
 tar -C "$ov" -c . | docker exec -i "$name" tar -x -C "$repo"
 docker exec -w "$repo" "$name" bash -ec 'git init -q -b dev/muro
   git add -A
+  # W migawce test/IntegrationTest zawiera tez sledzone fiksury pasujace do .gitignore.
+  git add -f -- test/IntegrationTest
   git -c user.name=eval -c user.email=eval@localhost commit -qm migawka'
 docker cp "$task" "$name:/tmp/task.md"
 # Katalog zaufany jak u czlowieka: bez tego claude ignoruje ustawienia projektu (permissions.allow).

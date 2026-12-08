@@ -503,7 +503,6 @@ commands:
             export PATH="$HOME/.local/bin:$PATH"
             cmake --build build/<< parameters.build_type >> --target test-api
       - store_test_results:
-          when: always
           path: build/<< parameters.build_type >>/api-results
   run-valgrind:
     steps:

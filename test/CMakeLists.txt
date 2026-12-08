@@ -16,9 +16,9 @@ file(
   DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/..
   PATTERN "CMakeLists.txt" EXCLUDE)
 
-# Manifest SHA-256 zrodel test/IntegrationTest/ z chwili kopiowania - tylko
-# kopie tego katalogu czytaja testy z oprawa it_provenance. Oprawa
-# (provenance_guard.py) porownuje z nim biezace zrodla i odmawia testow
+# Manifest tresci i bitow wykonywalnosci zrodel test/IntegrationTest/ z chwili
+# kopiowania - tylko kopie tego katalogu czytaja testy z oprawa it_provenance.
+# Oprawa (provenance_guard.py) porownuje z nim biezace zrodla i odmawia testow
 # integracyjnych, gdy kopia jest stara. Kopii z manifestem nie porownuje, bo
 # testy nadpisuja i kasuja wlasne kopie. Brak python3 zostawia manifest
 # niezapisany, a straznik zglasza to jawnie.
