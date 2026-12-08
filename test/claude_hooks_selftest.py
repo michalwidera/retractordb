@@ -70,6 +70,15 @@ def test_git_guard(tmp):
     cases = [
         ("git commit -m x", proj, "deny"),
         ("git push", proj, "deny"),
+        ("git push origin", proj, "deny"),
+        ("git push origin HEAD", proj, "deny"),
+        ("git push origin dev/muro", proj, "deny"),
+        ("git push --all origin", proj, "deny"),
+        ("git push origin 'refs/heads/*:refs/heads/*'", proj, "deny"),
+        ("git push origin --delete master", proj, "deny"),
+        ("git push -u origin fix/x", proj, ""),  # #669: liczy sie cel, nie biezaca galaz
+        ("git push -o ci.skip origin HEAD:fix/x", proj, ""),
+        ("git push origin dev/muro:fix/x", proj, ""),
         (f"cd {proj} && git commit -am x", tmp, "deny"),
         (f"git -C {proj} commit -m x", tmp, "deny"),
         ("FOO=1 git commit -m x", proj, "deny"),
@@ -89,7 +98,8 @@ def test_git_guard(tmp):
         got = run(cmd, cwd)
         expect(f"git-guard [{cmd}] cwd={os.path.basename(cwd)}", got == want, f"oczekiwano {want!r}, jest {got!r}")
     sh(proj, "git", "switch", "-q", "-c", "feature")
-    for cmd, want in [("git commit -m x", ""), ("git push origin feature", ""),
+    for cmd, want in [("git commit -m x", ""), ("git push origin feature", ""), ("git push", ""),
+                      ("git push origin master", "deny"),
                       ("git push origin HEAD:master", "deny"), ("git push origin +HEAD:refs/heads/dev/muro", "deny")]:
         got = run(cmd)
         expect(f"git-guard na feature [{cmd}]", got == want, f"oczekiwano {want!r}, jest {got!r}")

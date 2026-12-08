@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # PreToolUse (Bash): reguly gita z CLAUDE.md (*Commits, push and CI*) wymuszone kodem (#665, B2).
-#   - `git commit` i `git push` na `dev/muro` i `master` - odmowa (tam commituje i pushuje tylko czlowiek;
-#     `master` dostaje zmiany wylacznie przez pull request); takze push z innej galezi z celem master/dev/muro;
+#   - `git commit` na `dev/muro` i `master` - odmowa (tam commituje tylko czlowiek);
+#   - `git push` z celem `dev/muro` albo `master` - odmowa (tam pushuje tylko czlowiek, `master` dostaje zmiany
+#     wylacznie przez pull request). O odmowie decyduje galaz docelowa, nie biezaca: push bez refspecu i `HEAD`
+#     bez `:` ida do galezi o nazwie biezacej, `--all`, `--mirror` i refspec z `*` - zawsze odmowa (#669);
 #   - `git stash` - odmowa poza `list` i `show` (w repozytorium bywa cudzy schowek, ktory `pop` zdejmie);
 #   - przelaczenie na `master` (`git checkout master`, `git switch master`) - pytanie do czlowieka.
 # Hook dotyczy tylko tego repozytorium (takze jego worktree): katalog polecenia wyznacza `cd X` przed `git`
@@ -18,6 +20,8 @@ from cmdsplit import simple_commands
 PROTECTED = ("dev/muro", "master")
 # Opcje globalne gita z argumentem w osobnym slowie.
 GIT_OPTS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+# Opcje `git push` z argumentem w osobnym slowie.
+PUSH_OPTS_WITH_ARG = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 
 
 def emit(decision: str = "", reason: str = "") -> int:
@@ -37,6 +41,37 @@ def git(d: str, *args: str) -> str:
 def common_dir(d: str) -> str:
     c = git(d, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return os.path.realpath(c) if c else ""
+
+
+def push_targets(args: list[str], branch: str) -> list[str]:
+    """Galezie docelowe `git push`; "*" oznacza cel nieustalony albo wiele galezi naraz."""
+    pos, repo_opt, k = [], False, 0
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            pos += args[k + 1:]
+            break
+        if a in ("--all", "--mirror", "--branches"):
+            return ["*"]
+        if a.startswith("--repo"):
+            repo_opt = True
+        if a.startswith("-"):
+            k += 2 if a in PUSH_OPTS_WITH_ARG else 1
+            continue
+        pos.append(a)
+        k += 1
+    refspecs = pos if repo_opt else pos[1:]
+    if not refspecs:
+        return [branch or "*"]
+    out = []
+    for r in refspecs:
+        r = r.removeprefix("+")
+        src, colon, dst = r.partition(":")
+        dst = dst if colon else (branch if src in ("HEAD", "@") else src)
+        if "*" in dst:
+            return ["*"]
+        out.append(dst.removeprefix("refs/heads/"))
+    return out
 
 
 def check(cmd: str, cwd: str, project: str) -> tuple[str, str]:
@@ -67,17 +102,21 @@ def check(cmd: str, cwd: str, project: str) -> tuple[str, str]:
             continue
         if not os.path.isdir(gd) or common_dir(gd) != own:
             continue
-        if sub in ("commit", "push"):
+        if sub == "commit":
             branch = git(gd, "branch", "--show-current")
             if branch in PROTECTED:
-                return "deny", (f"git {sub} na galezi {branch} jest zastrzezony dla czlowieka (CLAUDE.md, *Commits, "
-                                "push and CI*). Oddaj diff do przegladu; commit i push wykonuje czlowiek.")
-            if sub == "push":
-                for a in args:
-                    dst = a.split(":")[-1].removeprefix("+").removeprefix("refs/heads/")
-                    if not a.startswith("-") and dst in PROTECTED:
-                        return "deny", (f"git push do {dst} jest zastrzezony dla czlowieka "
-                                        "(master tylko przez pull request).")
+                return "deny", (f"git commit na galezi {branch} jest zastrzezony dla czlowieka (CLAUDE.md, *Commits, "
+                                "push and CI*). Oddaj diff do przegladu; commit wykonuje czlowiek.")
+        elif sub == "push":
+            branch = git(gd, "branch", "--show-current")
+            for dst in push_targets(args, branch):
+                if dst == "*":
+                    return "deny", ("git push bez jednoznacznej galezi docelowej (--all, --mirror, refspec z *, "
+                                    "odlaczony HEAD) moze trafic w master/dev/muro - zastrzezony dla czlowieka. "
+                                    "Podaj galaz docelowa jawnie.")
+                if dst in PROTECTED:
+                    return "deny", (f"git push do {dst} jest zastrzezony dla czlowieka (CLAUDE.md, *Commits, push "
+                                    "and CI*; master tylko przez pull request).")
         elif sub == "stash":
             if not args or args[0] not in ("list", "show"):
                 return "deny", ("git stash poza `list`/`show` jest zabroniony: w repozytorium bywa cudzy schowek, "
