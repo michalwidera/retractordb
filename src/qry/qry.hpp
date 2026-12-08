@@ -65,7 +65,6 @@ const char *toString(selectResult result);
 /// - [qry.qry.3~1] w select subskrybować strumień komendą show przed jakąkolwiek inną komendą, a dopiero potem sprawdzać przez get istnienie strumienia, tak aby serwer wstrzymany bramką nie emitował wierszy przed utworzeniem kolejki klienta.
 /// - [qry.qry.4~1] w select zwracać streamNotFound dla strumienia nieznanego serwerowi, noActivePlan, serverStopping albo serverNoResponse według odpowiedzi na get, a clientQueueMissing, gdy serwer odrzucił subskrypcję istniejącego strumienia.
 /// - [qry.qry.5~1] w select renderować elementy wybranego strumienia formatem outputFormatMode do wyczerpania limitu elementów, końca strumienia oznaczonego zarezerwowanym identyfikatorem, ciszy serwera dłuższej niż limit albo przerwania przez operatora.
-///   Ograniczenie: zatrzymanie klawiszem ma test _kbhit i kontrole warunku ignoreAnyKey, bez interaktywnej petli select bez limitu.
 /// - [qry.qry.6~1] zatrzymywać select klawiszem wyłącznie w przebiegu bez limitu elementów i bez wymogu Ctrl+C, a przy limicie N renderować dokładnie N elementów także wtedy, gdy producent dostarczył ich więcej naraz.
 ///   Nietestowalne: warunek needctrlc/przebiegu bez limitu jest kontrola strukturalna select w qry.cpp; test TTY sprawdza odpornosc przebiegu z limitem.
 /// - [qry.qry.7~1] po zakończeniu pętli select zatrzymywać i dołączać wątek producenta przed ustaleniem werdyktu.

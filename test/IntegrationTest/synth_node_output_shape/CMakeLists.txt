@@ -15,8 +15,8 @@ set(TestID "it_${TestID}")
 # * D: `c2[k]` przy `FROM c2@(1,3)+kf` bralo typ pola k strumienia `c2` zamiast
 #   slotu k bloku okna. 2.5*3 zapisywalo sie jako 7.
 #
-# DWA wpisy (regula przy issue202_hash_shift_e2e w CLAUDE.md). Zaden nie zalezy
-# od RDB_OPT_*, wiec zaden nie dostaje DISABLED pod ablacja.
+# DWA wpisy (regula przy issue202_hash_shift_e2e w CONTRIBUTING.md). Zaden nie
+# zalezy od RDB_OPT_*, wiec zaden nie dostaje DISABLED pod ablacja.
 
 add_test(
   NAME ${TestID}-shape

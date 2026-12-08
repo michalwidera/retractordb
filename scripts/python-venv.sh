@@ -32,7 +32,7 @@ readonly python_minimum="3.10"
 # `ninja cformat`, ktory src/CMakeLists.txt kaze instalowac przez pipa - a tej drogi
 # PEP 668 juz nie przepuszcza. Jeden venv zalatwia oba przypadki.
 #
-# clang-format PRZYPIETY do wersji z CLAUDE.md. Nie jest to ostroznosc na wyrost:
+# clang-format PRZYPIETY do wersji z listy ponizej. Nie jest to ostroznosc na wyrost:
 # kolejne wydania formatuja inaczej, wiec niepinowana wersja znaczy, ze `ninja
 # cformat` u dwoch osob daje dwa rozne drzewa i roznica ta wchodzi do commitow.
 # numpy: jedyna zaleznosc uruchomieniowa modulu osadzonego (Engine.to_numpy/window,

@@ -336,7 +336,7 @@ jobs=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
 # roznica miedzy jedna iteracja a dziesiecioma.
 stage "cmake build (-j$jobs, keep-going)" cmake --build "$build_dir" --parallel "$jobs" -- -k 0
 
-# Testy integracyjne uruchamiaja binarium ZAINSTALOWANE (patrz test/CLAUDE.md),
+# Testy integracyjne uruchamiaja binarium ZAINSTALOWANE (patrz CONTRIBUTING.md),
 # wiec instalacja jest czescia przebiegu, a nie krokiem opcjonalnym.
 stage "cmake install" cmake --install "$build_dir"
 

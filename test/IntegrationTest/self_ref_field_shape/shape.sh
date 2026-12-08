@@ -1,7 +1,7 @@
 #!/bin/bash
 # KSZTALT: pole odwolujace sie do wlasnej nazwy dostaje typ z rekordu FROM, nie z wlasnego wyjscia.
 #
-# Wartosci liczy value.sh (regula przy issue202_hash_shift_e2e w CLAUDE.md).
+# Wartosci liczy value.sh (regula przy issue202_hash_shift_e2e w CONTRIBUTING.md).
 set -e
 mkdir -p temp
 

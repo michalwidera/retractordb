@@ -1,0 +1,5 @@
+STORAGE 'temp'
+
+DECLARE a INTEGER STREAM src, 1/50000 TEXTFILE 'data.txt'
+
+SELECT a STREAM out FROM src

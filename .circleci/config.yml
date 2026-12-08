@@ -609,8 +609,8 @@ jobs:
 
   # Debug z ASan i UBSan (-DRDB_SANITIZE=address,undefined), tylko w
   # manual-nightly-full. Valgrind nie obejmuje testow z hakami RDB_FAULT_*,
-  # SIGKILL i asercjami czasowymi (test/CLAUDE.md, "Valgrind copies check code,
-  # not tests"); ASan spowalnia je ok. 1,7x zamiast 20-150x i nie szereguje
+  # SIGKILL i asercjami czasowymi (CONTRIBUTING.md, "Valgrind copies check
+  # code, not tests"); ASan spowalnia je ok. 1,7x zamiast 20-150x i nie szereguje
   # watkow, wiec biegnie caly zwykly zestaw `-LE valgrind`, a UBSan doklada
   # klase bledow, ktorej valgrind nie widzi. Pomiar lokalny 2026-11-28: 372
   # testy, zero trafien.

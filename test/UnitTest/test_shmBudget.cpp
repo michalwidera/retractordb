@@ -165,7 +165,7 @@ TEST(ShmBudget, SpaceIsMeasurableWhereSharedMemoryWorks) {
   EXPECT_LE(fs.available, fs.total);
 }
 
-// Kanarek (CLAUDE.md, Exception: canaries): na Linuksie Boost tworzy obiekty IPC przez shm_open.
+// Kanarek (skill macos-build, Canaries): na Linuksie Boost tworzy obiekty IPC przez shm_open.
 // Gdyby makro zniknelo albo zmienilo nazwe, testy sondy nie moga zniknac razem z nim po cichu.
 // Wyrazenie C++, nie #if: brak ktorejkolwiek stalej jest bledem kompilacji, a nie zerem.
 static_assert(!RDB_OS_LINUX || RDB_HAS_BOOST_POSIX_SHM,

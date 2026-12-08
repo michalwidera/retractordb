@@ -41,8 +41,8 @@ set(RDB_UT_TIMEOUT 120)
 # Przypadek wypada z kopii, gdy jego koszt idzie w kod testu (niezalezny model,
 # tablice wyroczni) albo w powtorzenie sciezki juz sprawdzonej na wiekszych
 # danych, a suma wierszy src/ pokrytych przez binarki z kopia -valgrind sie nie
-# zmienia (gcovr w build/Coverage, zob. test/CLAUDE.md). Zwykly zestaw biegnie w
-# calosci.
+# zmienia (gcovr w build/Coverage, zob. CONTRIBUTING.md). Zwykly zestaw biegnie
+# w calosci.
 #
 # h10aGate: kazdy przypadek liczy model zdarzeniowy w kodzie testu; zaden wiersz
 # src/ nie jest pokryty tylko przez nie.

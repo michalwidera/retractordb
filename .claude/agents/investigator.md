@@ -16,7 +16,7 @@ The caller gives you the symptom (with the verbatim failing output), the hypothe
 
 - Before the first run, write down which observation would refute the hypothesis and which would support it. An experiment that cannot come out against the hypothesis decides nothing.
 - Positive control first: show that your detector catches the defect when it is deliberately induced. Without it, "no reproduction" means nothing.
-- Widen a race window through the engine's fault hooks (`git grep -o 'RDB_FAULT_[A-Z_]*' -- src` lists them; `test/CLAUDE.md` shows how they are used), not through timing. A timing probe measures whether the window closed in time, not whether it is gone.
+- Widen a race window through the engine's fault hooks (`git grep -o 'RDB_FAULT_[A-Z_]*' -- src` lists them; *Test conventions* in `CONTRIBUTING.md` shows how they are used), not through timing. A timing probe measures whether the window closed in time, not whether it is gone.
 - Size the run count to the base rate, and report counts as hits/runs (e.g. 41/697), never as "sometimes" or "rarely".
 - The engine logs to `$TMPDIR/xretractor.log`, not to stderr. A Debug build can spend about a minute symbolizing a stack trace after a fatal error - that is not a hang.
 - When the evidence points away from your hypothesis, say so and stop; do not drift into a different investigation.

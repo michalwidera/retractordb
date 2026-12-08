@@ -3,7 +3,7 @@
 #
 # Asercja dotyczy wylacznie tego, CZY plan sie kompiluje i co mowi komunikat - zadnej
 # wartosci tu nie ma. Rozdzielenie od value.sh jest celowe (patrz regula przy
-# issue202_hash_shift_e2e w CLAUDE.md): jeden wpis ctest nie moze mieszac asercji
+# issue202_hash_shift_e2e w CONTRIBUTING.md): jeden wpis ctest nie moze mieszac asercji
 # o ksztalcie planu z asercja o tym, co silnik policzyl.
 set -e
 mkdir -p temp

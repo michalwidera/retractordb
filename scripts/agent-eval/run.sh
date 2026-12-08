@@ -1,11 +1,11 @@
 #!/bin/bash
 # Jeden przebieg ewaluacji #665 (PREREGISTRATION.md, *Przebiegi*): kontener z
-# obrazu rdb-eval-t1, pliki instrukcji warunku, swiezy `git init` z jednym
-# commitem na dev/muro, agent `claude -p` z poleceniem task-T1.md.
+# obrazu zadania (task.sh), pliki instrukcji warunku, swiezy `git init` z jednym
+# commitem na dev/muro, agent `claude -p` z poleceniem task-<TASK>.md.
 #
-# Uzycie: scripts/agent-eval/run.sh <A|B|C> <powtorzenie> <tor 0..2> [plik polecenia]
+# Uzycie: [TASK=T1|T2] scripts/agent-eval/run.sh <A|B|C> <powtorzenie> <tor 0..2> [plik polecenia]
 #   tor = rozlaczne 4 rdzenie (--cpuset-cpus), wiec nproc w kontenerze = 4 jak w CI
-# Wynik: build/agent-eval/runs/<warunek><powtorzenie>/
+# Wynik: <WORK>/runs/<warunek><powtorzenie>/
 #   transcript.jsonl (stream-json), projects/ (sesje z ~/.claude, z subagentami),
 #   diff.patch (z plikami nieprzesledzonymi), status.txt, result.txt, meta.txt
 set -euo pipefail
@@ -15,7 +15,8 @@ rep=${2:?powtorzenie}
 lane=${3:?tor 0..2}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../.." && pwd -P)
-task=${4:-$here/task-T1.md}
+. "$here/task.sh"
+task=${4:-$TASK_MD}
 token_file=${RDB_EVAL_TOKEN:-$HOME/.config/rdb-agent-eval/token}
 
 MODEL=claude-opus-5-5
@@ -24,10 +25,10 @@ MAX_TURNS=300
 LIMIT=120m
 repo=/home/developer/retractordb
 
-out=$root/build/agent-eval/runs/$cond$rep
+out=$WORK/runs/$cond$rep
 [[ ! -e $out ]] || { echo "run: $out juz istnieje" >&2; exit 2; }
 mkdir -p "$out"
-name=rdb-eval-$cond$rep
+name=$IMAGE-$cond$rep
 cpus=$((lane * 4))-$((lane * 4 + 3))
 
 ov=$(mktemp -d)
@@ -39,7 +40,7 @@ CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '\n' < "$token_file")
 export CLAUDE_CODE_OAUTH_TOKEN
 docker run -d --name "$name" --cpuset-cpus "$cpus" --memory 8g --memory-swap 8g --shm-size 48g \
   --env TERM=xterm --env CLAUDE_CODE_OAUTH_TOKEN \
-  rdb-eval-t1 sleep infinity > /dev/null
+  "$IMAGE" sleep infinity > /dev/null
 tar -C "$ov" -c . | docker exec -i "$name" tar -x -C "$repo"
 docker exec -w "$repo" "$name" bash -ec 'git init -q -b dev/muro
   git add -A
@@ -50,7 +51,7 @@ docker exec "$name" bash -c "printf '%s' '{\"projects\":{\"$repo\":{\"hasTrustDi
 
 {
   echo "warunek=$cond powtorzenie=$rep tor=$lane cpuset=$cpus"
-  echo "obraz=$(docker image inspect rdb-eval-t1 --format '{{.Id}}')"
+  echo "zadanie=$TASK obraz=$(docker image inspect "$IMAGE" --format '{{.Id}}')"
   echo "model=$MODEL effort=$EFFORT max_turns=$MAX_TURNS limit=$LIMIT"
   echo "polecenie_sha1=$(sha1sum < "$task" | cut -d' ' -f1)"
   echo "start=$(date -Is)"

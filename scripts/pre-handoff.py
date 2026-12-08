@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Kontrole wymagane przed commitem, handoffem i pushem - wyliczone z listy zmienionych plikow (#665, B3).
 
-Tabela *Session end* z CLAUDE.md jako kod. Skrypt niczego nie uruchamia: wypisuje kazda kontrole jako
+Dawna tabela *Session end* z CLAUDE.md jako kod. Skrypt niczego nie uruchamia: wypisuje kazda kontrole jako
 WYMAGANA (z plikami, ktore ja wymusily) albo pominieta (z powodem), zeby raport handoffu mogl podac jedno i
 drugie. Kontrola biegnie, bo widzi zmiane: przebieg, ktorego diff nie moze zaczerwienic, nie jest dowodem.
 

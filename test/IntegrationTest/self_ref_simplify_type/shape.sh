@@ -1,7 +1,7 @@
 #!/bin/bash
 # KSZTALT: R3 nie reasocjuje stalych nad polem FLOAT, do ktorego odwolanie prowadzi wlasna nazwa.
 #
-# Wartosci liczy value.sh (regula przy issue202_hash_shift_e2e w CLAUDE.md).
+# Wartosci liczy value.sh (regula przy issue202_hash_shift_e2e w CONTRIBUTING.md).
 set -e
 mkdir -p temp
 

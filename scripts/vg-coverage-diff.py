@@ -34,7 +34,7 @@ Odczyt wyniku:
 
 Skrypt buduje build/Coverage i uruchamia jego testy jednostkowe po kolei - tak jak
 kazdy przebieg testow nie moze biec rownolegle z innym buildem ani testem na tej
-maszynie. Testow integracyjnych -vg- nie obejmuje (inny pomiar, test/CLAUDE.md).
+maszynie. Testow integracyjnych -vg- nie obejmuje (inny pomiar, CONTRIBUTING.md).
 """
 
 import argparse

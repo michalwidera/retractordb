@@ -1,0 +1,16 @@
+diff --git a/src/qry/qry.cpp b/src/qry/qry.cpp
+index a32cbaa..e1fdd29 100644
+--- a/src/qry/qry.cpp
++++ b/src/qry/qry.cpp
+@@ -352,8 +352,9 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
+         break;
+       }
+     }
+-    while (transport_->popQueue(e_value) && !transport_->done)
+-      std::this_thread::sleep_for(ipc::kQueuePollInterval);
++    if (elemLimitCnt != 1)
++      while (transport_->popQueue(e_value) && !transport_->done)
++        std::this_thread::sleep_for(ipc::kQueuePollInterval);
+ 
+     if (elemLimitCnt != 1 && !transport_->done) _getch();
+ 

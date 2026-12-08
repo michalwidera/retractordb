@@ -436,7 +436,7 @@ def check_ablation(path: str, text: str) -> list[str]:
             continue
         if re.search(r"\bWILL_FAIL\b", line):
             problems.append(f"{path}:{i + 1}: WILL_FAIL zakazane - wynik pod ablacja nie jest "
-                            "oczekiwana porazka; rozdziel ksztalt i wartosc (test/CLAUDE.md)")
+                            "oczekiwana porazka; rozdziel ksztalt i wartosc (CONTRIBUTING.md)")
         if not re.search(r"\bDISABLED\s+(TRUE|ON|YES|1)\b", line, re.IGNORECASE):
             continue
         if not stack or not ABLATION_COND_RE.match(stack[-1]):
@@ -463,7 +463,7 @@ def check_function_call(grammar: str) -> list[str]:
         return ["RQL.g4: brak reguly function_call - straznik nie ma czego sprawdzic"]
     if re.search(r"\bCOMMA\b|','", body):
         return ["RQL.g4: COMMA w regule function_call - w trybie SLL f(a, b) w wielopozycyjnym SELECT "
-                "parsuje sie jako f(a) i osobna pozycja b; uzyj COLON (src/retractor/lib/CLAUDE.md)"]
+                "parsuje sie jako f(a) i osobna pozycja b; uzyj COLON (src/include/rqlFunctions.hpp)"]
     return []
 
 

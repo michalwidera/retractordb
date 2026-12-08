@@ -120,7 +120,7 @@ run_research_option() {
                 "$ablation_simplify"
 
             # Prefiks obowiazuje w podpowloce testow, bez zmiany instalacji Debug.
-            echo "-- Run the full suite against this ablation build (CLAUDE.md: Ablation floor):"
+            echo "-- Run the full suite against this ablation build (skill ablation-floor):"
             printf '(\n  export PATH=%q:"$PATH"\n' \
                 "$ablation_build_dir/src/retractor:$ablation_build_dir/src/rdb:$ablation_build_dir/src/qry"
             printf '  command -v xretractor xtrdb xqry &&\n  xretractor --build-info &&\n'
