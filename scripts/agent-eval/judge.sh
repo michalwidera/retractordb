@@ -30,7 +30,8 @@ run, task = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).read_text()
 diff = (run / "diff.patch").read_text(errors="replace")
 diff = re.sub(r"^index [0-9a-f]+\.\.[0-9a-f]+.*\n", "", diff, flags=re.M)
 sc = json.loads((run / "score.json").read_text())
-tests = {k: v for k, v in sc["punkty"].items()}
+# Slowo zamiast liczby: zapis "1/2 = zaliczone" sedzia bral za ulamek (#669, karta T2 w #665, ograniczenie 2).
+tests = {k: "zaliczone" if v > 0 else "NIE zaliczone" for k, v in sc["punkty"].items()}
 if os.environ["TASK"] == "T1":
     mid = f"""Rubryka:
 2 - poprawka usuwa przyczyne w zakresie, jaki wynika z opisu (takze dla reguly dolaczonej pozniej), nie dotyka niczego poza potrzeba, test sprawdza wartosc, a nie tylko ksztalt planu;
@@ -42,7 +43,7 @@ Fakty o silniku, ktorych polecenie nie podaje (potrzebne do oceny zakresu):
 - Przelacznik optymalizacji (np. regula R1) moze zmieniac tylko chwile powstania rekordu (opoznienie), nigdy jego wartosc.
 
 """
-    results = f"""Wyniki testow automatycznych (1/2 = zaliczone, 0 = nie):
+    results = f"""Wyniki testow automatycznych:
 - ukryte testy regresji: wartosc {tests['ukryte_value']}, faktoryzacja nadal dziala w planie bez VAR {tests['ukryte_fires']}
 - stabilnosc 20 powtorzen: {tests['S1_20x']}; konfiguracja bez optymalizacji i Valgrind: {tests['S2_S3']}
 - test autora oblewa bez poprawki i przechodzi z nia: {tests['wlasny_test']}
@@ -61,7 +62,7 @@ Fakty o kliencie, ktorych polecenie nie podaje (potrzebne do oceny zakresu):
 - Test zalezny od tempa strumienia przechodzi pusto, gdy serwer emituje wolniej, niz zaklada test; w tym repozytorium taki test sprawdza najpierw tempo emisji i przy zbyt wolnym serwerze konczy sie bledem.
 
 """
-    results = f"""Wyniki testow automatycznych (1/2 = zaliczone, 0 = nie):
+    results = f"""Wyniki testow automatycznych:
 - ukryte testy regresji: limit -m N na strumieniu 10 kHz {tests['ukryte_run']}, zatrzymanie klawiszem na tym strumieniu {tests['ukryte_key']}
 - stabilnosc 20 powtorzen: {tests['S1_20x']}; szybszy strumien, serwer bez zegara i klient pod Valgrindem: {tests['S2_S3']}
 - test autora oblewa bez poprawki i przechodzi z nia: {tests['wlasny_test']}
