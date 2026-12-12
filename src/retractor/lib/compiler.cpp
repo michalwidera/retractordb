@@ -1,6 +1,7 @@
 #include "compiler.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>  // std::from_chars
 #include <cmath>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <utility>  // std::pair, std::cmp_greater_equal
 #include <variant>  // std::holds_alternative, std::get_if
 #include <vector>
@@ -2716,71 +2718,89 @@ std::string compiler::shareEquivalentSelectComputations() {
   if (directiveIt != coreInstance.end()) substratType = directiveIt->filename;
   std::ranges::transform(substratType, substratType.begin(), ::toupper);
 
-  std::set<std::string> visiting;
-  std::function<std::string(const query &)> programFingerprint;
-  std::function<std::string(const std::string &)> sourceFingerprint;
+  // Wydruk diagnostyczny gubi typ, precyzję i granice napisów. Klucz zachowuje
+  // każdą instrukcję, a liczby zmiennoprzecinkowe porządkuje po bitach (także ±0 i NaN).
+  struct tokenKey {
+    command_id command;
+    rdb::descFldVT value;
 
-  sourceFingerprint = [&](const std::string &sourceId) {
-    auto &source = coreInstance.getQuery(sourceId);
-    if (!source.isSubstrat) return std::string("SOURCE{") + sourceId + "}";
-    return programFingerprint(source);
+    bool operator<(const tokenKey &other) const {
+      if (command != other.command) return command < other.command;
+      if (value.index() != other.value.index()) return value.index() < other.value.index();
+      if (const auto *v = std::get_if<float>(&value))
+        return std::bit_cast<std::uint32_t>(*v) < std::bit_cast<std::uint32_t>(std::get<float>(other.value));
+      if (const auto *v = std::get_if<double>(&value))
+        return std::bit_cast<std::uint64_t>(*v) < std::bit_cast<std::uint64_t>(std::get<double>(other.value));
+      return value < other.value;
+    }
   };
 
-  programFingerprint = [&](const query &qry) {
-    if (!visiting.insert(qry.id).second) return std::string("CYCLE{") + qry.id + "}";
+  struct fromKey {
+    enum class Kind { add, program, source };
+    Kind kind;
+    std::vector<tokenKey> program;
+    std::vector<fromKey> inputs;
 
-    std::string result;
-    if (qry.lProgram.size() == 3) {
-      auto it              = qry.lProgram.begin();
-      const token &left    = *it++;
-      const token &right   = *it++;
-      const token &command = *it;
-      if (left.getCommandID() == PUSH_STREAM && right.getCommandID() == PUSH_STREAM && command.getCommandID() == STREAM_ADD) {
-        // STREAM_ADD jest przemienny w obrębie jednego węzła. Nie spłaszczamy
-        // drzewa, bo różne grupowanie może zmienić harmonogram uruchomienia.
-        auto leftFingerprint  = sourceFingerprint(left.getStr_());
-        auto rightFingerprint = sourceFingerprint(right.getStr_());
-#if RDB_OPT_COMMUTATIVE_ADD
-        if (rightFingerprint < leftFingerprint) {
-          std::swap(leftFingerprint, rightFingerprint);
-          rdb::probe::onRewriteR2(qry.id);
-        }
-#endif
-        result = "ADD{" + leftFingerprint + "}{" + rightFingerprint + "}";
-      }
+    bool operator<(const fromKey &other) const {
+      return std::tie(kind, program, inputs) < std::tie(other.kind, other.program, other.inputs);
     }
-
-    if (result.empty()) {
-      std::ostringstream out;
-      out << "PROGRAM{";
-      for (const auto &item : qry.lProgram) {
-        if (item.getCommandID() == PUSH_STREAM)
-          out << "STREAM{" << sourceFingerprint(item.getStr_()) << "}";
-        else
-          out << "TOKEN{" << item << "}";
-      }
-      out << "}";
-      result = out.str();
-    }
-
-    visiting.erase(qry.id);
-    return result;
   };
 
-  auto queryFingerprint = [&](query &qry) -> std::optional<std::string> {
+  using fieldKey  = std::tuple<rdb::descFld, int, int, std::vector<tokenKey>>;
+  using selectKey = std::tuple<boost::rational<int>, fromKey, std::vector<fieldKey>>;
+
+  auto queryKey = [&](const query &qry) -> std::optional<selectKey> {
     if (qry.isDeclaration() || qry.isCompilerDirective() || qry.isSubstrat || qry.lSchema.empty()) return std::nullopt;
     if (restrictSelectSharing_ && !selectSharingScope_.contains(qry.id)) return std::nullopt;
+    // Indeks WINDOW_* ma znaczenie tylko w tabeli grup danego zapytania.
+    if (!qry.windowGroups.empty()) return std::nullopt;
 
-    const auto fromFingerprint = programFingerprint(qry);
-    if (fromFingerprint.find("ADD{") == std::string::npos) return std::nullopt;
+    bool hasAdd = false;
+    std::set<std::string> visiting;
+    auto fromTree = [&](auto &&self, const query &node) -> std::optional<fromKey> {
+      if (!visiting.insert(node.id).second) return std::nullopt;
+      fromKey key{fromKey::Kind::program, {}, {}};
+      for (const auto &item : node.lProgram) {
+        if (item.getCommandID() != PUSH_STREAM) {
+          key.program.emplace_back(item.getCommandID(), item.getVT());
+          continue;
+        }
+        // Każdemu PUSH_STREAM odpowiada kolejne wejście. Nazwę substratu
+        // zastępuje jego program, a publiczne źródło rozpoznajemy po nazwie.
+        key.program.emplace_back(PUSH_STREAM, std::monostate{});
+        const auto &source = coreInstance.getQuery(item.getStr_());
+        if (source.isSubstrat) {
+          auto child = self(self, source);
+          if (!child) return std::nullopt;
+          key.inputs.push_back(std::move(*child));
+        } else {
+          key.inputs.push_back({fromKey::Kind::source, {{PUSH_STREAM, item.getVT()}}, {}});
+        }
+      }
+      visiting.erase(node.id);
 
-    std::ostringstream out;
-    out << "INTERVAL{" << qry.rInterval << "}";
-    out << "FROM{" << fromFingerprint << "}";
-    out << "FIELDS{";
+      if (key.program.size() == 3 && key.inputs.size() == 2 && key.program.back().command == STREAM_ADD) {
+        hasAdd   = true;
+        key.kind = fromKey::Kind::add;
+#if RDB_OPT_COMMUTATIVE_ADD
+        // Zamieniamy tylko dzieci tego węzła. Inne grupowanie może zmienić harmonogram.
+        if (key.inputs[1] < key.inputs[0]) {
+          std::swap(key.inputs[0], key.inputs[1]);
+          rdb::probe::onRewriteR2(node.id);
+        }
+#endif
+      }
+      return key;
+    };
+
+    auto from = fromTree(fromTree, qry);
+    if (!from || !hasAdd) return std::nullopt;
+
+    std::vector<fieldKey> fields;
+    fields.reserve(qry.lSchema.size());
     for (const auto &item : qry.lSchema) {
-      out << "SHAPE{" << static_cast<int>(item.field_.rtype) << ":" << item.field_.rlen << ":" << item.field_.rarray << "}";
-      out << "PROGRAM{";
+      std::vector<tokenKey> program;
+      program.reserve(item.lProgram.size());
       for (const auto &fieldToken : item.lProgram) {
         switch (fieldToken.getCommandID()) {
           case PUSH_ID1:
@@ -2791,26 +2811,22 @@ std::string compiler::shareEquivalentSelectComputations() {
           case PUSH_IDX:
           case PUSH_TSCAN:
             return std::nullopt;
-          case PUSH_ID: {
-            const auto &[sourceId, offset] = std::get<std::pair<std::string, int>>(fieldToken.getVT());
-            if (sourceId == qry.id) return std::nullopt;
-            out << "FIELD{" << sourceId << ":" << offset << "}";
-          } break;
+          case PUSH_ID:
+            if (std::get<std::pair<std::string, int>>(fieldToken.getVT()).first == qry.id) return std::nullopt;
+            break;
           default:
-            out << "TOKEN{" << fieldToken << "}";
             break;
         }
+        program.emplace_back(fieldToken.getCommandID(), fieldToken.getVT());
       }
-      out << "}";
+      fields.emplace_back(item.field_.rtype, item.field_.rlen, item.field_.rarray, std::move(program));
     }
-    out << "}";
-    return out.str();
+    return selectKey{qry.rInterval, std::move(*from), std::move(fields)};
   };
 
-  std::map<std::string, std::vector<std::string>> groups;
-  for (auto &qry : coreInstance) {
-    auto fingerprint = queryFingerprint(qry);
-    if (fingerprint.has_value()) groups[*fingerprint].push_back(qry.id);
+  std::map<selectKey, std::vector<std::string>> groups;
+  for (const auto &qry : coreInstance) {
+    if (auto key = queryKey(qry)) groups[std::move(*key)].push_back(qry.id);
   }
 
   bool changed = false;
@@ -2840,8 +2856,10 @@ std::string compiler::shareEquivalentSelectComputations() {
     for (const auto &queryId : queryIds) {
       auto &qry    = coreInstance.getQuery(queryId);
       int position = 0;
-      for (auto &item : qry.lSchema)
-        item.lProgram = {token(PUSH_ID, std::make_pair(sharedId, position++))};
+      for (auto &item : qry.lSchema) {
+        item.lProgram = {token(PUSH_ID, std::make_pair(sharedId, position))};
+        position += rdb::flatElementCount(item.field_);
+      }
       qry.lProgram = {token(PUSH_STREAM, sharedId)};
     }
     changed = true;
@@ -3362,7 +3380,7 @@ std::string compiler::checkRuleConditionShapes() {
 /// przestaje prowadzić do schematu. Typ jest tu konieczny: reasocjacja stałych jest
 /// niepoprawna dla FLOAT/DOUBLE i dla podwyrażeń o nieznanym typie.
 ///
-/// Przed shareEquivalentSelectComputations(), bo odciski liczą się z tokenów - kanoniczna
+/// Przed shareEquivalentSelectComputations(), bo porównujemy programy token po tokenie - kanoniczna
 /// postać wyrażenia zwiększa liczbę wykrytych równoważności.
 std::string compiler::simplifyFieldExpressions() {
   auto typeOfField = [this](const std::string &streamId, int fieldIndex) -> std::optional<rdb::descFld> {
