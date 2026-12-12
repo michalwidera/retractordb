@@ -23,7 +23,9 @@
 #include <boost/rational.hpp>
 #include <boost/system/error_code.hpp>
 
+#include "rdb/embed/engine.hpp"
 #include "rdb/sizeLimits.hpp"
+#include "rdbResult.hpp"
 #include "retractor/lib/appConfig.hpp"
 #include "retractor/lib/compiler.hpp"
 #include "retractor/lib/exprSimplify.hpp"
@@ -573,6 +575,134 @@ TEST(xcompiler, shares_syntactically_identical_add_select_computation) {
   EXPECT_EQ(instance.getQuery("c2").lProgram.size(), 3);
   EXPECT_EQ(std::ranges::count_if(instance, [](const query &qry) { return qry.id.starts_with("STREAM_SELECT_"); }), 0);
 #endif
+}
+
+namespace {
+const std::string selectPairSources =
+    "SUBSTRAT 'memory'\n"
+    "DECLARE v INTEGER STREAM A, 1 TEXTFILE 'select_a.txt'\n"
+    "DECLARE w INTEGER STREAM B, 1 TEXTFILE 'select_b.txt'\n";
+
+// #678: identyczne deskryptory nie wykrywają podmiany wartości drugiego wyjścia.
+void checkSelectPair(const std::string &queries, const std::vector<int> &input, const std::vector<int> &m1,
+                     const std::vector<int> &m2, bool expectShared) {
+  SCOPED_TRACE(queries);
+  {
+    std::ofstream a("select_a.txt"), b("select_b.txt");
+    for (int value : input) {
+      a << value << '\n';
+      b << "0\n";
+    }
+  }
+  auto engine = rdbtest::ok(rdb::embed::Engine::create());
+  ASSERT_RDB_OK(engine->compile(selectPairSources + queries));
+  const auto streams = rdbtest::ok(engine->streams());
+  EXPECT_EQ(std::ranges::count_if(streams, [](const auto &id) { return id.starts_with("STREAM_SELECT_"); }),
+            expectShared ? 1 : 0);
+
+  while (rdbtest::ok(engine->step())) {}
+  auto checkOutput = [&](const std::string &id, const std::vector<int> &expected) {
+    ASSERT_EQ(rdbtest::ok(engine->recordCount(id)), expected.size()) << id;
+    for (size_t i = 0; i < expected.size(); ++i)
+      EXPECT_EQ(rdbtest::ok(engine->record(id, i)).getItemVT(0), rdb::descFldVT(expected[i])) << id << "[" << i << "]";
+  };
+  checkOutput("m1", m1);
+  checkOutput("m2", m2);
+}
+}  // namespace
+
+TEST(xcompiler, select_sharing_preserves_float_literals) {
+  // covers: compiler.compiler.10~1
+  const std::vector<int> input(7, 10000000), first(7, 12345610), second(7, 12345620);
+  const std::string m1 = "SELECT int(A[0]*1.234561+B[0]) STREAM m1 FROM A+B\n";
+  for (const auto *from : {"A+B", "B+A"}) {
+    const auto m2 = std::format("SELECT int(A[0]*1.234562+B[0]) STREAM m2 FROM {}\n", from);
+    checkSelectPair(m1 + m2, input, first, second, false);
+    checkSelectPair(m2 + m1, input, first, second, false);
+  }
+#if RDB_OPT_SHARE_EQUIVALENT_SELECTS && RDB_OPT_COMMUTATIVE_ADD
+  constexpr bool shared = true;
+#else
+  constexpr bool shared = false;
+#endif
+  checkSelectPair(m1 + "SELECT int(A[0]*1.234561+B[0]) STREAM m2 FROM B+A\n", input, first, first, shared);
+}
+
+TEST(xcompiler, select_sharing_preserves_divisor_type) {
+  // Oba dzielniki wypisują się jako PUSH_VAL(2), ale tylko pierwszy daje dzielenie całkowite.
+  checkSelectPair(
+      "SELECT int((A[0]+B[0])/2+0.5) STREAM m1 FROM A+B\n"
+      "SELECT int((A[0]+B[0])/2.0+0.5) STREAM m2 FROM B+A\n",
+      {1, 2, 3, 4, 5}, {0, 1, 1, 2, 2}, {1, 1, 2, 2, 3}, false);
+}
+
+TEST(xcompiler, select_sharing_respects_string_boundaries) {
+  // Przeniesienie fragmentu dawnego klucza między literałami zachowuje jego wydruk i szerokość pola.
+  qTree plan;
+  ASSERT_EQ(parsePlanText(plan, selectPairSources +
+                                    "SELECT 'x)}FIELD{A:0}TOKEN{ADD(0)}TOKEN{PUSH_VAL(y'+A[0]+'z' STREAM m1 FROM A+B\n"
+                                    "SELECT 'x'+A[0]+'y)}FIELD{A:0}TOKEN{ADD(0)}TOKEN{PUSH_VAL(z' STREAM m2 FROM A+B\n")
+                .status,
+            "OK");
+  ASSERT_EQ(compiler(plan).compile(), "OK");
+  EXPECT_FALSE(plan.exists("STREAM_SELECT_m1"));
+}
+
+TEST(xcompiler, select_sharing_preserves_double_precision) {
+  qTree plan;
+  ASSERT_EQ(parsePlanText(plan,
+                          "LET K : DOUBLE = 1.000000000000001\n"
+                          "LET L : DOUBLE = 1.000000000000002\n" +
+                              selectPairSources +
+                              "SELECT A[0]*?K STREAM m1 FROM A+B\n"
+                              "SELECT A[0]*?L STREAM m2 FROM A+B\n")
+                .status,
+            "OK");
+  ASSERT_EQ(compiler(plan).compile(), "OK");
+  EXPECT_FALSE(plan.exists("STREAM_SELECT_m1"));
+}
+
+TEST(xcompiler, select_sharing_projects_flat_slots_after_string) {
+  qTree plan;
+  ASSERT_EQ(parsePlanText(plan,
+                          "DECLARE v INTEGER[2] STREAM A, 1 TEXTFILE 'a.txt'\n"
+                          "DECLARE w INTEGER STREAM B, 1 TEXTFILE 'b.txt'\n"
+                          "SELECT to_string(B[0]:8), A[_] STREAM m1 FROM A+B\n"
+                          "SELECT to_string(B[0]:8), A[_] STREAM m2 FROM A+B\n")
+                .status,
+            "OK");
+  ASSERT_EQ(compiler(plan).compile(), "OK");
+#if RDB_OPT_SHARE_EQUIVALENT_SELECTS
+  for (const auto *id : {"m1", "m2"}) {
+    const auto &projection = plan.getQuery(id);
+    ASSERT_EQ(projection.lProgram.size(), 1U);
+    ASSERT_EQ(projection.lProgram.front().getStr_(), "STREAM_SELECT_m1");
+    const auto &fields = projection.lSchema;
+    ASSERT_EQ(fields.size(), 3U);
+    // Po localizeFieldOffsets() PUSH_ID wskazuje już bufor wejściowy projekcji.
+    int slot = 0;
+    for (const auto &f : fields) {
+      ASSERT_EQ(f.lProgram.size(), 1U);
+      EXPECT_EQ(f.lProgram.front().getCommandID(), PUSH_ID);
+      EXPECT_EQ(f.lProgram.front().getVT(), rdb::descFldVT(std::make_pair(projection.id, slot++)));
+    }
+  }
+#endif
+}
+
+TEST(xcompiler, select_sharing_distinguishes_null_from_text) {
+  // Gramatyka nie ma literału NULL. Podstawiamy go w programie przed kompilacją.
+  qTree plan;
+  ASSERT_EQ(parsePlanText(plan, selectPairSources + "SELECT isnull(A[0]+'null') STREAM m1 FROM A+B\n"
+                                                    "SELECT isnull(A[0]+'null') STREAM m2 FROM A+B\n")
+                .status,
+            "OK");
+  auto &program = plan.getQuery("m1").lSchema.front().lProgram;
+  auto literal  = std::ranges::find_if(program, [](const token &t) { return t.getCommandID() == PUSH_VAL; });
+  ASSERT_NE(literal, program.end());
+  *literal = token(PUSH_VAL, std::monostate{});
+  ASSERT_EQ(compiler(plan).compile(), "OK");
+  EXPECT_FALSE(plan.exists("STREAM_SELECT_m1"));
 }
 
 TEST(xcompiler, does_not_share_order_sensitive_selects) {
