@@ -54,9 +54,32 @@ find_python3() {
     return 1
 }
 
+# Wersja PyInstallera przypieta dla binarki rql2svg (tools/rql2svg, D46).
+rdb_pyinstaller_pin() {
+    sed -n 's/^pyinstaller==//p' "$rdb_source_dir/tools/rql2svg/requirements-build.txt"
+}
+
+# Czy interpreter ~/.venv ma wspoldzielona libpython, ktora PyInstaller wkleja do
+# binarki. Debian i Ubuntu trzymaja ja w osobnym pakiecie libpythonX.Y; Python z
+# Homebrew na macOS jest frameworkiem i ma ja zawsze.
+rdb_venv_has_libpython() {
+    [ "$(rdb_os)" = "macos" ] && return 0
+    [ -x "$HOME/.venv/bin/python" ] || return 1
+    "$HOME/.venv/bin/python" -c 'import os, sys, sysconfig
+name = sysconfig.get_config_var("INSTSONAME") or sysconfig.get_config_var("LDLIBRARY")
+sys.exit(0 if name and os.path.exists(os.path.join(sysconfig.get_config_var("LIBDIR"), name)) else 1)'
+}
+
 tool_installed() {
     local tool="$1"
     case "$tool" in
+        pyinstaller)
+            # Przypieta wersja w ~/.venv - tam szuka jej CMake (find_program
+            # HINTS w tools/rql2svg/CMakeLists.txt) - i libpython dla niej.
+            [ -x "$HOME/.venv/bin/pyinstaller" ] || return 1
+            [ "$("$HOME/.venv/bin/pyinstaller" --version 2>/dev/null)" = "$(rdb_pyinstaller_pin)" ] || return 1
+            rdb_venv_has_libpython
+            ;;
         cmake-pinned)
             # Sama obecnosc `cmake` nie wystarcza - liczy sie, czy w PATH stoi
             # wersja nie starsza niz podloga. Nowsza spelnia warunek i NIE jest
@@ -134,7 +157,7 @@ cmd_to_apt_package() {
         apt-get) echo "apt" ;;
         sudo) echo "sudo" ;;
         batcat) echo "bat" ;;
-        conan|gcovr|cmake-format|cmake-pinned|lean) echo "" ;;
+        conan|gcovr|cmake-format|cmake-pinned|lean|pyinstaller) echo "" ;;
         *) echo "$cmd" ;;
     esac
 }
@@ -171,7 +194,7 @@ cmd_to_brew_package() {
         bat|batcat) echo "bat" ;;
         # hexdump jest czescia bazowego macOS - nie ma czego instalowac.
         hexdump) echo "" ;;
-        conan|gcovr|cmake-format|cmake-pinned|lean) echo "" ;;
+        conan|gcovr|cmake-format|cmake-pinned|lean|pyinstaller) echo "" ;;
         *) echo "$cmd" ;;
     esac
 }
@@ -252,6 +275,7 @@ tool_specs_for_option() {
                 "git:required" "gcc:required" "g++:required"
                 "cmake:required" "cmake-pinned:required" "make:required" "ninja:required"
                 "python3:required" "python3-venv:required" "pip3:required" "conan:required"
+                "pyinstaller:required"
                 "valgrind:required" "hexdump:required"
                 "graphviz:recommended"
                 "cppcheck:recommended" "mold:recommended" "ccache:recommended" "rg:recommended"
@@ -265,7 +289,7 @@ tool_specs_for_option() {
                 "make:required" "ninja:required" "build-essential:required"
                 "python3:required" "python3-venv:required" "pip3:required"
                 "mold:required" "valgrind:required"
-                "hexdump:required" "conan:required"
+                "hexdump:required" "conan:required" "pyinstaller:required"
                 # graphviz OPCJONALNY na tej liscie (minimalny toolchain CI), a nie
                 # wymagany. Konsumenci `dot`: render SVG w it_issue31_doc oraz testy
                 # -dot w it_dot_labels i it_lang_showcase. Kazdy z nich pyta o
@@ -294,6 +318,7 @@ tool_specs_for_option() {
                 "git:required" "gcc:required" "g++:required"
                 "cmake:required" "cmake-pinned:required" "make:required" "ninja:required"
                 "python3:required" "python3-venv:required" "pip3:required" "conan:required"
+                "pyinstaller:required"
                 "valgrind:required" "hexdump:required" "graphviz:required"
                 "cppcheck:required" "gdb:required" "mold:required" "ccache:required" "cmake-format:required" "clang-format:required" "clang-tidy:required" "shellcheck:required" "rg:required"
                 "tmux:required" "feh:required" "gnuplot:required"
@@ -305,7 +330,7 @@ tool_specs_for_option() {
                 "git:required" "gcc:required" "g++:required"
                 "cmake:required" "make:required" "conan:required" "ninja:required"
                 "python3:required" "pip3:required" "valgrind:required"
-                "hexdump:required"
+                "hexdump:required" "pyinstaller:required"
                 "graphviz:recommended"
                 "cppcheck:recommended" "mold:recommended" "ccache:recommended" "rg:recommended"
                 "cmake-format:optional" "clang-format:optional" "clang-tidy:optional" "shellcheck:optional" "gdb:optional" "tmux:optional" "feh:optional" "gnuplot:optional" "lean:optional"

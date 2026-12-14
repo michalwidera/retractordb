@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1088" height="600" viewBox="0 0 1088 600" role="img" aria-label="state08">
+<title>state08</title>
+<rect class="paper" x="0" y="0" width="1088" height="600" fill="#101114"/>
+<g font-family="'IBM Plex Mono', monospace">
+<rect class="bus" x="24" y="240" width="888" height="64" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-dasharray="6 6"/>
+<g class="tracks" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="butt" stroke-linejoin="round">
+<path class="track" d="M56 496 H296"/>
+<path class="track" d="M296 496 H344"/>
+<path class="track" d="M408 496 H464"/>
+<path class="track" d="M464 496 H570"/>
+<path class="track" d="M56 72 H296"/>
+<path class="track" d="M296 72 H570"/>
+</g>
+<path class="origin" d="M344 492 H408 M344 500 H408" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-dasharray="2 4"/>
+<rect class="stamp" x="104" y="476" width="96" height="40" rx="20" fill="#101114" stroke="#FFFFFF" stroke-width="4"/>
+<path class="bundle" d="M207 478 L225 514" fill="none" stroke="#FFFFFF" stroke-width="5"/>
+<path class="bundle" d="M511 478 L529 514" fill="none" stroke="#FFFFFF" stroke-width="5"/>
+<rect class="stamp" x="104" y="52" width="96" height="40" rx="20" fill="#101114" stroke="#FFFFFF" stroke-width="4"/>
+<path class="bundle" d="M207 54 L225 90" fill="none" stroke="#FFFFFF" stroke-width="5"/>
+<path class="stem" d="M296 522 V538" fill="none" stroke="#FFFFFF" stroke-width="3"/>
+<rect class="badge" x="248" y="538" width="96" height="32" rx="4" fill="#101114" stroke="#FFFFFF" stroke-width="3"/>
+<path class="rail" d="M464 470 V368 H686" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<path class="set" d="M584 342 V326 H532 V288" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<polyline class="open-head" points="524,300 532,288 540,300" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="external" d="M738 368 H866" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<polygon class="solid-head" points="866,356 890,368 866,380" fill="#D33A2C"/>
+<path class="rail" d="M296 98 V176 H390" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<path class="set" d="M416 202 V218 H472 V256" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<polyline class="open-head" points="464,244 472,256 480,244" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon class="cell" points="456,256 540,256 552,268 552,288 456,288" fill="#101114" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<polygon class="romb" points="584,342 610,368 584,394 558,368" fill="#101114" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/>
+<polygon class="romb" points="712,342 738,368 712,394 686,368" fill="#101114" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/>
+<polygon class="romb" points="416,150 442,176 416,202 390,176" fill="#101114" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/>
+<rect class="lets" x="944" y="240" width="120" height="64" fill="#101114" stroke="#FFFFFF" stroke-width="3"/>
+<path class="lets-rule" d="M944 272 H1064" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+<circle class="ephemeral" cx="56" cy="496" r="21" fill="#17A05C" stroke="#FFFFFF" stroke-width="10"/>
+<circle class="operator" cx="296" cy="496" r="21" fill="#101114" stroke="#6699FF" stroke-width="10"/>
+<circle class="boundary" cx="464" cy="496" r="21" fill="#101114" stroke="#FFFFFF" stroke-width="10"/>
+<circle class="ephemeral" cx="56" cy="72" r="21" fill="#17A05C" stroke="#FFFFFF" stroke-width="10"/>
+<circle class="boundary" cx="296" cy="72" r="21" fill="#101114" stroke="#FFFFFF" stroke-width="10"/>
+<polygon class="sink" points="570,482 598,496 570,510" fill="#D33A2C"/>
+<polygon class="sink" points="570,58 598,72 570,86" fill="#D33A2C"/>
+<text class="glyph" x="296" y="503" font-size="20" font-weight="600" text-anchor="middle" fill="#FFFFFF">&gt;</text>
+<text class="label" x="56" y="459" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">core0</text>
+<text class="badge" x="296" y="559" font-size="14" text-anchor="middle" fill="#FFFFFF">m = 2</text>
+<text class="label" x="464" y="543" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">str1</text>
+<text class="label" x="56" y="35" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">tick</text>
+<text class="label" x="296" y="35" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">tick_s</text>
+<text class="stamp" x="152" y="502" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">&#916; = 1</text>
+<text class="bundle" x="228" y="487" font-size="16" font-weight="600" fill="#FFFFFF">1</text>
+<text class="origin" x="376" y="483" font-size="16" text-anchor="middle" fill="#FFFFFF">O = +2</text>
+<text class="bundle" x="532" y="487" font-size="16" font-weight="600" fill="#FFFFFF">2</text>
+<text class="stamp" x="152" y="78" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">&#916; = 4</text>
+<text class="bundle" x="228" y="63" font-size="16" font-weight="600" fill="#FFFFFF">1</text>
+<text class="head" x="36" y="277" font-size="14" font-weight="600" fill="#FFFFFF">VAR</text>
+<text class="cell" x="504" y="277" font-size="14" text-anchor="middle" fill="#FFFFFF">lim = 2</text>
+<text class="number" x="584" y="375" font-size="20" font-weight="600" text-anchor="middle" fill="#FFFFFF">2</text>
+<text class="name" x="584" y="415" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">raise</text>
+<text class="number" x="712" y="375" font-size="20" font-weight="600" text-anchor="middle" fill="#FFFFFF">1</text>
+<text class="name" x="712" y="415" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">alarm</text>
+<text class="action" x="802" y="357" font-size="14" text-anchor="middle" fill="#FFFFFF">DUMP &#8722;1 TO 1</text>
+<text class="number" x="416" y="183" font-size="20" font-weight="600" text-anchor="middle" fill="#FFFFFF">3</text>
+<text class="name" x="416" y="139" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">clear</text>
+<text class="head" x="960" y="261" font-size="14" font-weight="600" fill="#FFFFFF">LET</text>
+<text class="letrow" x="960" y="288" font-size="14" fill="#FFFFFF">prog = 100</text>
+</g>
+</svg>

@@ -62,23 +62,36 @@ def sha256(path):
         return hashlib.sha256(source.read()).hexdigest()
 
 # Te same reguly co w install.sh: dokladny zestaw plikow i katalogow, ELF wlasciwej architektury.
+RQL2SVG_DIR = 'share/doc/retractordb/rql2svg'
+RQL2SVG_FILES = {'bin/rql2svg', f'{RQL2SVG_DIR}/README.md'}
+COMBINED_NOTICES = {'share/doc/retractordb/THIRD-PARTY-NOTICES.md'}
+RQL2SVG_LEGACY_NOTICES = {f'{RQL2SVG_DIR}/THIRD-PARTY-NOTICES.md'}
+
 def portable_problem(path, machine):
     required = {'bin/xretractor', 'bin/xqry', 'bin/xtrdb'}
     files = required | {'share/doc/retractordb/LICENSE', 'share/retractordb/retractor.toml'}
     dirs = {'bin', 'share', 'share/doc', 'share/doc/retractordb', 'share/retractordb'}
     with tarfile.open(path, 'r:gz') as archive:
         members = archive.getmembers()
-        if {member.name for member in members if member.isfile()} != files:
-            return 'unexpected files in the archive'
+        found = {member.name for member in members if member.isfile()}
+        if found in (files | RQL2SVG_FILES | COMBINED_NOTICES,
+                     files | RQL2SVG_FILES | RQL2SVG_LEGACY_NOTICES):
+            required = required | {'bin/rql2svg'}
+            dirs = dirs | {RQL2SVG_DIR}
+            note = 'with rql2svg'
+        elif found in (files, files | COMBINED_NOTICES):
+            note = 'without rql2svg'
+        else:
+            return 'unexpected files in the archive', None
         for member in members:
             if not (member.isfile() or member.isdir()) or (member.isdir() and member.name.rstrip('/') not in dirs):
-                return f'unexpected archive member {member.name}'
+                return f'unexpected archive member {member.name}', None
         for name in sorted(required):
             with archive.extractfile(name) as source:
                 header = source.read(20)
             if header[:4] != b'\x7fELF' or struct.unpack_from('<H', header, 18)[0] != machine:
-                return f'{name} has the wrong ELF architecture'
-    return None
+                return f'{name} has the wrong ELF architecture', None
+    return None, note
 
 def deb_problem(path):
     fields = subprocess.run(['dpkg-deb', '-f', path, 'Package', 'Version', 'Architecture'],
@@ -127,7 +140,8 @@ for name in expected:
     if name.endswith('.deb'):
         problem = deb_problem(path)
     else:
-        problem = portable_problem(path, machines[name.split('-linux-')[1].split('-')[0]])
+        problem, content = portable_problem(path, machines[name.split('-linux-')[1].split('-')[0]])
+        note += f', {content}' if content else ''
     if problem:
         fail(f'{name}: {problem}')
     else:

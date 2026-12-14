@@ -226,6 +226,30 @@ for tool in conan ninja cmake; do
   note "$(printf '%-8s %s' "$tool" "$(command -v "$tool")")"
 done
 
+# PyInstaller buduje binarke rql2svg (tools/rql2svg, D46); bez niego konfiguracja
+# z RDB_RQL2SVG=ON konczy sie bledem. Wersje przypiete w requirements-build.txt, do
+# ~/.venv - tam szuka go CMake (find_program HINTS), a python z Homebrew odmawia pip
+# poza srodowiskiem wirtualnym (PEP 668). Formula `pyinstaller` z Homebrew mialaby
+# inna wersje, wiec binarka nie bylaby ta sama co z Linuksa.
+pyinstaller_pin=$(sed -n 's/^pyinstaller==//p' "$source_dir/tools/rql2svg/requirements-build.txt")
+if [ "$("$HOME/.venv/bin/pyinstaller" --version 2>/dev/null)" != "$pyinstaller_pin" ]; then
+  if [ "$auto_install" = "0" ]; then
+    note "--no-install: brak PyInstallera $pyinstaller_pin w ~/.venv. Zainstaluj recznie:"
+    note "  python3 -m venv ~/.venv && ~/.venv/bin/pip install -r tools/rql2svg/requirements-build.txt"
+    note "Dziennik: $log_file"
+    exit 1
+  fi
+  banner "pip install PyInstaller $pyinstaller_pin (~/.venv)"
+  { [ -x "$HOME/.venv/bin/python" ] || python3 -m venv "$HOME/.venv"; } 2>&1 | tee -a "$log_file"
+  "$HOME/.venv/bin/pip" install -r "$source_dir/tools/rql2svg/requirements-build.txt" 2>&1 | tail -5 | tee -a "$log_file"
+  if [ "$("$HOME/.venv/bin/pyinstaller" --version 2>/dev/null)" != "$pyinstaller_pin" ]; then
+    note "nadal brak PyInstallera $pyinstaller_pin w ~/.venv - zainstaluj recznie i uruchom ponownie"
+    note "Dziennik: $log_file"
+    exit 1
+  fi
+fi
+note "$(printf '%-8s %s' pyinstaller "$HOME/.venv/bin/pyinstaller $pyinstaller_pin")"
+
 # --- profil Conana -------------------------------------------------------
 banner "PROFIL CONANA"
 conan profile detect --exist-ok 2>&1 | tee -a "$log_file"

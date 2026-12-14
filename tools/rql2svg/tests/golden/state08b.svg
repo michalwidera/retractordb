@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1176" height="576" viewBox="0 0 1176 576" role="img" aria-label="state08b">
+<title>state08b</title>
+<rect class="paper" x="0" y="0" width="1176" height="576" fill="#FFFFFF"/>
+<g font-family="'IBM Plex Mono', monospace">
+<rect class="bus" x="24" y="240" width="984" height="64" fill="none" stroke="#101114" stroke-width="2" stroke-dasharray="6 6"/>
+<g class="tracks" fill="none" stroke="#101114" stroke-width="10" stroke-linecap="butt" stroke-linejoin="round">
+<path class="track" d="M56 496 H296"/>
+<path class="track" d="M296 496 H402"/>
+<path class="track" d="M56 72 H296"/>
+<path class="track" d="M296 72 H402"/>
+</g>
+<rect class="stamp" x="104" y="476" width="96" height="40" rx="20" fill="#FFFFFF" stroke="#101114" stroke-width="4"/>
+<path class="bundle" d="M207 478 L225 514" fill="none" stroke="#101114" stroke-width="5"/>
+<path class="bundle" d="M343 478 L361 514" fill="none" stroke="#101114" stroke-width="5"/>
+<rect class="stamp" x="104" y="52" width="96" height="40" rx="20" fill="#FFFFFF" stroke="#101114" stroke-width="4"/>
+<path class="bundle" d="M207 54 L225 90" fill="none" stroke="#101114" stroke-width="5"/>
+<path class="rail" d="M296 470 V368 H774" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round"/>
+<path class="set" d="M416 342 V288" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round"/>
+<polyline class="open-head" points="408,300 416,288 424,300" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="set" d="M544 342 V326 H576 V288" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round"/>
+<polyline class="open-head" points="568,300 576,288 584,300" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="set" d="M672 342 V326 H636 V288" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round"/>
+<polyline class="open-head" points="628,300 636,288 644,300" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="external" d="M826 368 H962" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round"/>
+<polygon class="solid-head" points="962,356 986,368 962,380" fill="#D33A2C"/>
+<path class="rail" d="M296 98 V176 H390" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round"/>
+<path class="set" d="M416 202 V256" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round"/>
+<polyline class="open-head" points="408,244 416,256 424,244" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<polygon class="cell" points="376,256 444,256 456,268 456,288 376,288" fill="#FFFFFF" stroke="#101114" stroke-width="3" stroke-linejoin="round"/>
+<polygon class="cell" points="560,256 644,256 656,268 656,288 560,288" fill="#FFFFFF" stroke="#101114" stroke-width="3" stroke-linejoin="round"/>
+<polygon class="romb" points="416,342 442,368 416,394 390,368" fill="#FFFFFF" stroke="#101114" stroke-width="4" stroke-linejoin="round"/>
+<polygon class="romb" points="544,342 570,368 544,394 518,368" fill="#FFFFFF" stroke="#101114" stroke-width="4" stroke-linejoin="round"/>
+<polygon class="romb" points="672,342 698,368 672,394 646,368" fill="#FFFFFF" stroke="#101114" stroke-width="4" stroke-linejoin="round"/>
+<polygon class="romb" points="800,342 826,368 800,394 774,368" fill="#FFFFFF" stroke="#101114" stroke-width="4" stroke-linejoin="round"/>
+<polygon class="romb" points="416,150 442,176 416,202 390,176" fill="#FFFFFF" stroke="#101114" stroke-width="4" stroke-linejoin="round"/>
+<rect class="lets" x="1040" y="240" width="112" height="112" fill="#FFFFFF" stroke="#101114" stroke-width="3"/>
+<path class="lets-rule" d="M1040 272 H1152" fill="none" stroke="#101114" stroke-width="2"/>
+<circle class="ephemeral" cx="56" cy="496" r="21" fill="#17A05C" stroke="#101114" stroke-width="10"/>
+<circle class="boundary" cx="296" cy="496" r="21" fill="#FFFFFF" stroke="#101114" stroke-width="10"/>
+<circle class="ephemeral" cx="56" cy="72" r="21" fill="#17A05C" stroke="#101114" stroke-width="10"/>
+<circle class="boundary" cx="296" cy="72" r="21" fill="#FFFFFF" stroke="#101114" stroke-width="10"/>
+<polygon class="sink" points="402,482 430,496 402,510" fill="#D33A2C"/>
+<polygon class="sink" points="402,58 430,72 402,86" fill="#D33A2C"/>
+<text class="label" x="56" y="459" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">core0</text>
+<text class="label" x="296" y="543" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">str1</text>
+<text class="label" x="56" y="35" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">tick</text>
+<text class="label" x="296" y="35" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">tick_s</text>
+<text class="stamp" x="152" y="502" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">&#916; = 1</text>
+<text class="bundle" x="228" y="487" font-size="16" font-weight="600" fill="#101114">1</text>
+<text class="bundle" x="364" y="487" font-size="16" font-weight="600" fill="#101114">3</text>
+<text class="stamp" x="152" y="78" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">&#916; = 16</text>
+<text class="bundle" x="228" y="63" font-size="16" font-weight="600" fill="#101114">1</text>
+<text class="head" x="36" y="277" font-size="14" font-weight="600" fill="#101114">VAR</text>
+<text class="cell" x="416" y="277" font-size="14" text-anchor="middle" fill="#101114">N = 0</text>
+<text class="cell" x="608" y="277" font-size="14" text-anchor="middle" fill="#101114">UP = 0</text>
+<text class="number" x="416" y="375" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">1</text>
+<text class="name" x="416" y="415" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">count</text>
+<text class="number" x="544" y="375" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">2</text>
+<text class="name" x="544" y="415" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">rise</text>
+<text class="number" x="672" y="375" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">3</text>
+<text class="name" x="672" y="415" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">fall</text>
+<text class="number" x="800" y="375" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">5</text>
+<text class="name" x="800" y="415" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">burst</text>
+<text class="action" x="894" y="357" font-size="14" text-anchor="middle" fill="#101114">DUMP &#8722;16 TO 0</text>
+<text class="number" x="416" y="183" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">4</text>
+<text class="name" x="416" y="139" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">reset</text>
+<text class="head" x="1056" y="261" font-size="14" font-weight="600" fill="#101114">LET</text>
+<text class="letrow" x="1056" y="288" font-size="14" fill="#101114">HI = 8</text>
+<text class="letrow" x="1056" y="312" font-size="14" fill="#101114">LO = 3</text>
+<text class="letrow" x="1056" y="336" font-size="14" fill="#101114">MAX_N = 4</text>
+</g>
+</svg>

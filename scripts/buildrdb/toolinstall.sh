@@ -29,6 +29,19 @@ install_python_venv_support() {
     fi
 }
 
+# Istniejace ~/.venv na poczatek PATH, bez sieci i bez instalacji. Wolane przed
+# wykrywaniem narzedzi (ensure_tools_for_option): krok CI biegnie w powloce
+# nieinteraktywnej, przed aktywacja venv przez $BASH_ENV, wiec bez tego `cmake`
+# z PATH to systemowy (trixie: 3.31), a cmake-pinned wychodzi brakujacy mimo
+# przypietego cmake w ~/.venv obrazu CI - i kazdy job doinstalowywal go od nowa.
+rdb_venv_on_path() {
+    [ -x "$HOME/.venv/bin/python" ] || return 0
+    case ":$PATH:" in
+        ":$HOME/.venv/bin:"*) ;;
+        *) export PATH="$HOME/.venv/bin:$PATH" ;;
+    esac
+}
+
 ensure_venv() {
     local py
     py=$(find_python3) || { echo "Error: python3 not found"; exit 1; }
@@ -36,11 +49,14 @@ ensure_venv() {
     if [ ! -d "$HOME/.venv" ]; then
         echo "-- Creating venv with $py..."
         "$py" -m venv ~/.venv
+        # pip tylko w nowym venv. W istniejacym (obraz CI) --upgrade przy kazdym
+        # wywolaniu to zapytanie do PyPI w kazdym jobie, a po wydaniu nowego pip
+        # takze jego instalacja - obraz CI ma przyspieszac joby, nie je dogrywac.
+        "$HOME/.venv/bin/pip" install --upgrade pip
     fi
-    export PATH="$HOME/.venv/bin:$PATH"
+    rdb_venv_on_path
     # shellcheck source=/dev/null
     source ~/.venv/bin/activate
-    pip install --upgrade pip
 }
 
 # Nazwa historyczna (patrz ensure_single_bashrc_line): plik rc wskazuje
@@ -91,6 +107,21 @@ rdb_pip_install() {
     else
         pip3 install "$@"
     fi
+}
+
+# PyInstaller dla binarki rql2svg (tools/rql2svg, D46): przypiete wersje z
+# requirements-build.txt do ~/.venv, a na Debianie/Ubuntu jeszcze libpythonX.Y,
+# ktorej PyInstaller potrzebuje, a pakiet python3 jej nie niesie.
+install_pyinstaller_if_missing() {
+    local pyver
+    ensure_venv
+    if ! rdb_venv_has_libpython; then
+        pyver=$("$HOME/.venv/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+        echo "-- Installing libpython${pyver} for PyInstaller..."
+        sudo apt-get -y install "libpython${pyver}" || return 1
+    fi
+    "$HOME/.venv/bin/pip" install -r "$rdb_source_dir/tools/rql2svg/requirements-build.txt" || return 1
+    tool_installed pyinstaller
 }
 
 install_gcovr_if_missing() {
@@ -156,6 +187,9 @@ install_missing_special_tool() {
             ;;
         conan)
             install_conan_if_missing
+            ;;
+        pyinstaller)
+            install_pyinstaller_if_missing
             ;;
         gcovr)
             install_gcovr_if_missing

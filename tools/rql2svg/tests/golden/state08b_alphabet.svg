@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="352" height="344" viewBox="0 0 352 344" role="img" aria-label="state08b">
+<title>state08b</title>
+<rect class="paper" x="0" y="0" width="352" height="344" fill="#FFFFFF"/>
+<g font-family="'IBM Plex Mono', monospace">
+<g class="tracks" fill="none" stroke="#101114" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+<path class="track" d="M56 96 H136"/>
+<path class="track" d="M136 96 H240 L270 66"/>
+<path class="track" d="M56 264 H136"/>
+<path class="track" d="M136 264 H240 L270 234"/>
+</g>
+<path class="bundle" d="M183 78 L201 114" fill="none" stroke="#101114" stroke-width="5"/>
+<circle class="ephemeral" cx="56" cy="96" r="21" fill="#17A05C" stroke="#101114" stroke-width="10"/>
+<circle class="boundary" cx="136" cy="96" r="21" fill="#FFFFFF" stroke="#101114" stroke-width="10"/>
+<circle class="ephemeral" cx="56" cy="264" r="21" fill="#17A05C" stroke="#101114" stroke-width="10"/>
+<circle class="boundary" cx="136" cy="264" r="21" fill="#FFFFFF" stroke="#101114" stroke-width="10"/>
+<polygon class="sink" points="290,46 260,56 280,76" fill="#D33A2C"/>
+<polygon class="sink" points="290,214 260,224 280,244" fill="#D33A2C"/>
+<text class="label" x="56" y="59" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">core0</text>
+<text class="label" x="136" y="143" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">str1</text>
+<text class="label" x="56" y="227" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">tick</text>
+<text class="label" x="136" y="311" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">tick_s</text>
+<text class="bundle" x="204" y="87" font-size="16" font-weight="600" fill="#101114">3</text>
+<text class="out" x="298" y="51" font-size="16" fill="#101114">out</text>
+<text class="out" x="298" y="219" font-size="16" fill="#101114">out</text>
+</g>
+</svg>

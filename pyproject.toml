@@ -24,7 +24,11 @@ readme = "api/python/README.md"
 # api/python/pyproject.toml, src/python/CMakeLists.txt).
 requires-python = ">=3.10"
 license = "MIT"
-license-files = ["LICENSE"]
+# _core zawiera statycznie silnik z jego zaleznosciami i nanobind, wiec kolo
+# niesie ich noty (MATRIX_LICENSE.md). Noty silnika bez kopii - to samo zrodlo
+# co w paczkach CLI. W kole leza w dist-info/licenses/ pod tymi samymi
+# sciezkami; sprawdza je test-command w tool.cibuildwheel.
+license-files = ["LICENSE", "src/THIRD-PARTY-NOTICES.md", "src/python/THIRD-PARTY-NOTICES.md"]
 authors = [{ name = "Michal Widera" }]
 # numpy jest jedyna zaleznoscia uruchomieniowa (Engine.to_numpy/window). torch
 # celowo nie: w Colab wymuszona reinstalacja torcha to minuty i czasem zepsute
@@ -46,6 +50,9 @@ minimum-version = "build-system.requires"
 cmake.version = ">=4.4.2"
 cmake.build-type = "Release"
 cmake.define.RDB_PYTHON = "ON"
+# Binarka rql2svg (PyInstaller) nie wchodzi do kola, a przy ON konfiguracja
+# wymaga PyInstallera, ktorego obraz kol nie ma (tools/rql2svg/CMakeLists.txt).
+cmake.define.RDB_RQL2SVG = "OFF"
 # Z calego drzewa tylko modul i jego zaleznosci; install(... COMPONENT python)
 # w src/python/CMakeLists.txt kladzie _core obok plikow pakietu.
 build.targets = ["_core"]
@@ -74,6 +81,9 @@ test-requires = ["pytest>=7.0"]
 # bez jawnej sciezki szukalby tylko build/*/python i pominal te testy.
 test-command = [
     "python -c 'import retractordb._core; print(retractordb._core.__file__)'",
+    # Noty licencyjne w zainstalowanej dystrybucji: kazdy plik z license-files
+    # wymieniony w License-File i niepusty w dist-info/licenses/.
+    '''python -c "import sys; from importlib.metadata import distribution; d = distribution('retractordb'); listed = d.metadata.get_all('License-File') or []; need = ['LICENSE', 'src/THIRD-PARTY-NOTICES.md', 'src/python/THIRD-PARTY-NOTICES.md']; missing = [f for f in need if f not in listed or not d.read_text('licenses/' + f)]; sys.exit('missing license files: ' + ', '.join(missing)) if missing else print('license files:', ', '.join(need))"''',
     "RDB_PYTHON_MODULE_DIR=$(python -c 'from pathlib import Path; import retractordb._core; print(Path(retractordb._core.__file__).parents[1])') python -m pytest -q {project}/api/python/tests",
 ]
 

@@ -29,6 +29,11 @@ ensure_tools_for_option() {
         use_noninteractive_defaults=1
     fi
 
+    # Narzedzia z ~/.venv (przypiety cmake, conan, pyinstaller) widoczne juz
+    # przy wykrywaniu, tak jak po aktywacji venv - inaczej obraz CI, ktory je
+    # ma, i tak je doinstalowuje (rdb_venv_on_path, toolinstall.sh).
+    rdb_venv_on_path
+
     tool_specs_for_option "$opt"
 
     if [ "$validate_only" -eq 1 ]; then
