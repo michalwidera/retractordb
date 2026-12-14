@@ -385,6 +385,32 @@ class EntriesTest(unittest.TestCase):
         self.assertTrue(all(q - p >= state.ENTRY_GAP for p, q in zip(xs, xs[1:])))
 
 
+class IndependentBlocksTest(unittest.TestCase):
+    """D15, D26: dodatkowy strumien bez odbiorcow tworzy osobny blok."""
+
+    def with_source(self, listing, rql, cards):
+        return arrange(listing + "core2(3/10)\tsensor_c.txt\n\te: INTEGER\n",
+                       rql + "DECLARE e INTEGER STREAM core2, 3/10 TEXTFILE 'sensor_c.txt'\n", cards)
+
+    def test_without_bus_blocks_stack_at_the_same_x(self):
+        for listing, rql, first in ((SECTION_04, SECTION_04_RQL, "e:B"), (NOBUS, NOBUS_RQL, "e:core0")):
+            for cards in (False, True):
+                with self.subTest(first=first, cards=cards):
+                    st = self.with_source(listing, rql, cards)
+                    x, y = st.layout.centers["e:core2"]
+                    self.assertEqual(x, st.layout.centers[first][0])
+                    self.assertGreater(y, st.layout.blocks[0].bottom)
+                    self.assertEqual(findings(st), [])
+                    self.assertEqual(state.collisions(st), [])
+
+    def test_with_bus_third_block_sits_to_the_right_of_the_first(self):
+        st = self.with_source(STATE08, STATE08_RQL, cards=True)
+        self.assertEqual(st.sides[2], st.sides[0])
+        self.assertGreater(st.layout.centers["e:core2"][0], st.layout.centers["s:str1"][0])
+        self.assertEqual(findings(st), [])
+        self.assertEqual(state.collisions(st), [])
+
+
 class NoBusTest(unittest.TestCase):
     """Bez VAR nie ma szyny; romb wisi nad pierscieniem, jedna regula ma `?` (08)."""
 

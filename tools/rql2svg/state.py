@@ -562,6 +562,10 @@ def arrange(lay: layout.Layout, cards: bool = False) -> State:
         for b in base.blocks:
             if sides[b.index] != side:
                 continue
+            if not has_bus:
+                # Bez szyny bloki stoja jeden pod drugim, zachowuja wiec kolumny z E3.
+                dx[b.index] = 0
+                continue
             x0, x1 = _block_x(base, b)
             band = bands[b.index]
             if band.rombs:
