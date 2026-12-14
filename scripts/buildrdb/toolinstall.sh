@@ -29,6 +29,19 @@ install_python_venv_support() {
     fi
 }
 
+# Istniejace ~/.venv na poczatek PATH, bez sieci i bez instalacji. Wolane przed
+# wykrywaniem narzedzi (ensure_tools_for_option): krok CI biegnie w powloce
+# nieinteraktywnej, przed aktywacja venv przez $BASH_ENV, wiec bez tego `cmake`
+# z PATH to systemowy (trixie: 3.31), a cmake-pinned wychodzi brakujacy mimo
+# przypietego cmake w ~/.venv obrazu CI - i kazdy job doinstalowywal go od nowa.
+rdb_venv_on_path() {
+    [ -x "$HOME/.venv/bin/python" ] || return 0
+    case ":$PATH:" in
+        ":$HOME/.venv/bin:"*) ;;
+        *) export PATH="$HOME/.venv/bin:$PATH" ;;
+    esac
+}
+
 ensure_venv() {
     local py
     py=$(find_python3) || { echo "Error: python3 not found"; exit 1; }
@@ -36,11 +49,14 @@ ensure_venv() {
     if [ ! -d "$HOME/.venv" ]; then
         echo "-- Creating venv with $py..."
         "$py" -m venv ~/.venv
+        # pip tylko w nowym venv. W istniejacym (obraz CI) --upgrade przy kazdym
+        # wywolaniu to zapytanie do PyPI w kazdym jobie, a po wydaniu nowego pip
+        # takze jego instalacja - obraz CI ma przyspieszac joby, nie je dogrywac.
+        "$HOME/.venv/bin/pip" install --upgrade pip
     fi
-    export PATH="$HOME/.venv/bin:$PATH"
+    rdb_venv_on_path
     # shellcheck source=/dev/null
     source ~/.venv/bin/activate
-    pip install --upgrade pip
 }
 
 # Nazwa historyczna (patrz ensure_single_bashrc_line): plik rc wskazuje
