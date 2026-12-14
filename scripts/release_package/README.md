@@ -97,6 +97,6 @@ The web installer (`install.sh` on retractordb.com) does not download separate `
 - the tag on `origin` matches the local tag;
 - all three assets are present, fully uploaded and carry a `sha256:` digest;
 - every asset downloaded from GitHub matches its digest and, if `build/Release-Assets/v<VERSION>/` exists, the local build;
-- each portable archive holds exactly the files and directories the installer accepts, with binaries for the right architecture; `rql2svg` (`bin/rql2svg` and `share/doc/retractordb/rql2svg/`) is accepted as a whole or not at all, because releases before it do not have it, and the result line says which;
+- each portable archive holds an accepted set of files and directories, with binaries for the right architecture. Current packages include `share/doc/retractordb/THIRD-PARTY-NOTICES.md` with the engine and `rql2svg` notices. The verifier also accepts earlier layouts with a separate `rql2svg` notice or with the engine alone;
 - the `.deb` has the expected package name, version and architecture;
 - which release the installer picks by default for each architecture (a warning, not a failure, when it is not the one being verified).

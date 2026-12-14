@@ -98,6 +98,6 @@ install(
   DESTINATION ${CMAKE_INSTALL_BINDIR}
   COMPONENT portable)
 install(
-  FILES README.md THIRD-PARTY-NOTICES.md
+  FILES README.md
   DESTINATION share/doc/retractordb/rql2svg
   COMPONENT portable)

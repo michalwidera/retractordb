@@ -30,7 +30,7 @@ To build, test or run from the source tree:
 | portable archive (`ninja package-portable`) | `bin/rql2svg` inside the archive |
 | `.deb` | `/usr/bin/rql2svg`, no Python dependency |
 
-Each route also installs this file and `THIRD-PARTY-NOTICES.md` (licenses of the interpreter and libraries inside the binary) into `share/doc/retractordb/rql2svg/`.
+Each route installs this file in `share/doc/retractordb/rql2svg/`. The interpreter and library notices are combined with the engine notices in `share/doc/retractordb/THIRD-PARTY-NOTICES.md`.
 
 The binary is built in `all` from `rql2svg.spec`: the entry point is the launcher `bin/rql2svg` and the modules are those of this directory, so the source stays the only one. The CMake option `RDB_RQL2SVG` (default `ON`) controls it. With `ON` and no PyInstaller, configuration stops with an error that names the install command; `-DRDB_RQL2SVG=OFF` builds and installs no `rql2svg`, and `ninja package-portable` then refuses, because a release contains the command.
 

@@ -62,10 +62,10 @@ def sha256(path):
         return hashlib.sha256(source.read()).hexdigest()
 
 # Te same reguly co w install.sh: dokladny zestaw plikow i katalogow, ELF wlasciwej architektury.
-# rql2svg (tools/rql2svg, binarka z dokumentacja) wchodzi w calosci albo wcale: wydania sprzed
-# niego go nie maja, a instalator przyjmuje oba rodzaje archiwow. Zwraca (problem, opis).
-RQL2SVG_FILES = {'bin/rql2svg', 'share/doc/retractordb/rql2svg/README.md',
-                 'share/doc/retractordb/rql2svg/THIRD-PARTY-NOTICES.md'}
+RQL2SVG_DIR = 'share/doc/retractordb/rql2svg'
+RQL2SVG_FILES = {'bin/rql2svg', f'{RQL2SVG_DIR}/README.md'}
+COMBINED_NOTICES = {'share/doc/retractordb/THIRD-PARTY-NOTICES.md'}
+RQL2SVG_LEGACY_NOTICES = {f'{RQL2SVG_DIR}/THIRD-PARTY-NOTICES.md'}
 
 def portable_problem(path, machine):
     required = {'bin/xretractor', 'bin/xqry', 'bin/xtrdb'}
@@ -74,11 +74,12 @@ def portable_problem(path, machine):
     with tarfile.open(path, 'r:gz') as archive:
         members = archive.getmembers()
         found = {member.name for member in members if member.isfile()}
-        if found == files | RQL2SVG_FILES:
+        if found in (files | RQL2SVG_FILES | COMBINED_NOTICES,
+                     files | RQL2SVG_FILES | RQL2SVG_LEGACY_NOTICES):
             required = required | {'bin/rql2svg'}
-            dirs = dirs | {'share/doc/retractordb/rql2svg'}
+            dirs = dirs | {RQL2SVG_DIR}
             note = 'with rql2svg'
-        elif found == files:
+        elif found in (files, files | COMBINED_NOTICES):
             note = 'without rql2svg'
         else:
             return 'unexpected files in the archive', None
