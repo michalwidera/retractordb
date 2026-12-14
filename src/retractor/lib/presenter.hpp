@@ -17,6 +17,7 @@
 /// - [presenter.presenter.7~1] w wydruku planu skompilowanego wypisywać dla każdego węzła nazwę, interwał (poza dyrektywami), ogon tail i origin tylko gdy są dodatnie, plik źródła i jawny TIMEOUT, a następnie tokeny programu FROM, pola z typem i programem, tabelę grup okien rekordowych oraz reguły z warunkiem i akcją DUMP lub SYSTEM.
 /// - [presenter.presenter.8~1] nie zmieniać wydruku planów bez ogona, origin, TIMEOUT i okien rekordowych przy dodawaniu takich informacji.
 /// - [presenter.presenter.9~1] zwracać kod interrupted z opisem na stderr dla wyjątku bibliotek zewnętrznych, a success po udanym wydruku.
+/// - [presenter.presenter.10~1] w wydruku planu skompilowanego dopisywać wymiar [rarray] przy typie pola zawsze gdy rarray > 1 (tablice i napisy), a dla rarray <= 1 zostawiać samą nazwę typu bez nawiasów.
 struct presenter {
   explicit presenter(qTree &coreInstance) : coreInstance(coreInstance) {};
   presenter() = delete;

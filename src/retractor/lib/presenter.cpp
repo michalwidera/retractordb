@@ -404,6 +404,7 @@ void presenter::onlyCompileShowProgram() {
     for (const auto &f : q.lSchema) {
       std::cout << "\t";
       std::cout << f.field_.rname << ": " << GetStringdescFld(f.field_.rtype);
+      if (f.field_.rarray > 1) std::cout << '[' << f.field_.rarray << ']';
       std::cout << '\n';
       // Agregat okna rekordowego niesie numer swojej grupy (query::windowGroups), a kilka
       // agregatow o jednym ksztalcie dzieli jedna grupe - bez tej liczby nie widac w planie,
