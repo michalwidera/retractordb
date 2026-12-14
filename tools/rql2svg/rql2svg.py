@@ -46,6 +46,21 @@ import state
 FAMILY = re.compile(r"uc\d+")
 INDEX = "index.html"
 STDOUT = "-"  # `--outfile -`: SVG na stdout (D42)
+VERSION_FILE = "VERSION"
+UNKNOWN_VERSION = "unknown"
+
+
+def version() -> str:
+    """D48: wersja z pliku VERSION - w binarce z katalogu rozpakowania (`sys._MEIPASS`, plik dolacza
+    rql2svg.spec), w drzewie zrodel z korzenia repozytorium; bez pliku `unknown`."""
+    base = getattr(sys, "_MEIPASS", None)
+    if base is None:
+        base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    try:
+        with open(os.path.join(base, VERSION_FILE), encoding="utf-8") as fh:
+            return fh.readline().strip() or UNKNOWN_VERSION
+    except OSError:
+        return UNKNOWN_VERSION
 
 
 class Refusal(Exception):
@@ -203,7 +218,7 @@ def write_all(files: list[tuple[str, str]]) -> None:
 
 
 def main(argv: list[str], run: render.Runner = render.run_command) -> int:
-    ap = argparse.ArgumentParser(prog="rql2svg.py",
+    ap = argparse.ArgumentParser(prog="rql2svg",
                                  description="Draw RQL query plans as SVG files in the current directory.")
     ap.add_argument("inputs", nargs="+", metavar="FILE.rql|DIR", help="RQL files or directories with *.rql")
     ap.add_argument("--outfile", help="output file, '-' for stdout (only with exactly one input file)")
@@ -214,6 +229,7 @@ def main(argv: list[str], run: render.Runner = render.run_command) -> int:
     ap.add_argument("--invert", action="store_true", help="white on a black plate (section 02b)")
     ap.add_argument("--mono", action="store_true", help="black test, no accent colours (rule 08)")
     ap.add_argument("--font", help="font family (default: IBM Plex Mono, else fc-match monospace)")
+    ap.add_argument("--version", action="version", version=f"rql2svg {version()}")
     args = ap.parse_args(argv)
     flags = [f for f, on in (("--alphabet", args.alphabet), ("--cards", args.cards),
                               ("--invert", args.invert), ("--mono", args.mono)) if on]
@@ -223,16 +239,16 @@ def main(argv: list[str], run: render.Runner = render.run_command) -> int:
     try:
         todo = jobs(args.inputs, args.outfile, args.index, args.alphabet, args.cards)
     except Refusal as exc:
-        print(f"rql2svg.py: refused: {exc}", file=sys.stderr)
+        print(f"rql2svg: refused: {exc}", file=sys.stderr)
         return 2
     try:
         font = render.choose_font(args.font, run)
     except render.RenderError as exc:
-        print(f"rql2svg.py: error: {exc}", file=sys.stderr)
+        print(f"rql2svg: error: {exc}", file=sys.stderr)
         return 2
-    print(f"rql2svg.py: font '{font.family}' ({font.origin})", file=sys.stderr)
+    print(f"rql2svg: font '{font.family}' ({font.origin})", file=sys.stderr)
     if font.warning:
-        print(f"rql2svg.py: warning: {font.warning}", file=sys.stderr)
+        print(f"rql2svg: warning: {font.warning}", file=sys.stderr)
 
     entries: list[tuple[Job, str, list[graph.Finding]]] = []
     files: list[tuple[str, str]] = []
@@ -260,7 +276,7 @@ def main(argv: list[str], run: render.Runner = render.run_command) -> int:
         files.append((args.outfile or job.name, svg))
         entries.append((job, text, found))
     if failed:
-        print("rql2svg.py: nothing written", file=sys.stderr)
+        print("rql2svg: nothing written", file=sys.stderr)
         return 2
     if args.outfile == STDOUT:
         sys.stdout.write(files[0][1])
@@ -271,7 +287,7 @@ def main(argv: list[str], run: render.Runner = render.run_command) -> int:
     try:
         write_all(files)
     except OSError as exc:
-        print(f"rql2svg.py: error: {exc}", file=sys.stderr)
+        print(f"rql2svg: error: {exc}", file=sys.stderr)
         return 2
     for target, _ in files:
         print(target)

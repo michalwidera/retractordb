@@ -219,6 +219,53 @@ class RefusalTest(unittest.TestCase):
                      "--alphabet cannot be combined with --cards")
 
 
+class CommandTest(unittest.TestCase):
+    """D48: wersja z pliku VERSION i nazwa polecenia `rql2svg` w usage i komunikatach."""
+
+    def version_line(self) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            rql2svg.main(["--version"], plex)
+        self.assertEqual(stop.exception.code, 0)
+        return out.getvalue()
+
+    def test_version_from_repository(self):
+        with open(os.path.join(os.path.dirname(os.path.dirname(TOOL)), "VERSION"), encoding="utf-8") as fh:
+            expected = fh.read().strip()
+        self.assertRegex(expected, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(self.version_line(), f"rql2svg {expected}\n")
+
+    def test_version_from_bundle(self):
+        """W binarce plik lezy w katalogu rozpakowania (`sys._MEIPASS`), nie w repozytorium."""
+        with tempfile.TemporaryDirectory() as bundle:
+            put(bundle, "VERSION", "9.8.7\n")
+            with mock.patch.object(sys, "_MEIPASS", bundle, create=True):
+                self.assertEqual(self.version_line(), "rql2svg 9.8.7\n")
+
+    def test_version_unknown_without_file(self):
+        with tempfile.TemporaryDirectory() as bundle, mock.patch.object(sys, "_MEIPASS", bundle, create=True):
+            self.assertEqual(self.version_line(), "rql2svg unknown\n")
+
+    def test_usage_names_the_command(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            rql2svg.main(["-h"], plex)
+        self.assertTrue(out.getvalue().startswith("usage: rql2svg ["), out.getvalue())
+        self.assertIn("--version", out.getvalue())
+
+    def test_messages_name_the_command(self):
+        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as cwd:
+            code, _, err = run([put(src, "uc01/q.rql"), "--outfile", "x.svg", "--index"], cwd)
+            self.assertEqual(code, 2)
+            self.assertTrue(err.startswith("rql2svg: refused: "), err)
+            with mock.patch.object(rql2svg.state, "load", side_effect=rql2svg.plan.PlanError("broken")):
+                code, _, err = run([put(src, "uc01/q.rql")], cwd)
+            self.assertEqual(code, 2)
+            self.assertIn("rql2svg: font 'IBM Plex Mono' (fc-list)\n", err)
+            self.assertTrue(err.endswith("rql2svg: nothing written\n"), err)
+            self.assertNotIn("rql2svg.py", err)
+
+
 @unittest.skipUnless(HAVE_XRETRACTOR, "xretractor not installed")
 class DrawTest(unittest.TestCase):
     """Rysunki syntetycznych zapytan: zapis, D37, D38, D40, powtarzalnosc."""

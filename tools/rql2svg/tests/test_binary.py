@@ -71,6 +71,15 @@ class BinaryTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("--outfile", r.stdout)
 
+    def test_version(self):
+        """D48: wersja z VERSION wbudowanego w binarke - takze w kopii poza drzewem zrodel."""
+        with open(os.path.join(os.path.dirname(os.path.dirname(TOOL)), "VERSION"), encoding="utf-8") as fh:
+            expected = "rql2svg " + fh.read().strip() + "\n"
+        for exe in (BINARY, self.prefix("copy", with_xretractor=False)):
+            r = run(exe, ["--version"], self.cwd, clean_env())
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout, expected)
+
     def test_no_xretractor_anywhere(self):
         exe = self.prefix("lone", with_xretractor=False)
         r = run(exe, [self.rql, "--outfile", "-"] + FONT, self.cwd, clean_env())

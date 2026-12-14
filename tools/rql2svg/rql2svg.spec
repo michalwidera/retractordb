@@ -12,6 +12,9 @@
 import os
 
 TOOL = SPECPATH  # noqa: F821 - zmienna wstrzykiwana przez PyInstaller
+# D48: `rql2svg --version` czyta VERSION z korzenia repozytorium, w binarce z katalogu rozpakowania
+# (sys._MEIPASS). CMakeLists.txt ma ten plik w DEPENDS, wiec zmiana wersji przebudowuje binarke.
+VERSION = os.path.normpath(os.path.join(TOOL, "..", "..", "VERSION"))
 
 EXCLUDES = [
     "_bz2", "_hashlib", "_lzma", "_ssl", "_zstd", "asyncio", "bz2", "compression.zstd", "email",
@@ -21,6 +24,7 @@ EXCLUDES = [
 a = Analysis(  # noqa: F821
     [os.path.join(TOOL, "bin", "rql2svg")],
     pathex=[TOOL],
+    datas=[(VERSION, ".")],
     excludes=EXCLUDES,
 )
 pyz = PYZ(a.pure)  # noqa: F821

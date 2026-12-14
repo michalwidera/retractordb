@@ -80,6 +80,7 @@ set(RQL2SVG_BINARY
     ${CMAKE_CURRENT_BINARY_DIR}/dist/rql2svg
     CACHE INTERNAL "Binarka rql2svg z PyInstallera")
 
+# VERSION trafia do binarki (D48, rql2svg.spec): zmiana wersji ja przebudowuje.
 add_custom_command(
   OUTPUT ${RQL2SVG_BINARY}
   COMMAND
@@ -89,6 +90,7 @@ add_custom_command(
     ${CMAKE_CURRENT_BINARY_DIR}/dist --workpath
     ${CMAKE_CURRENT_BINARY_DIR}/pyinstaller --noconfirm --log-level WARN
   DEPENDS rql2svg.spec bin/rql2svg ${RQL2SVG_MODULES}
+          ${CMAKE_SOURCE_DIR}/VERSION
   COMMENT "PyInstaller: rql2svg"
   VERBATIM)
 add_custom_target(rql2svg ALL DEPENDS ${RQL2SVG_BINARY})
