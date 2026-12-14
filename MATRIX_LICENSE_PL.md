@@ -1,5 +1,7 @@
 # Siatka zgodności licencyjnej RetractorDB
 
+[English version](MATRIX_LICENSE_EN.md)
+
 Kod RetractorDB jest objęty [licencją MIT](LICENSE). Licencje użytych składników dopuszczają ich dystrybucję razem z kodem projektu na warunkach opisanych niżej.
 
 Wersje bezpośrednich zależności pochodzą z [`conanfile.py`](conanfile.py). Zależności przechodnie, narzędzia i biblioteki systemowe zależą od profilu budowy. Przed publikacją skład paczki można porównać z wynikiem `conan graph info . --format=json` dla jej profili hosta i budowy, listą bibliotek z linkera oraz zawartością gotowego artefaktu. Zakres przeglądu obejmuje programy CLI, `rql2svg` i opcjonalne wiązanie Pythona. Obrazy Dockera z narzędziami wymagają osobnego przeglądu zawartości obrazu.
