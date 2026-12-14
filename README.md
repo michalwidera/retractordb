@@ -47,6 +47,7 @@ The Polish manual is the canonical documentation; the English manual is its sync
 | Configure the engine, storage and service | [xretractor](https://dokumentacja.retractordb.com/zalaczniki/opcje-wywolania/xretractor.html) | [xretractor](https://documentation.retractordb.com/appendices/command-line-options/xretractor.html) |
 | Learn RQL | [Język zapytań](https://dokumentacja.retractordb.com/konstrukcja-jezyka-zapytan/) | [Query language](https://documentation.retractordb.com/query-language-construction/) |
 | Understand the stream algebra | [Podstawy matematyczne](https://dokumentacja.retractordb.com/podstawy-matematyczne/) | [Mathematical foundations](https://documentation.retractordb.com/mathematical-foundations/) |
+| Check dependency licenses and MIT compatibility | [Siatka licencji](MATRIX_LICENSE_PL.md) | [License matrix](MATRIX_LICENSE_EN.md) |
 
 For local examples, see [RQL plans](examples/) and [Python notebooks](api/python/notebooks/). The manuals also include signal-filter, ECG and OHLC walkthroughs: [PL](https://dokumentacja.retractordb.com/przyklady-zastosowan/) / [EN](https://documentation.retractordb.com/usage-examples/).
 
