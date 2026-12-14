@@ -134,12 +134,23 @@ class ChildEnvironmentTest(unittest.TestCase):
 
     def test_original_value_restored(self):
         env = {"LD_LIBRARY_PATH": "/tmp/_MEIabc:/opt/lib", "LD_LIBRARY_PATH_ORIG": "/opt/lib", "X": "1"}
-        load_launcher().restore_child_environment(env)
+        load_launcher().restore_child_environment(env, "/tmp/_MEIabc")
         self.assertEqual(env, {"LD_LIBRARY_PATH": "/opt/lib", "X": "1"})
 
     def test_unset_when_there_was_none(self):
         env = {"LD_LIBRARY_PATH": "/tmp/_MEIabc", "X": "1"}
-        load_launcher().restore_child_environment(env)
+        load_launcher().restore_child_environment(env, "/tmp/_MEIabc")
+        self.assertEqual(env, {"X": "1"})
+
+    def test_untouched_value_kept(self):
+        """macOS: bootloader nie ustawia LD_LIBRARY_PATH ani `_ORIG`; wartosc uzytkownika zostaje."""
+        env = {"LD_LIBRARY_PATH": "/opt/lib", "X": "1"}
+        load_launcher().restore_child_environment(env, "/tmp/_MEIabc")
+        self.assertEqual(env, {"LD_LIBRARY_PATH": "/opt/lib", "X": "1"})
+
+    def test_absent_stays_absent(self):
+        env = {"X": "1"}
+        load_launcher().restore_child_environment(env, "/tmp/_MEIabc")
         self.assertEqual(env, {"X": "1"})
 
 

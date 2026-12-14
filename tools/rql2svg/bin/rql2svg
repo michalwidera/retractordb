@@ -16,8 +16,8 @@ import sys
 
 MIN_PYTHON = (3, 9)
 XRETRACTOR_ENV = "RQL2SVG_XRETRACTOR"
-# Bootloader PyInstallera dopisuje katalog rozpakowania do LD_LIBRARY_PATH, a pierwotna wartosc
-# (jesli byla) zapisuje w LD_LIBRARY_PATH_ORIG (D47).
+# Bootloader PyInstallera na Linuksie dopisuje katalog rozpakowania do LD_LIBRARY_PATH, a pierwotna
+# wartosc (jesli byla) zapisuje w LD_LIBRARY_PATH_ORIG; na macOS zmiennej nie zmienia (D47).
 LIBRARY_PATH = "LD_LIBRARY_PATH"
 
 
@@ -37,20 +37,25 @@ def sibling_xretractor(anchor):
     return None
 
 
-def restore_child_environment(environ):
+def restore_child_environment(environ, bundle_dir):
     """D47: procesy potomne (`xretractor`, `fc-list`, `fc-match`) dostaja LD_LIBRARY_PATH sprzed
     startu binarki, a nie katalog z bibliotekami dolaczonymi do niej. Biezacego procesu to nie
-    zmienia: loader czyta te zmienna tylko przy starcie."""
+    zmienia: loader czyta te zmienna tylko przy starcie.
+
+    Bootloader na Linuksie ustawia LD_LIBRARY_PATH na katalog rozpakowania `bundle_dir`
+    (`sys._MEIPASS`), z pierwotna wartoscia za dwukropkiem i kopia w LD_LIBRARY_PATH_ORIG, gdy taka
+    byla. Na macOS zmiennej nie dotyka - wtedy nie ma `_ORIG`, a wartosc jest uzytkownika i zostaje
+    (manual-macos, job 1359)."""
     original = environ.pop(LIBRARY_PATH + "_ORIG", None)
-    if original is None:
-        environ.pop(LIBRARY_PATH, None)
-    else:
+    if original is not None:
         environ[LIBRARY_PATH] = original
+    elif environ.get(LIBRARY_PATH) == bundle_dir:
+        del environ[LIBRARY_PATH]
 
 
 def main(argv, anchor, version=sys.version_info, frozen=False):
     if frozen:
-        restore_child_environment(os.environ)
+        restore_child_environment(os.environ, getattr(sys, "_MEIPASS", None))
     else:
         if tuple(version[:2]) < MIN_PYTHON:
             sys.stderr.write("rql2svg: error: Python %d.%d or newer required, found %d.%d\n"
