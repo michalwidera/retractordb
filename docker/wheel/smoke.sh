@@ -41,11 +41,14 @@ cd "$work_dir"
 # --build never: brak pakietu w cache obrazu ma byc bledem, a nie cicha budowa
 # w kontenerze - to jest wlasnie pytanie, czy obraz nadaza za conanfile.py.
 conan install . -s build_type=Release --build never
+# RDB_RQL2SVG=OFF jak w pyproject.toml: binarka rql2svg nie wchodzi do kola, a
+# przy ON konfiguracja wymaga PyInstallera, ktorego obraz nie ma.
 cmake -S . -B build/Release -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake \
   -DCMAKE_MODULE_LINKER_FLAGS="-Wl,-Map,$work_dir/core-link.map" \
   -DRDB_PYTHON=ON \
+  -DRDB_RQL2SVG=OFF \
   -DPython_EXECUTABLE="$venv_dir/bin/python3"
 
 # Rownoleglosc wedlug pamieci, nie rdzeni - uzasadnienie w jobs.sh (ta sama

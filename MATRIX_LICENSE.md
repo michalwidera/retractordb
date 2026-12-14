@@ -54,12 +54,13 @@ Licencja MIT dotyczy kodu projektu. Paczka binarna łączy go ze składnikami, k
 | --- | --- | --- |
 | Paczki CLI `.deb` i `.tar.gz` od 0.1.15 | spełnione | `share/doc/retractordb/THIRD-PARTY-NOTICES.md` z notami silnika i `rql2svg`; pełny tekst sprawdza test `packaging` |
 | Paczki CLI do 0.1.14 włącznie (GitHub Releases) | niespełnione | tylko `LICENSE` projektu; brak not m.in. runtime ANTLR (`BSD-3-Clause` wymaga ich w dokumentacji dystrybucji binarnej), spdlog, fmt, magic_enum i toml++ |
+| Koła od 0.1.15 | spełnione | w `dist-info/licenses/` `LICENSE`, noty silnika (`src/THIRD-PARTY-NOTICES.md`) i noty modułu Pythona (`src/python/THIRD-PARTY-NOTICES.md`); obecność plików i wpisów `License-File` sprawdza test cibuildwheel przy każdym kole |
 | Koła 0.1.12 i 0.1.14 (PyPI, GitHub Releases) | niespełnione | w `dist-info/licenses/` tylko `LICENSE`, a `_core` zawiera statycznie m.in. Boost, runtime ANTLR, spdlog, fmt, magic_enum, toml++, nanobind i robin-map |
 | Obraz CI w Docker Hub | nieoceniony | obraz z programami na GPL (GCC, Valgrind, GDB, OpenJDK w cache Conana) niesie obowiązek udostępnienia ich źródeł, np. przez odesłanie do źródeł Debiana i Conana; wymaga osobnego przeglądu |
 
-**Werdykt.** Projekt jest poprawnie licencjonowany na MIT, a licencje wszystkich jego składników są z MIT zgodne. Braki dotyczą wykonania warunków licencji w już wydanych artefaktach, a nie zgodności licencji. Do zamknięcia są trzy sprawy:
+**Werdykt.** Projekt jest poprawnie licencjonowany na MIT, a licencje wszystkich jego składników są z MIT zgodne. Braki dotyczą wykonania warunków licencji w już wydanych artefaktach, a nie zgodności licencji. Stan trzech spraw do zamknięcia:
 
-1. Noty składników w kole: `license-files` w `pyproject.toml` i plik not dla modułu `_core`, przed następnym wydaniem koła.
+1. Noty składników w kole: zamknięte od 0.1.15. `license-files` w `pyproject.toml` wymienia `LICENSE`, noty silnika i [noty modułu `_core`](src/python/THIRD-PARTY-NOTICES.md), a test cibuildwheel sprawdza je w każdym kole. Koła 0.1.12 i 0.1.14 zostają bez not.
 2. Noty do wydań 0.1.14 i wcześniejszych, np. `THIRD-PARTY-NOTICES.md` dołączony jako dodatkowy plik do istniejących wydań.
 3. Przegląd obrazu CI pod kątem obowiązków GPL.
 
@@ -133,5 +134,5 @@ Linuksowy `xretractor` w sprawdzonej konfiguracji x86-64 korzysta z systemowych 
 ## Stan pakowania
 
 - CMake instaluje `share/doc/retractordb/LICENSE` oraz `share/doc/retractordb/THIRD-PARTY-NOTICES.md` w paczkach CLI `.deb` i `.tar.gz`. Wspólny plik powstaje z [not silnika](src/THIRD-PARTY-NOTICES.md) i, jeśli w paczce jest `rql2svg`, z [not tego narzędzia](tools/rql2svg/THIRD-PARTY-NOTICES.md).
-- Sprawdzone koło `0.1.14` dla Linux x86-64 (`abi3`) zawiera tylko plik `LICENSE` projektu. Przy wydaniu koła trzeba dołączyć wymagane teksty i noty bibliotek zawartych w module `_core`, w tym bibliotek statycznych i kodu z nagłówków.
+- Koła od `0.1.15` mają w `dist-info/licenses/` trzy pliki z `license-files` w [`pyproject.toml`](pyproject.toml), pod ścieżkami z repozytorium: `LICENSE`, `src/THIRD-PARTY-NOTICES.md` (noty silnika, to samo źródło co w paczkach CLI) i `src/python/THIRD-PARTY-NOTICES.md` (nanobind i robin-map). `METADATA` wymienia wszystkie trzy w `License-File`. Test cibuildwheel (`tool.cibuildwheel.test-command`) sprawdza je przez `importlib.metadata` w zainstalowanej dystrybucji, więc koło bez któregoś z nich nie przechodzi. Sprawdzono na kołach Linux x86-64 (cp310, cp311, cp312-abi3) zbudowanych 2026-12-14; koła aarch64 powstają z tego samego `pyproject.toml`, a ten sam test sprawdza je przy budowie. Sprawdzone koło `0.1.14` dla Linux x86-64 (`abi3`) zawiera tylko plik `LICENSE` projektu.
 - Przy zmianie profilu, wersji lub platformy porównać noty `rql2svg` z zawartością gotowej binarki i licencjami dołączonych pakietów. Dotyczy to również pełnych not i licencji dystrybucji CPythona z danego systemu.
