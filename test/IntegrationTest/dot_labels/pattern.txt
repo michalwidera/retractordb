@@ -2,14 +2,14 @@ core(1/10)	data.txt
 	a: INTEGER
 lit(1/10)
 	:- PUSH_STREAM(core)
-	lit_0: STRING
+	lit_0: STRING[17]
 		PUSH_ID(lit[0])
 		CALL2(to_string[8])
 		PUSH_VAL(a|b{c}<d>)
 		ADD
 quote(1/10)
 	:- PUSH_STREAM(core)
-	quote_0: STRING
+	quote_0: STRING[5]
 		PUSH_ID(quote[0])
 		PUSH_VAL(x"y\z)
 		ADD

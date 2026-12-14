@@ -55,7 +55,7 @@ STREAM_AGSE_1_25_source(1/50)	origin=24
 	source_24: BYTE
 		PUSH_ID(STREAM_AGSE_1_25_source[24])
 filter(1/1)	filterremez.txt
-	coef: INTEGER
+	coef: INTEGER[25]
 accRow(1/50)	tail=49	origin=24
 	:- PUSH_STREAM(STREAM_AGSE_1_25_source)
 	:- PUSH_STREAM(filter)

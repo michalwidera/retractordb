@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "retractor/lib/compiler.hpp"
 #include "retractor/lib/presenter.hpp"
 #include "retractor/lib/qTree.hpp"
 #include "retractor/lib/RQLParser.hpp"
@@ -315,4 +316,41 @@ TEST(presenter, external_option_type_error_returns_interrupted_and_diagnostic) {
   const auto error = testing::internal::GetCapturedStderr();
   EXPECT_EQ(result, static_cast<int>(boost::system::errc::interrupted));
   EXPECT_FALSE(error.empty());
+}
+
+TEST(presenter, listing_includes_array_and_string_dimensions_when_above_one) {
+  // covers: presenter.presenter.10~1
+  qTree plan;
+  ASSERT_EQ(std::get<0>(parserRQLString(
+                plan, "DECLARE a INTEGER[4], s STRING[10], s1 STRING[1], b BYTE STREAM src, 1 TEXTFILE 'src.txt'")),
+            "OK");
+  ASSERT_EQ(std::get<0>(parserRQLString(plan, "SELECT * STREAM out FROM src>1")), "OK");
+  ASSERT_EQ(compiler(plan).compile(), "OK");
+  const auto text = render(plan, {});
+  EXPECT_EQ(text,
+            "src(1/1)\tsrc.txt\n"
+            "\ta: INTEGER[4]\n"
+            "\ts: STRING[10]\n"
+            "\ts1: STRING\n"
+            "\tb: BYTE\n"
+            "out(1/1)\torigin=1\n"
+            "\t:- PUSH_STREAM(src)\n"
+            "\t:- STREAM_TIMEMOVE(1)\n"
+            "\ta_0: INTEGER\n"
+            "\t\tPUSH_ID(out[0])\n"
+            "\ta_1: INTEGER\n"
+            "\t\tPUSH_ID(out[1])\n"
+            "\ta_2: INTEGER\n"
+            "\t\tPUSH_ID(out[2])\n"
+            "\ta_3: INTEGER\n"
+            "\t\tPUSH_ID(out[3])\n"
+            "\ts: STRING[10]\n"
+            "\t\tPUSH_ID(out[4])\n"
+            "\ts1: STRING\n"
+            "\t\tPUSH_ID(out[5])\n"
+            "\tb: BYTE\n"
+            "\t\tPUSH_ID(out[6])\n");
+  const auto dot = render(plan, {"--dot", "--fields"});
+  EXPECT_TRUE(dot.contains("a(INTEGER)")) << dot;
+  EXPECT_TRUE(dot.contains("s(STRING)")) << dot;
 }
