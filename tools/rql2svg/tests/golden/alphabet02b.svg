@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="936" height="592" viewBox="0 0 936 592" role="img" aria-label="alphabet02b">
+<title>alphabet02b</title>
+<rect class="paper" x="0" y="0" width="936" height="592" fill="#FFFFFF"/>
+<g font-family="'IBM Plex Mono', monospace">
+<g class="tracks" fill="none" stroke="#101114" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+<path class="track" d="M56 80 H88 L144 136 V176"/>
+<path class="track" d="M56 264 H96 L144 216 V176"/>
+<path class="track" d="M144 176 H344"/>
+<path class="track" d="M344 176 L392 224 H432 L440 232 V272"/>
+<path class="track" d="M344 176 L392 128 H440"/>
+<path class="track" d="M344 320 H432 L440 312 V272"/>
+<path class="track" d="M440 272 H640"/>
+<path class="track" d="M640 272 H776"/>
+<path class="track" d="M776 272 H824 L854 242"/>
+<path class="track" d="M440 128 H640"/>
+<path class="track" d="M640 128 H736 L766 98"/>
+<path class="track" d="M56 488 H144"/>
+<path class="track" d="M144 488 H344"/>
+<path class="track" d="M344 488 H400 L430 458"/>
+</g>
+<rect class="stamp" x="192" y="156" width="96" height="40" rx="20" fill="#FFFFFF" stroke="#101114" stroke-width="4"/>
+<rect class="stamp" x="488" y="252" width="96" height="40" rx="20" fill="#FFFFFF" stroke="#101114" stroke-width="4"/>
+<path class="bundle" d="M687 254 L705 290" fill="none" stroke="#101114" stroke-width="5"/>
+<rect class="stamp" x="488" y="108" width="96" height="40" rx="20" fill="#FFFFFF" stroke="#101114" stroke-width="4"/>
+<path class="stem" d="M640 298 V314" fill="none" stroke="#101114" stroke-width="3"/>
+<rect class="badge" x="596" y="314" width="88" height="32" rx="4" fill="#FFFFFF" stroke="#101114" stroke-width="3"/>
+<path class="stem" d="M440 154 V170" fill="none" stroke="#101114" stroke-width="3"/>
+<rect class="badge" x="408" y="170" width="64" height="32" rx="4" fill="#FFFFFF" stroke="#101114" stroke-width="3"/>
+<path class="stem" d="M144 514 V530" fill="none" stroke="#101114" stroke-width="3"/>
+<rect class="badge" x="112" y="530" width="64" height="32" rx="4" fill="#FFFFFF" stroke="#101114" stroke-width="3"/>
+<circle class="ephemeral" cx="56" cy="80" r="21" fill="#17A05C" stroke="#101114" stroke-width="10"/>
+<circle class="ephemeral" cx="56" cy="264" r="21" fill="#17A05C" stroke="#101114" stroke-width="10"/>
+<circle class="operator" cx="144" cy="176" r="21" fill="#FFFFFF" stroke="#6699FF" stroke-width="10"/>
+<circle class="ephemeral" cx="344" cy="320" r="21" fill="#17A05C" stroke="#101114" stroke-width="10"/>
+<circle class="operator" cx="440" cy="272" r="21" fill="#FFFFFF" stroke="#6699FF" stroke-width="10"/>
+<circle class="operator" cx="640" cy="272" r="21" fill="#FFFFFF" stroke="#6699FF" stroke-width="10"/>
+<circle class="boundary" cx="776" cy="272" r="21" fill="#FFFFFF" stroke="#101114" stroke-width="10"/>
+<circle class="operator" cx="440" cy="128" r="21" fill="#FFFFFF" stroke="#6699FF" stroke-width="10"/>
+<circle class="boundary" cx="640" cy="128" r="21" fill="#FFFFFF" stroke="#101114" stroke-width="10"/>
+<circle class="ephemeral" cx="56" cy="488" r="21" fill="#17A05C" stroke="#101114" stroke-width="10"/>
+<circle class="operator" cx="144" cy="488" r="21" fill="#FFFFFF" stroke="#6699FF" stroke-width="10"/>
+<circle class="boundary" cx="344" cy="488" r="21" fill="#FFFFFF" stroke="#101114" stroke-width="10"/>
+<circle class="dot" cx="344" cy="176" r="21" fill="#17A05C" stroke="#101114" stroke-width="10"/>
+<polygon class="sink" points="874,222 844,232 864,252" fill="#D33A2C"/>
+<polygon class="sink" points="786,78 756,88 776,108" fill="#D33A2C"/>
+<polygon class="sink" points="450,438 420,448 440,468" fill="#D33A2C"/>
+<text class="glyph" x="144" y="183" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">#</text>
+<text class="glyph" x="440" y="279" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">#</text>
+<text class="glyph" x="640" y="279" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">@</text>
+<text class="glyph" x="440" y="135" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">&amp;</text>
+<text class="glyph" x="144" y="495" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">&#8722;</text>
+<text class="label" x="56" y="43" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">core0</text>
+<text class="label" x="56" y="227" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">core1</text>
+<text class="label" x="344" y="367" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">ext</text>
+<text class="badge" x="640" y="335" font-size="14" text-anchor="middle" fill="#101114">k=1, L=4</text>
+<text class="label" x="776" y="319" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">str2</text>
+<text class="badge" x="440" y="191" font-size="14" text-anchor="middle" fill="#101114">&#916;b=1</text>
+<text class="label" x="640" y="175" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">str1</text>
+<text class="label" x="56" y="451" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">core2</text>
+<text class="badge" x="144" y="551" font-size="14" text-anchor="middle" fill="#101114">&#916;=1</text>
+<text class="label" x="344" y="535" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">str3</text>
+<text class="stamp" x="240" y="182" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">&#916; = 1/3</text>
+<text class="stamp" x="536" y="278" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">&#916; = 1/4</text>
+<text class="bundle" x="708" y="263" font-size="16" font-weight="600" fill="#101114">4</text>
+<text class="stamp" x="536" y="134" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">&#916; = 1/2</text>
+<text class="out" x="882" y="227" font-size="16" fill="#101114">out</text>
+<text class="out" x="794" y="83" font-size="16" fill="#101114">out</text>
+<text class="out" x="458" y="443" font-size="16" fill="#101114">out</text>
+</g>
+</svg>

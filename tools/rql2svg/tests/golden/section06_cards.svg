@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="592" height="280" viewBox="0 0 592 280" role="img" aria-label="section06">
+<title>section06</title>
+<rect class="paper" x="0" y="0" width="592" height="280" fill="#FFFFFF"/>
+<g font-family="'IBM Plex Mono', monospace">
+<g class="tracks" fill="none" stroke="#101114" stroke-width="10" stroke-linecap="butt" stroke-linejoin="round">
+<path class="track" d="M56 80 H304"/>
+<path class="track" d="M304 80 H352"/>
+<path class="track" d="M416 80 H472"/>
+<path class="track" d="M472 80 H522"/>
+</g>
+<path class="origin" d="M352 76 H416 M352 84 H416" fill="none" stroke="#101114" stroke-width="2" stroke-dasharray="2 4"/>
+<rect class="stamp" x="104" y="60" width="104" height="40" rx="20" fill="#FFFFFF" stroke="#101114" stroke-width="4"/>
+<path class="bundle" d="M215 62 L233 98" fill="none" stroke="#101114" stroke-width="5"/>
+<path class="stem" d="M304 106 V122" fill="none" stroke="#101114" stroke-width="3"/>
+<rect class="badge" x="256" y="122" width="96" height="32" rx="4" fill="#FFFFFF" stroke="#101114" stroke-width="3"/>
+<path class="cardstem" d="M472 106 V184" fill="none" stroke="#101114" stroke-width="3" stroke-linejoin="round"/>
+<rect class="card" x="400" y="184" width="144" height="72" rx="4" fill="#FFFFFF" stroke="#101114" stroke-width="3"/>
+<path class="card-rule" d="M400 216 H544" fill="none" stroke="#101114" stroke-width="2"/>
+<circle class="ephemeral" cx="56" cy="80" r="21" fill="#17A05C" stroke="#101114" stroke-width="10"/>
+<circle class="operator" cx="304" cy="80" r="21" fill="#FFFFFF" stroke="#6699FF" stroke-width="10"/>
+<circle class="boundary" cx="472" cy="80" r="21" fill="#FFFFFF" stroke="#101114" stroke-width="10"/>
+<polygon class="sink" points="522,66 550,80 522,94" fill="#D33A2C"/>
+<text class="glyph" x="304" y="87" font-size="20" font-weight="600" text-anchor="middle" fill="#101114">&gt;</text>
+<text class="label" x="56" y="43" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">core0</text>
+<text class="badge" x="304" y="143" font-size="14" text-anchor="middle" fill="#101114">m = 2</text>
+<text class="label" x="444" y="127" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">str1</text>
+<text class="stamp" x="156" y="86" font-size="16" font-weight="600" text-anchor="middle" fill="#101114">&#916; = 1/10</text>
+<text class="bundle" x="236" y="71" font-size="16" font-weight="600" fill="#101114">1</text>
+<text class="origin" x="384" y="67" font-size="16" text-anchor="middle" fill="#101114">O = +2</text>
+<text class="cardname" x="412" y="205" font-size="14" font-weight="600" fill="#101114">str1</text>
+<text class="carddelta" x="463" y="205" font-size="14" fill="#101114">&#916; = 1/10</text>
+<text class="cardtext" x="412" y="241" font-size="14" fill="#101114">core0[0] + 1</text>
+</g>
+</svg>

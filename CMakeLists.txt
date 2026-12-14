@@ -670,6 +670,7 @@ set_target_properties(rdb_client rdb_api_json rdb_monitor
                       PROPERTIES EXCLUDE_FROM_ALL TRUE)
 add_subdirectory(src)
 add_subdirectory(scripts)
+add_subdirectory(tools/rql2svg)
 add_subdirectory(test)
 
 option(RDB_WITH_API "Dolacz API klienckie (api/) do pakietow cpack" OFF)
@@ -867,6 +868,8 @@ set(CPACK_PACKAGE_VERSION
 set(CPACK_PACKAGE_VENDOR "Michal Widera")
 set(CPACK_PACKAGE_CONTACT "michal@widera.com.pl")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "RetractorDB")
+# rql2svg (tools/rql2svg) potrzebuje python3, silnik nie: zalecenie, nie zaleznosc.
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "python3")
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 set(CPACK_PACKAGE_FILE_NAME
     "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-${CMAKE_SYSTEM_NAME}")

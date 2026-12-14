@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1216" height="992" viewBox="0 0 1216 992" role="img" aria-label="state08">
+<title>state08</title>
+<rect class="paper" x="0" y="0" width="1216" height="992" fill="#101114"/>
+<g font-family="'IBM Plex Mono', monospace">
+<rect class="bus" x="24" y="424" width="1016" height="64" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-dasharray="6 6"/>
+<g class="tracks" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="butt" stroke-linejoin="round">
+<path class="track" d="M56 760 H296"/>
+<path class="track" d="M296 760 H344"/>
+<path class="track" d="M408 760 H464"/>
+<path class="track" d="M464 760 H570"/>
+<path class="track" d="M56 176 H296"/>
+<path class="track" d="M296 176 H570"/>
+</g>
+<path class="origin" d="M344 756 H408 M344 764 H408" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-dasharray="2 4"/>
+<rect class="stamp" x="104" y="740" width="96" height="40" rx="20" fill="#101114" stroke="#FFFFFF" stroke-width="4"/>
+<path class="bundle" d="M207 742 L225 778" fill="none" stroke="#FFFFFF" stroke-width="5"/>
+<path class="bundle" d="M511 742 L529 778" fill="none" stroke="#FFFFFF" stroke-width="5"/>
+<rect class="stamp" x="104" y="156" width="96" height="40" rx="20" fill="#101114" stroke="#FFFFFF" stroke-width="4"/>
+<path class="bundle" d="M207 158 L225 194" fill="none" stroke="#FFFFFF" stroke-width="5"/>
+<path class="stem" d="M296 786 V802" fill="none" stroke="#FFFFFF" stroke-width="3"/>
+<rect class="badge" x="248" y="802" width="96" height="32" rx="4" fill="#101114" stroke="#FFFFFF" stroke-width="3"/>
+<path class="rail" d="M464 734 V552 H814" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<path class="set" d="M584 526 V510 H532 V472" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<polyline class="open-head" points="524,484 532,472 540,484" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="external" d="M866 552 H994" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<polygon class="solid-head" points="994,540 1018,552 994,564" fill="#D33A2C"/>
+<path class="rail" d="M296 202 V360 H390" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<path class="set" d="M416 386 V402 H472 V440" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<polyline class="open-head" points="464,428 472,440 480,428" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="cardstem" d="M464 786 V864" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<path class="cardstem" d="M296 150 V96" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<polygon class="cell" points="456,440 540,440 552,452 552,472 456,472" fill="#101114" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
+<polygon class="romb" points="584,526 610,552 584,578 558,552" fill="#101114" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/>
+<rect class="rulecard" x="480" y="616" width="208" height="72" rx="4" fill="#101114" stroke="#FFFFFF" stroke-width="3"/>
+<rect class="letchip" x="618" y="624" width="58" height="24" fill="#101114" stroke="#FFFFFF" stroke-width="2"/>
+<polygon class="varchip" points="551,656 593,656 601,664 601,680 551,680" fill="#101114" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+<polygon class="romb" points="840,526 866,552 840,578 814,552" fill="#101114" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/>
+<rect class="rulecard" x="736" y="616" width="208" height="72" rx="4" fill="#101114" stroke="#FFFFFF" stroke-width="3"/>
+<rect class="letchip" x="874" y="624" width="58" height="24" fill="#101114" stroke="#FFFFFF" stroke-width="2"/>
+<polygon class="romb" points="416,334 442,360 416,386 390,360" fill="#101114" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/>
+<rect class="rulecard" x="328" y="224" width="176" height="72" rx="4" fill="#101114" stroke="#FFFFFF" stroke-width="3"/>
+<polygon class="varchip" points="399,264 441,264 449,272 449,288 399,288" fill="#101114" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+<rect class="card" x="400" y="864" width="128" height="104" rx="4" fill="#101114" stroke="#FFFFFF" stroke-width="3"/>
+<path class="card-rule" d="M400 896 H528" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+<polygon class="varchip" points="412,936 454,936 462,944 462,960 412,960" fill="#101114" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+<rect class="card" x="224" y="24" width="144" height="72" rx="4" fill="#101114" stroke="#FFFFFF" stroke-width="3"/>
+<path class="card-rule" d="M224 56 H368" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+<rect class="lets" x="1072" y="424" width="120" height="64" fill="#101114" stroke="#FFFFFF" stroke-width="3"/>
+<path class="lets-rule" d="M1072 456 H1192" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+<circle class="ephemeral" cx="56" cy="760" r="21" fill="#17A05C" stroke="#FFFFFF" stroke-width="10"/>
+<circle class="operator" cx="296" cy="760" r="21" fill="#101114" stroke="#6699FF" stroke-width="10"/>
+<circle class="boundary" cx="464" cy="760" r="21" fill="#101114" stroke="#FFFFFF" stroke-width="10"/>
+<circle class="ephemeral" cx="56" cy="176" r="21" fill="#17A05C" stroke="#FFFFFF" stroke-width="10"/>
+<circle class="boundary" cx="296" cy="176" r="21" fill="#101114" stroke="#FFFFFF" stroke-width="10"/>
+<polygon class="sink" points="570,746 598,760 570,774" fill="#D33A2C"/>
+<polygon class="sink" points="570,162 598,176 570,190" fill="#D33A2C"/>
+<text class="glyph" x="296" y="767" font-size="20" font-weight="600" text-anchor="middle" fill="#FFFFFF">&gt;</text>
+<text class="label" x="56" y="723" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">core0</text>
+<text class="badge" x="296" y="823" font-size="14" text-anchor="middle" fill="#FFFFFF">m = 2</text>
+<text class="label" x="436" y="807" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">str1</text>
+<text class="label" x="56" y="139" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">tick</text>
+<text class="label" x="259" y="139" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">tick_s</text>
+<text class="stamp" x="152" y="766" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">&#916; = 1</text>
+<text class="bundle" x="228" y="751" font-size="16" font-weight="600" fill="#FFFFFF">1</text>
+<text class="origin" x="376" y="747" font-size="16" text-anchor="middle" fill="#FFFFFF">O = +2</text>
+<text class="bundle" x="532" y="751" font-size="16" font-weight="600" fill="#FFFFFF">2</text>
+<text class="stamp" x="152" y="182" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">&#916; = 4</text>
+<text class="bundle" x="228" y="167" font-size="16" font-weight="600" fill="#FFFFFF">1</text>
+<text class="head" x="36" y="461" font-size="14" font-weight="600" fill="#FFFFFF">VAR</text>
+<text class="cell" x="504" y="461" font-size="14" text-anchor="middle" fill="#FFFFFF">lim = 2</text>
+<text class="number" x="584" y="559" font-size="20" font-weight="600" text-anchor="middle" fill="#FFFFFF">2</text>
+<text class="name" x="584" y="599" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">raise</text>
+<text class="cardtext" x="492" y="641" font-size="14" fill="#FFFFFF">WHEN str1[0] &gt;</text>
+<text class="chip" x="647" y="641" font-size="14" text-anchor="middle" fill="#FFFFFF">?prog</text>
+<text class="cardtext" x="492" y="673" font-size="14" fill="#FFFFFF">DO SET</text>
+<text class="chip" x="576" y="673" font-size="14" text-anchor="middle" fill="#FFFFFF">?lim</text>
+<text class="cardtext" x="610" y="673" font-size="14" fill="#FFFFFF">= 4</text>
+<text class="number" x="840" y="559" font-size="20" font-weight="600" text-anchor="middle" fill="#FFFFFF">1</text>
+<text class="name" x="840" y="599" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">alarm</text>
+<text class="cardtext" x="748" y="641" font-size="14" fill="#FFFFFF">WHEN str1[0] &gt;</text>
+<text class="chip" x="903" y="641" font-size="14" text-anchor="middle" fill="#FFFFFF">?prog</text>
+<text class="cardtext" x="748" y="673" font-size="14" fill="#FFFFFF">DO DUMP -1 TO 1</text>
+<text class="action" x="930" y="541" font-size="14" text-anchor="middle" fill="#FFFFFF">DUMP &#8722;1 TO 1</text>
+<text class="number" x="416" y="367" font-size="20" font-weight="600" text-anchor="middle" fill="#FFFFFF">3</text>
+<text class="name" x="416" y="323" font-size="16" font-weight="600" text-anchor="middle" fill="#FFFFFF">clear</text>
+<text class="cardtext" x="340" y="249" font-size="14" fill="#FFFFFF">WHEN 1 = 1</text>
+<text class="cardtext" x="340" y="281" font-size="14" fill="#FFFFFF">DO SET</text>
+<text class="chip" x="424" y="281" font-size="14" text-anchor="middle" fill="#FFFFFF">?lim</text>
+<text class="cardtext" x="458" y="281" font-size="14" fill="#FFFFFF">= 2</text>
+<text class="cardname" x="412" y="885" font-size="14" font-weight="600" fill="#FFFFFF">str1</text>
+<text class="carddelta" x="463" y="885" font-size="14" fill="#FFFFFF">&#916; = 1</text>
+<text class="cardtext" x="412" y="921" font-size="14" fill="#FFFFFF">core0[0]</text>
+<text class="chip" x="437" y="953" font-size="14" text-anchor="middle" fill="#FFFFFF">?lim</text>
+<text class="cardname" x="236" y="45" font-size="14" font-weight="600" fill="#FFFFFF">tick_s</text>
+<text class="carddelta" x="304" y="45" font-size="14" fill="#FFFFFF">&#916; = 4</text>
+<text class="cardtext" x="236" y="81" font-size="14" fill="#FFFFFF">tick[0]</text>
+<text class="head" x="1088" y="445" font-size="14" font-weight="600" fill="#FFFFFF">LET</text>
+<text class="letrow" x="1088" y="472" font-size="14" fill="#FFFFFF">prog = 100</text>
+</g>
+</svg>
