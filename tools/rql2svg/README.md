@@ -2,16 +2,23 @@
 
 `rql2svg` draws the execution plan of a RetractorDB query (an `.rql` file) as an SVG figure in the visual notation for the algebra of regular time series described below. It does not parse RQL on its own: the plan comes from the compiler (`xretractor <file> -c`), so the drawing shows what the engine will actually execute, including the intermediate nodes the compiler creates, the interval Δ of every stream, the logical origin O and the start-up tail W.
 
-The tool is Python with the standard library only. It is installed together with `xretractor` and lives in this repository so that a change of the `-c` listing format and the tool that reads it are tested in the same pull request (see [Listing contract](#listing-contract)).
+The tool is written in Python with the standard library only and is installed as a self-contained executable built with PyInstaller, so its users need no Python (D46). It is installed together with `xretractor` and lives in this repository so that a change of the `-c` listing format and the tool that reads it are tested in the same pull request (see [Listing contract](#listing-contract)).
 
 Code comments in the modules are in Polish, like the rest of the repository. They refer to decisions `Dn`, findings `Fn`, stages `En`, notation sections (`02`, `02b`, ...) and rules (`01`..`12`); all of them are defined in this file.
 
 ## Requirements
 
-- Python 3.9 or newer, standard library only (D44). The launcher refuses an older interpreter with exit code 2.
+To run the installed command:
+
 - `xretractor` that reports field dimensions in its `-c` listing (`INTEGER[2]`, `STRING[3]`; F1). The installed command uses the `xretractor` next to it (D43).
+- An executable temporary directory: the binary unpacks its interpreter into `$TMPDIR` (default `/tmp`) at every start (D46).
 - Optional: fontconfig (`fc-list`, `fc-match`) and the IBM Plex Mono font. Without them the SVG asks for the generic `monospace` family (D7).
 - Optional: `rsvg-convert` or a browser to look at the result.
+
+To build, test or run from the source tree:
+
+- Python 3.9 or newer, standard library only (D44). The source-tree launcher refuses an older interpreter with exit code 2.
+- To build the binary: PyInstaller in the versions pinned in `requirements-build.txt` (`pip install -r tools/rql2svg/requirements-build.txt`; `scripts/buildrdb.sh toolchain` installs them into `~/.venv`, where CMake looks first). On Debian and Ubuntu PyInstaller also needs the shared interpreter library, package `libpythonX.Y`.
 
 ## Installation
 
@@ -19,11 +26,15 @@ Code comments in the modules are in Polish, like the rest of the repository. The
 
 | Route | Result |
 |---|---|
-| `ninja install` in `build/Debug` or `build/Release` | `~/.local/bin/rql2svg`, modules in `~/.local/share/retractordb/rql2svg/` |
-| portable archive (`ninja package-portable`) | `bin/rql2svg` and `share/retractordb/rql2svg/` inside the archive |
-| `.deb` | `/usr/bin/rql2svg`, `/usr/share/retractordb/rql2svg/`; `Recommends: python3`, because the engine itself runs without Python |
+| `ninja install` in `build/Debug` or `build/Release` | `~/.local/bin/rql2svg` |
+| portable archive (`ninja package-portable`) | `bin/rql2svg` inside the archive |
+| `.deb` | `/usr/bin/rql2svg`, no Python dependency |
 
-The launcher `bin/rql2svg` resolves its own real path (symlinks included) and loads the modules from `../share/retractordb/rql2svg`, so the portable archive works in any prefix. Run from the source tree (`tools/rql2svg/bin/rql2svg`) it loads the modules from `tools/rql2svg/`.
+Each route also installs this file and `THIRD-PARTY-NOTICES.md` (licenses of the interpreter and libraries inside the binary) into `share/doc/retractordb/rql2svg/`.
+
+The binary is built in `all` from `rql2svg.spec`: the entry point is the launcher `bin/rql2svg` and the modules are those of this directory, so the source stays the only one. The CMake option `RDB_RQL2SVG` (default `ON`) controls it. With `ON` and no PyInstaller, configuration stops with an error that names the install command; `-DRDB_RQL2SVG=OFF` builds and installs no `rql2svg`, and `ninja package-portable` then refuses, because a release contains the command.
+
+Run from the source tree, `tools/rql2svg/bin/rql2svg` resolves its own real path (symlinks included) and loads the modules from `tools/rql2svg/`.
 
 ## Usage
 
@@ -66,10 +77,12 @@ Each stage module can be run on its own; they print the warnings of their checks
 ## Tests
 
 ```bash
-cd build/Debug && ctest -L rql2svg                                  # 9 ctest entries, one per test file
+cd build/Debug && ctest -L rql2svg                                  # 10 ctest entries, one per test file
 cd tools/rql2svg && RQL2SVG_XRETRACTOR=$PWD/../../build/Debug/src/retractor/xretractor \
     python3 -B -I -m unittest discover -s tests                     # the same tests directly
 ```
+
+The module tests run on the sources. `tests/test_binary.py` (ctest `rql2svg_binary`, registered with `RDB_RQL2SVG=ON`) runs the built binary given by `RQL2SVG_BINARY`. It checks `-h`, `--outfile -` against a golden drawing, exit code 2 without any `xretractor`, the neighbouring `xretractor` through a symlinked install (D43), that `PYTHONPATH` cannot replace the bundled modules, and the environment of child processes (D47). Without `RQL2SVG_BINARY` it is skipped.
 
 ctest points `RQL2SVG_XRETRACTOR` at the `xretractor` of the build and sets `RQL2SVG_REQUIRE_XRETRACTOR=1`, which turns a missing compiler into an error instead of skipped tests. Run directly without a compiler, the tests that compile examples are skipped and the tests on listing text still run.
 
@@ -91,7 +104,8 @@ All test inputs are synthetic queries written in the test files. The golden draw
 | `render.py` | E4 | SVG from the layout: palette, `--invert`, `--mono`, font choice |
 | `rql2svg.py` | E6 | the command: inputs, output names, refusals, gallery |
 | `drawio_lib.py` | - | draw.io library and sheet with the notation shapes, from the constants of `layout`, `render` and `state` (F10) |
-| `bin/rql2svg` | - | launcher: Python version, module directory, default `xretractor` |
+| `bin/rql2svg` | - | launcher and entry point of the binary: Python version and module directory (source tree), environment of child processes (binary, D47), default `xretractor` (D43) |
+| `rql2svg.spec` | - | PyInstaller build of the binary (D46) |
 
 Flow: `plan.load` and `source.load` -> `graph.build` -> `layout.layout` -> `state.arrange` -> `render.render`. Every stage has its own check; the command prints the warnings of `graph.check`, `layout.check` and `state.check`.
 
@@ -223,9 +237,11 @@ Scalar operators (arithmetic, `CALL(...)`, field references `x[i]`) belong to th
 - **D40 - SVG title** equals the output name without `.svg`, also with `--outfile`.
 - **D41 - batch runs** over a whole set of queries pass `--index` and the drawing flags to the command; several views of one set go to separate directories, because output names do not depend on flags.
 - **D42 - `--outfile -`** writes the SVG of the single input to stdout instead of a file and prints no file name; refusals, stderr and exit codes are those of `--outfile PATH`. Callers that do not want a temporary file (the editor preview, #681) use it.
-- **D43 - default compiler of the installed command.** The launcher uses `RQL2SVG_XRETRACTOR` if set, otherwise the `xretractor` in its own `bin` directory, otherwise `xretractor` from `PATH`. An installation thus draws with the engine it was installed with, even when an older `xretractor` comes first in `PATH`.
-- **D44 - minimum Python 3.9** for the tool and its tests (`functools.cache`, `str | None` annotations under `from __future__ import annotations`). The launcher itself uses no newer syntax, so an older interpreter reaches its refusal instead of a syntax error.
+- **D43 - default compiler of the installed command.** The command uses `RQL2SVG_XRETRACTOR` if set, otherwise the `xretractor` in the `bin` directory of its own real path, otherwise `xretractor` from `PATH`. The real path is that of the executable (`sys.executable`) in the binary and that of the launcher file in the source tree; symlinks are resolved, so a link `<prefix>/bin/rql2svg -> versions/<version>/bin/rql2svg` (the layout of the web installer) finds the `xretractor` of that version. An installation thus draws with the engine it was installed with, even when an older `xretractor` comes first in `PATH`.
+- **D44 - minimum Python 3.9** for building, testing and running from the source tree (`functools.cache`, `str | None` annotations under `from __future__ import annotations`). Users of the binary need no Python. The launcher itself uses no newer syntax, so an older interpreter reaches its refusal instead of a syntax error.
 - **D45 - listing contract in ctest** (see [Listing contract](#listing-contract)): a model comparison on a synthetic query rather than a byte-for-byte listing, so engine optimisation switches (`RDB_OPT_*`) that do not change this plan do not affect it, while a format change does.
+- **D46 - installed as a PyInstaller one-file binary.** The portable archive, its checks and the web installer expect single ELF programs in `bin/`, and users should not need a Python of a given version. `rql2svg.spec` builds one executable that contains the interpreter and the modules of this directory, without standard-library modules the tool does not use (OpenSSL, compression, network, `unittest`); `THIRD-PARTY-NOTICES.md` lists what remains. Measured on x86_64 (2026-12-14): 5.6 MB; `-h` takes about 106 ms and a full drawing of `examples/doc-compiler/ex.1` about 246 ms, against 46 ms and 187 ms for the Python launcher, because the one-file binary unpacks itself into a temporary directory at every start. Rejected: a one-directory build (63 ms and 205 ms, but 22 MB in a directory tree next to `bin/`, which the archive and installer model does not allow), and modules under `share/` with a launcher that needs Python. The release binary is built in the `debian:trixie-slim` image of `scripts/release_package/package-portable.sh`, so it runs on the same systems as `xretractor`. The build sets `PYTHONHASHSEED=0` and `SOURCE_DATE_EPOCH` (1980-01-01 unless given), so the same sources and the same toolchain give the same bytes; this is not checked, while the byte equality of the SVG output stays a tested requirement.
+- **D47 - environment of child processes.** The PyInstaller bootloader puts its unpack directory in front of `LD_LIBRARY_PATH` and keeps the original value in `LD_LIBRARY_PATH_ORIG`. Before the first child process (`xretractor`, `fc-list`, `fc-match`) the binary restores the original value, or removes the variable if there was none, so children load the libraries of the system and not those inside the binary.
 
 ## Findings
 
@@ -245,3 +261,4 @@ Scalar operators (arithmetic, `CALL(...)`, field references `x[i]`) belong to th
 - **Dense fan-out.** A source read by many consumers (the contract query has nine consumers of one stream) or several crossing pairs of binary nodes can give warnings of rules 02 and 09 (exit code 1); the drawing is still written. Three files in `examples/` give such warnings (`examples/rmpy/query5.rql`, `examples/session-record-1/query.rql`, `examples/ecg/rec205/rec205-detect.rql`).
 - **Print:** text is not converted to curves (variant B5, D7); without the installed font a viewer substitutes another monospaced one.
 - **Long card items are not wrapped** (D34).
+- **Temporary directory of the binary** (D46): on a `/tmp` mounted `noexec` the binary cannot start; set `TMPDIR` to an executable directory. A run killed with SIGKILL leaves its `_MEI*` directory behind, so a caller that cancels a run (an editor preview) should send SIGTERM.

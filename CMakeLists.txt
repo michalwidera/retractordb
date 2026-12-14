@@ -91,6 +91,12 @@ option(ENABLE_UNITY_BUILD "Enable unity build for faster compilation" OFF)
 # src/python/CMakeLists.txt, przy celu, ktorego dotyczy.
 option(RDB_PYTHON "Build the retractordb._core Python extension (nanobind)" OFF)
 
+# Binarka rql2svg (tools/rql2svg, D46): budowana PyInstallerem w `all` i
+# instalowana w komponencie `portable` obok xretractor. ON bez PyInstallera
+# zatrzymuje konfiguracje (tools/rql2svg/CMakeLists.txt); OFF to jawna
+# rezygnacja - wtedy package-portable odmawia, bo wydanie ma zawierac polecenie.
+option(RDB_RQL2SVG "Build and install the rql2svg binary (PyInstaller)" ON)
+
 # Rdzen silnika bez wyjatkow C++. Biblioteki rdb, retractorcore i rdbembed - to,
 # co laduje osadzony Engine - zglaszaja bledy wartoscia (rdb::Result,
 # src/include/rdb/error.hpp), a zlamany niezmiennik konczy sie rdb::fatal().
@@ -838,12 +844,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   )
 endif()
 
-# Komponenty pakietu: 'portable' zawiera trzy binaria, a 'service' jednostke
-# systemd i pliki .example oznaczone EXCLUDE_FROM_ALL. Pliki EXCLUDE_FROM_ALL
-# trafiają do pakietu TYLKO przy włączonym component-install (DEB/ARCHIVE) i
-# jawnym wymienieniu komponentu w CPACK_COMPONENTS_ALL - w trybie monolitycznym
-# cpack je pomija. GROUPING=ALL_COMPONENTS_IN_ONE scala oba komponenty z
-# powrotem w jeden .deb/.tar.gz (nie rozbija na pakiety per-komponent).
+# Komponenty pakietu: 'portable' zawiera programy (z rql2svg), a 'service'
+# jednostke systemd i pliki .example oznaczone EXCLUDE_FROM_ALL. Pliki
+# EXCLUDE_FROM_ALL trafiają do pakietu TYLKO przy włączonym component-install
+# (DEB/ARCHIVE) i jawnym wymienieniu komponentu w CPACK_COMPONENTS_ALL - w
+# trybie monolitycznym cpack je pomija. GROUPING=ALL_COMPONENTS_IN_ONE scala oba
+# komponenty z powrotem w jeden .deb/.tar.gz (nie rozbija na pakiety
+# per-komponent).
 set(CPACK_DEB_COMPONENT_INSTALL ON)
 set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
 set(CPACK_COMPONENTS_GROUPING ALL_COMPONENTS_IN_ONE)
@@ -868,8 +875,6 @@ set(CPACK_PACKAGE_VERSION
 set(CPACK_PACKAGE_VENDOR "Michal Widera")
 set(CPACK_PACKAGE_CONTACT "michal@widera.com.pl")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "RetractorDB")
-# rql2svg (tools/rql2svg) potrzebuje python3, silnik nie: zalecenie, nie zaleznosc.
-set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "python3")
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 set(CPACK_PACKAGE_FILE_NAME
     "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-${CMAKE_SYSTEM_NAME}")
@@ -880,20 +885,38 @@ include(CPack) # include after setting variables above to take effect
 # "linux", co na innym systemie dawaloby archiwum Mach-O z nazwa obiecujaca ELF.
 string(TOLOWER "${CMAKE_SYSTEM_NAME}" RDB_PACKAGE_OS_TAG)
 
-# Archiwum CLI mozna instalowac w ~/.local albo /usr/local. Zawiera trzy
-# programy w bin/ bez sciezek systemd. CPack pakuje binaria z tej konfiguracji;
-# dla AArch64 trzeba najpierw zbudowac osobna konfiguracje.
+# Archiwum CLI mozna instalowac w ~/.local albo /usr/local. Zawiera programy
+# xretractor, xqry, xtrdb i rql2svg w bin/ bez sciezek systemd. CPack pakuje
+# binaria z tej konfiguracji; dla AArch64 trzeba najpierw zbudowac osobna
+# konfiguracje. Wydanie zawiera rql2svg, wiec przy RDB_RQL2SVG=OFF cel odmawia.
+if(RDB_RQL2SVG)
+  set(RDB_PACKAGE_PORTABLE_RQL2SVG rql2svg)
+  set(RDB_PACKAGE_PORTABLE_GUARD)
+else()
+  set(RDB_PACKAGE_PORTABLE_RQL2SVG)
+  set(RDB_PACKAGE_PORTABLE_GUARD
+      COMMAND
+      ${CMAKE_COMMAND}
+      -E
+      echo
+      "package-portable: wydanie wymaga rql2svg - konfiguruj z -DRDB_RQL2SVG=ON"
+      COMMAND
+      ${CMAKE_COMMAND}
+      -E
+      false)
+endif()
 add_custom_target(
   package-portable
+  ${RDB_PACKAGE_PORTABLE_GUARD}
   COMMAND
     ${CMAKE_CPACK_COMMAND} -G TGZ --config ${CMAKE_BINARY_DIR}/CPackConfig.cmake
     -D CPACK_COMPONENTS_ALL=portable -D CPACK_PACKAGING_INSTALL_PREFIX=/ -D
     CPACK_PACKAGE_FILE_NAME=retractordb-${CPACK_PACKAGE_VERSION}-${RDB_PACKAGE_OS_TAG}-${CMAKE_SYSTEM_PROCESSOR}-portable
   WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-  DEPENDS xretractor xqry xtrdb)
+  DEPENDS xretractor xqry xtrdb ${RDB_PACKAGE_PORTABLE_RQL2SVG})
 
 # Lokalna budowa ARM64 przez Docker. Cel nie nalezy do all, test ani jobow CI.
-# Skrypt sprawdza architekture ELF wszystkich trzech programow w paczce.
+# Skrypt sprawdza architekture ELF wszystkich programow w paczce.
 add_custom_target(
   package-portable-arm64
   COMMAND ${CMAKE_SOURCE_DIR}/scripts/release_package/package-portable-arm64.sh

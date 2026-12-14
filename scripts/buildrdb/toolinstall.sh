@@ -93,6 +93,21 @@ rdb_pip_install() {
     fi
 }
 
+# PyInstaller dla binarki rql2svg (tools/rql2svg, D46): przypiete wersje z
+# requirements-build.txt do ~/.venv, a na Debianie/Ubuntu jeszcze libpythonX.Y,
+# ktorej PyInstaller potrzebuje, a pakiet python3 jej nie niesie.
+install_pyinstaller_if_missing() {
+    local pyver
+    ensure_venv
+    if ! rdb_venv_has_libpython; then
+        pyver=$("$HOME/.venv/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+        echo "-- Installing libpython${pyver} for PyInstaller..."
+        sudo apt-get -y install "libpython${pyver}" || return 1
+    fi
+    "$HOME/.venv/bin/pip" install -r "$rdb_source_dir/tools/rql2svg/requirements-build.txt" || return 1
+    tool_installed pyinstaller
+}
+
 install_gcovr_if_missing() {
     if command_exists gcovr; then
         return 0
@@ -156,6 +171,9 @@ install_missing_special_tool() {
             ;;
         conan)
             install_conan_if_missing
+            ;;
+        pyinstaller)
+            install_pyinstaller_if_missing
             ;;
         gcovr)
             install_gcovr_if_missing

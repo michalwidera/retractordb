@@ -16,11 +16,11 @@ Scripts that check whether a release can be made, build all RetractorDB release 
 - `gh`, logged in (`gh auth login`).
 - `git`, `sha256sum`, `python3`, and `dpkg-deb` for `release-verify.sh`.
 
-The host toolchain (Conan, GCC, CMake) is not used: both builds run in the `debian:trixie-slim` image defined in `packaging/portable/Dockerfile`.
+The host toolchain (Conan, GCC, CMake, PyInstaller) is not used: both builds run in the `debian:trixie-slim` image defined in `packaging/portable/Dockerfile`, which installs PyInstaller in the versions pinned in `tools/rql2svg/requirements-build.txt`.
 
 ## Releasing a new version
 
-1. Bump `VERSION`, commit it, push `master` and wait for CI to pass.
+1. Bump `VERSION`, commit it, push `master` and wait for CI to pass. The first release that contains `rql2svg` waits until the web installer (`rdbweb` `install.sh`) accepts and installs `bin/rql2svg`; until then the installer refuses the archive as "Unexpected portable archive contents".
 2. Run the preflight and fix every `[FAIL]`:
 
    ```bash
@@ -76,10 +76,10 @@ All checks run even after a failure, so one run lists everything to fix.
 
 Inside the container, before a package leaves it:
 
-- all three programs in the portable archive are ELF binaries for the target architecture;
+- all four programs in the portable archive (`xretractor`, `xqry`, `xtrdb`, `rql2svg`) are ELF binaries for the target architecture;
 - `xretractor --build-info` reports the production optimizer switches (all `RDB_OPT_*` `ON`, `RDB_BENCH_PROBE=OFF`), as `scripts/buildrdb.sh release` requires;
-- `xqry -h` and `xtrdb -h` run;
-- the `.deb` (x86-64 only) has the architecture of the build image (`amd64`).
+- `xqry -h`, `xtrdb -h` and `rql2svg -h` run (`rql2svg` is a PyInstaller binary, `tools/rql2svg/README.md`, D46);
+- the `.deb` (x86-64 only) has the architecture of the build image (`amd64`), contains `usr/bin/rql2svg` and has no `Recommends` field.
 
 Package files are picked by the name built from `VERSION`, not by a wildcard, so a package of an older version left in the work directory is never taken instead of the new one.
 
@@ -97,6 +97,6 @@ The web installer (`install.sh` on retractordb.com) does not download separate `
 - the tag on `origin` matches the local tag;
 - all three assets are present, fully uploaded and carry a `sha256:` digest;
 - every asset downloaded from GitHub matches its digest and, if `build/Release-Assets/v<VERSION>/` exists, the local build;
-- each portable archive holds exactly the files and directories the installer accepts, with binaries for the right architecture;
+- each portable archive holds exactly the files and directories the installer accepts, with binaries for the right architecture; `rql2svg` (`bin/rql2svg` and `share/doc/retractordb/rql2svg/`) is accepted as a whole or not at all, because releases before it do not have it, and the result line says which;
 - the `.deb` has the expected package name, version and architecture;
 - which release the installer picks by default for each architecture (a warning, not a failure, when it is not the one being verified).

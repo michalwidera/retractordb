@@ -29,6 +29,8 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     python3 \
     python3-pip \
     python3-venv \
+    # Wspoldzielona biblioteka interpretera dla PyInstallera (binarka rql2svg, tools/rql2svg)
+    libpython3.13 \
     valgrind \
     cppcheck \
     mold \
@@ -99,6 +101,7 @@ USER developer
 # docker build wywołuj z katalogu głównego repo: docker build -f docker/ci/Dockerfile .
 COPY --chown=developer:developer conanfile.py /tmp/conanfile.py
 COPY --chown=developer:developer docker/ci/gen_dockerconan.sh /tmp/gen_dockerconan.sh
+COPY --chown=developer:developer tools/rql2svg/requirements-build.txt /tmp/rql2svg-requirements-build.txt
 RUN bash /tmp/gen_dockerconan.sh /tmp/conanfile.py /home/developer/workspace/DockerConan.txt \
     && rm /tmp/conanfile.py /tmp/gen_dockerconan.sh
 
@@ -121,6 +124,8 @@ RUN python3 -m venv ~/.venv \
     && pip install --upgrade pip \
     && pip install cmakelang conan \
     && pip install --only-binary=:all: "cmake>=4.4.2" \
+    && pip install -r /tmp/rql2svg-requirements-build.txt \
+    && rm /tmp/rql2svg-requirements-build.txt \
     && conan profile detect \
     && sed -i -e "s/gnu17/gnu23/g" ~/.conan2/profiles/default \
     && echo '[conf]' >> ~/.conan2/profiles/default \
@@ -150,8 +155,9 @@ CMD ["/bin/bash"]
 
 # ── Budowa i publikacja obrazu ───────────────────────────────────────────────
 #
-# 1. Budowa. Wywoływać z KORZENIA repo: kontekst musi objąć conanfile.py oraz
-#    docker/ci/gen_dockerconan.sh, oba kopiowane niżej. Buduj po każdej zmianie
+# 1. Budowa. Wywoływać z KORZENIA repo: kontekst musi objąć conanfile.py,
+#    docker/ci/gen_dockerconan.sh i tools/rql2svg/requirements-build.txt,
+#    kopiowane niżej. Buduj po każdej zmianie
 #    zależności w conanfile.py - inaczej joby -mydocker dobudowują je w locie.
 #
 #      docker build --build-arg RDB_VERSION="$(cat VERSION)" -f docker/ci/Dockerfile -t buildenv-retractordb .

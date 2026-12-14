@@ -84,7 +84,7 @@ docker run --rm --platform "$platform" \
     python3 - "$archive" "$RDB_ELF_MACHINE" <<"PY"
 import struct, sys, tarfile
 with tarfile.open(sys.argv[1], "r:gz") as package:
-    for name in ("bin/xretractor", "bin/xqry", "bin/xtrdb"):
+    for name in ("bin/xretractor", "bin/xqry", "bin/xtrdb", "bin/rql2svg"):
         with package.extractfile(name) as source:
             header = source.read(20)
         if header[:4] != b"\x7fELF" or struct.unpack_from("<H", header, 18)[0] != int(sys.argv[2]):
@@ -107,6 +107,8 @@ PY
     fi
     "$package_dir/bin/xqry" -h >/dev/null
     "$package_dir/bin/xtrdb" -h >/dev/null
+    # rql2svg: samodzielna binarka PyInstallera (tools/rql2svg, D46), bez Pythona u uzytkownika.
+    "$package_dir/bin/rql2svg" -h >/dev/null
     cp "$archive" /out/
     if [ "$RDB_WITH_DEB" = 1 ]; then
       # cpack wprost, nie cel "package": ten przebudowuje cale all razem z testami.
@@ -114,6 +116,11 @@ PY
       deb="build/Release/retractordb-$version-Linux.deb"
       test -f "$deb"
       test "$(dpkg-deb -f "$deb" Architecture)" = "$(dpkg --print-architecture)"
+      # rql2svg nie potrzebuje python3 (D46), wiec pakiet niczego nie zaleca.
+      test -z "$(dpkg-deb -f "$deb" Recommends)"
+      # Bez potoku do grep -q: przy pipefail wczesne wyjscie grep konczy dpkg-deb SIGPIPE.
+      deb_files=$(dpkg-deb -c "$deb")
+      grep -q " ./usr/bin/rql2svg$" <<<"$deb_files"
       cp "$deb" /out/
     fi
   '

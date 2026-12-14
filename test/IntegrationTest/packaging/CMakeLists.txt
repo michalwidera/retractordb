@@ -10,7 +10,8 @@ set(TestID "it_${TestID}")
 add_test(
   NAME ${TestID}
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  COMMAND bash run.sh ${CMAKE_CURRENT_BINARY_DIR}/pkgtest ${CMAKE_BINARY_DIR})
+  COMMAND bash run.sh ${CMAKE_CURRENT_BINARY_DIR}/pkgtest ${CMAKE_BINARY_DIR}
+          $<IF:$<BOOL:${RDB_RQL2SVG}>,ON,OFF>)
 
 # Buduje pakiety (cpack stage'uje instalację) -> serial, by nie kolidować z
 # innymi.

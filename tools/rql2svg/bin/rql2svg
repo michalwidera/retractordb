@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # Polecenie `rql2svg`: rysunek planu zapytania RQL jako SVG (tools/rql2svg/README.md).
 #
-# Launcher szuka modulow narzedzia wzgledem wlasnej rzeczywistej sciezki (dowiazania rozwiazane),
-# wiec paczka przenosna dziala w dowolnym prefiksie:
-#   <prefiks>/bin/rql2svg -> <prefiks>/share/retractordb/rql2svg/*.py   (instalacja)
-#   tools/rql2svg/bin/rql2svg -> tools/rql2svg/*.py                     (drzewo zrodel)
-# Kompilator (D43): RQL2SVG_XRETRACTOR, inaczej `xretractor` z tego samego katalogu bin (wersja silnika
+# Ten plik ma dwie postacie:
+#   - punkt wejscia binarki PyInstallera (D46), instalowanej jako <prefiks>/bin/rql2svg: moduly sa
+#     w binarce, a kotwica sciezek jest sys.executable;
+#   - polecenie z drzewa zrodel: tools/rql2svg/bin/rql2svg bierze moduly z tools/rql2svg/*.py
+#     wzgledem wlasnej rzeczywistej sciezki (dowiazania rozwiazane), kotwica jest __file__.
+# Kompilator (D43): RQL2SVG_XRETRACTOR, inaczej `xretractor` z katalogu bin kotwicy (wersja silnika
 # zgodna z narzedziem tej instalacji), inaczej `xretractor` z PATH.
 #
 # Plik celowo bez f-napisow i adnotacji: starszy interpreter ma dojsc do czytelnej odmowy (kod 2),
@@ -14,47 +15,63 @@ import os
 import sys
 
 MIN_PYTHON = (3, 9)
-SHARE = os.path.join("share", "retractordb", "rql2svg")
 XRETRACTOR_ENV = "RQL2SVG_XRETRACTOR"
+# Bootloader PyInstallera dopisuje katalog rozpakowania do LD_LIBRARY_PATH, a pierwotna wartosc
+# (jesli byla) zapisuje w LD_LIBRARY_PATH_ORIG (D47).
+LIBRARY_PATH = "LD_LIBRARY_PATH"
 
 
 def module_dir(launcher):
-    """Katalog modulow: obok prefiksu instalacji albo w drzewie zrodel; None, gdy brak."""
-    bindir = os.path.dirname(os.path.realpath(launcher))
-    prefix = os.path.dirname(bindir)
-    for candidate in (os.path.join(prefix, SHARE), prefix):
-        if os.path.isfile(os.path.join(candidate, "rql2svg.py")):
-            return candidate
+    """Katalog modulow w drzewie zrodel (rodzic katalogu bin launchera); None, gdy brak."""
+    tool = os.path.dirname(os.path.dirname(os.path.realpath(launcher)))
+    if os.path.isfile(os.path.join(tool, "rql2svg.py")):
+        return tool
     return None
 
 
-def sibling_xretractor(launcher):
-    """`xretractor` z katalogu bin launchera, jesli jest wykonywalny; inaczej None."""
-    exe = os.path.join(os.path.dirname(os.path.realpath(launcher)), "xretractor")
+def sibling_xretractor(anchor):
+    """`xretractor` z katalogu bin kotwicy, jesli jest wykonywalny; inaczej None."""
+    exe = os.path.join(os.path.dirname(os.path.realpath(anchor)), "xretractor")
     if os.path.isfile(exe) and os.access(exe, os.X_OK):
         return exe
     return None
 
 
-def main(argv, launcher, version=sys.version_info):
-    if tuple(version[:2]) < MIN_PYTHON:
-        sys.stderr.write("rql2svg: error: Python %d.%d or newer required, found %d.%d\n"
-                         % (MIN_PYTHON + tuple(version[:2])))
-        return 2
-    where = module_dir(launcher)
-    if where is None:
-        sys.stderr.write("rql2svg: error: rql2svg modules not found next to %s (expected ../%s)\n"
-                         % (os.path.realpath(launcher), SHARE))
-        return 2
+def restore_child_environment(environ):
+    """D47: procesy potomne (`xretractor`, `fc-list`, `fc-match`) dostaja LD_LIBRARY_PATH sprzed
+    startu binarki, a nie katalog z bibliotekami dolaczonymi do niej. Biezacego procesu to nie
+    zmienia: loader czyta te zmienna tylko przy starcie."""
+    original = environ.pop(LIBRARY_PATH + "_ORIG", None)
+    if original is None:
+        environ.pop(LIBRARY_PATH, None)
+    else:
+        environ[LIBRARY_PATH] = original
+
+
+def main(argv, anchor, version=sys.version_info, frozen=False):
+    if frozen:
+        restore_child_environment(os.environ)
+    else:
+        if tuple(version[:2]) < MIN_PYTHON:
+            sys.stderr.write("rql2svg: error: Python %d.%d or newer required, found %d.%d\n"
+                             % (MIN_PYTHON + tuple(version[:2])))
+            return 2
+        where = module_dir(anchor)
+        if where is None:
+            sys.stderr.write("rql2svg: error: rql2svg modules not found next to %s (expected %s)\n"
+                             % (os.path.realpath(anchor), os.path.join("..", "rql2svg.py")))
+            return 2
+        sys.path.insert(0, where)
     if not os.environ.get(XRETRACTOR_ENV):
-        exe = sibling_xretractor(launcher)
+        exe = sibling_xretractor(anchor)
         if exe is not None:
             os.environ[XRETRACTOR_ENV] = exe
-    sys.path.insert(0, where)
     import rql2svg
 
     return rql2svg.main(argv)
 
 
 if __name__ == "__main__":
+    if getattr(sys, "frozen", False):
+        sys.exit(main(sys.argv[1:], sys.executable, frozen=True))
     sys.exit(main(sys.argv[1:], __file__))

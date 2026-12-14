@@ -1,9 +1,10 @@
-"""Polecenie `bin/rql2svg`: wyszukanie modulow, wybor `xretractor` (D43) i wersja Pythona (D44).
+"""Launcher `bin/rql2svg` uruchamiany z drzewa zrodel: wyszukanie modulow, wybor `xretractor` (D43),
+wersja Pythona (D44) i srodowisko procesow potomnych binarki (D47).
 
-Launcher biegnie jako osobny proces tym samym interpreterem co testy, z drzewa zrodel i z prefiksu
-tymczasowego w ukladzie instalacji (`bin/` i `share/retractordb/rql2svg/`). Przebiegi z kompilacja
-wymagaja `xretractor` i sa pomijane, gdy go nie ma. Kroj podaje test (`--font`), wiec wynik nie
-zalezy od fontow hosta.
+Launcher biegnie jako osobny proces tym samym interpreterem co testy, z drzewa zrodel i z jego kopii
+w katalogu tymczasowym (`bin/rql2svg` i moduly pietro wyzej). Zbudowana binarke sprawdza
+test_binary.py. Przebiegi z kompilacja wymagaja `xretractor` i sa pomijane, gdy go nie ma. Kroj
+podaje test (`--font`), wiec wynik nie zalezy od fontow hosta.
 
 Numery Dn, Fn, En, sekcji i regul notacji objasnia README.md narzedzia.
 """
@@ -46,15 +47,13 @@ def xretractor() -> str:
     return plan.xretractor_path()
 
 
-def install_tree(prefix: str, with_xretractor: bool) -> str:
-    """Uklad instalacji w `prefix`: launcher w bin/, moduly w share/retractordb/rql2svg/."""
+def source_copy(prefix: str, with_xretractor: bool) -> str:
+    """Kopia drzewa narzedzia w `prefix`: launcher w bin/, moduly w `prefix`."""
     bindir = os.path.join(prefix, "bin")
-    share = os.path.join(prefix, "share", "retractordb", "rql2svg")
     os.makedirs(bindir)
-    os.makedirs(share)
     shutil.copy2(LAUNCHER, bindir)
     for f in glob.glob(os.path.join(TOOL, "*.py")):
-        shutil.copy2(f, share)
+        shutil.copy2(f, prefix)
     if with_xretractor:
         os.symlink(xretractor(), os.path.join(bindir, "xretractor"))
     return os.path.join(bindir, "rql2svg")
@@ -103,16 +102,16 @@ class LocateTest(unittest.TestCase):
     def test_source_tree(self):
         self.assertEqual(load_launcher().module_dir(LAUNCHER), TOOL)
 
-    def test_install_tree_and_symlink(self):
+    def test_copy_and_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:
-            exe = install_tree(os.path.join(tmp, "prefix"), with_xretractor=False)
+            exe = source_copy(os.path.join(tmp, "prefix"), with_xretractor=False)
             link = os.path.join(tmp, "elsewhere", "rql2svg")
             os.makedirs(os.path.dirname(link))
             os.symlink(exe, link)
-            share = os.path.join(tmp, "prefix", "share", "retractordb", "rql2svg")
+            tool = os.path.join(tmp, "prefix")
             launcher = load_launcher()
-            self.assertEqual(launcher.module_dir(exe), share)
-            self.assertEqual(launcher.module_dir(link), share)
+            self.assertEqual(launcher.module_dir(exe), os.path.realpath(tool))
+            self.assertEqual(launcher.module_dir(link), os.path.realpath(tool))
 
     def test_missing_modules(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,6 +127,20 @@ class LocateTest(unittest.TestCase):
             r = run(LAUNCHER, ["-h"], tmp, clean_env())
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("--outfile", r.stdout)
+
+
+class ChildEnvironmentTest(unittest.TestCase):
+    """D47: LD_LIBRARY_PATH sprzed startu binarki wraca do procesow potomnych."""
+
+    def test_original_value_restored(self):
+        env = {"LD_LIBRARY_PATH": "/tmp/_MEIabc:/opt/lib", "LD_LIBRARY_PATH_ORIG": "/opt/lib", "X": "1"}
+        load_launcher().restore_child_environment(env)
+        self.assertEqual(env, {"LD_LIBRARY_PATH": "/opt/lib", "X": "1"})
+
+    def test_unset_when_there_was_none(self):
+        env = {"LD_LIBRARY_PATH": "/tmp/_MEIabc", "X": "1"}
+        load_launcher().restore_child_environment(env)
+        self.assertEqual(env, {"X": "1"})
 
 
 @unittest.skipUnless(HAVE_XRETRACTOR, "xretractor not installed")
@@ -158,22 +171,22 @@ class RunTest(unittest.TestCase):
         self.assertEqual(r.stdout, self.golden())
         self.assertEqual(os.listdir(self.cwd), [])
 
-    def test_sibling_xretractor_in_install_tree(self):
+    def test_sibling_xretractor(self):
         """D43: bez RQL2SVG_XRETRACTOR i bez `xretractor` w PATH launcher bierze sasiada z bin/."""
-        exe = install_tree(os.path.join(self.tmp, "prefix"), with_xretractor=True)
+        exe = source_copy(os.path.join(self.tmp, "prefix"), with_xretractor=True)
         r = run(exe, [self.rql, "--outfile", "-"] + FONT, self.cwd, clean_env())
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout, self.golden())
 
     def test_no_xretractor_anywhere(self):
-        exe = install_tree(os.path.join(self.tmp, "prefix"), with_xretractor=False)
+        exe = source_copy(os.path.join(self.tmp, "prefix"), with_xretractor=False)
         r = run(exe, [self.rql, "--outfile", "-"] + FONT, self.cwd, clean_env())
         self.assertEqual(r.returncode, 2)
         self.assertEqual(r.stdout, "")
         self.assertIn("xretractor not found", r.stderr)
 
     def test_environment_wins_over_sibling(self):
-        exe = install_tree(os.path.join(self.tmp, "prefix"), with_xretractor=True)
+        exe = source_copy(os.path.join(self.tmp, "prefix"), with_xretractor=True)
         r = run(exe, [self.rql, "--outfile", "-"] + FONT, self.cwd,
                 clean_env(**{plan.XRETRACTOR_ENV: os.path.join(self.tmp, "missing-xretractor")}))
         self.assertEqual(r.returncode, 2)

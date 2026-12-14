@@ -5,3 +5,5 @@
 *
 !conanfile.py
 !docker
+# Przypiete narzedzia budowy binarki rql2svg (packaging/portable/Dockerfile, docker/ci/Dockerfile).
+!tools/rql2svg/requirements-build.txt
