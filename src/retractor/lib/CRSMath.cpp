@@ -15,9 +15,10 @@ namespace {
 
 using i128 = __int128;
 
-constexpr i128 kInt64Max = std::numeric_limits<std::int64_t>::max();
-constexpr i128 kIntMax   = std::numeric_limits<int>::max();
-constexpr i128 kMsPerSec = 1000;
+constexpr i128 kInt64Max         = std::numeric_limits<std::int64_t>::max();
+constexpr i128 kIntMax           = std::numeric_limits<int>::max();
+constexpr i128 kMsPerSec         = 1000;
+constexpr double kSecondsPerHour = 3600.0;
 
 i128 gcd128(i128 a, i128 b) {
   if (a < 0) a = -a;
@@ -128,7 +129,7 @@ bool TimeLine::Horizon::admits(const TimePoint &t, const rational<int> &step) co
   const auto ticksUp = [this](i128 num, i128 den) {
     const i128 n = num * tauDen;
     const i128 d = den * tauNum;
-    return n / d + (n % d != 0 ? 1 : 0);
+    return (n / d) + (n % d != 0 ? 1 : 0);
   };
   return ticksUp(t.numerator(), t.denominator()) + ticksUp(step.numerator(), step.denominator()) <= ticks;
 }
@@ -191,12 +192,11 @@ rdb::Result<TimePoint> TimeLine::getNextTimeSlot() {
     next = std::min(next, static_cast<i128>(rate.counter) * rate.k);
   if (next > horizonTicks_) {
     const i128 limit = static_cast<i128>(horizonTicks_) * tauNum_;
-    return rdb::fail(
-        rdb::Errc::Config,
-        std::format("time horizon of the plan reached: the next slot at {:.6f} s lies past the horizon "
-                    "at {:.6f} s ({:.2f} h); the fastest interval {} s allows at most {} slots",
-                    toSeconds(next * tauNum_, tauDen_), toSeconds(limit, tauDen_), toSeconds(limit, tauDen_) / 3600.0, fastest_,
-                    static_cast<std::int64_t>(horizonTicks_ / rates_.front().k)));
+    return rdb::fail(rdb::Errc::Config,
+                     std::format("time horizon of the plan reached: the next slot at {:.6f} s lies past the horizon "
+                                 "at {:.6f} s ({:.2f} h); the fastest interval {} s allows at most {} slots",
+                                 toSeconds(next * tauNum_, tauDen_), toSeconds(limit, tauDen_),
+                                 toSeconds(limit, tauDen_) / kSecondsPerHour, fastest_, horizonTicks_ / rates_.front().k));
   }
   ticks_ = static_cast<std::int64_t>(next);
   for (auto &rate : rates_)
