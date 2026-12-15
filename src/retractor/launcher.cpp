@@ -689,7 +689,7 @@ int main(int argc, char *argv[]) try {
             std::println(std::cerr, "{}: error: {}", argv[0], horizon.error().message());
             return EXIT_FAILURE;
           }
-          const double seconds = boost::rational_cast<double>(horizon->at);
+          const auto seconds = boost::rational_cast<double>(horizon->at);
           horizonLine = std::format("time horizon: {:.6f} s ({}) - stream {}, interval {} s", seconds, humanDuration(seconds),
                                     coreInstance.streamOfInterval(horizon->fastest), horizon->fastest);
         }

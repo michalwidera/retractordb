@@ -147,8 +147,8 @@ ptree executorsm::collectHorizon() {
   }
   // Sekundy jako liczby dziesietne: odliczanie jest dla czlowieka, a horyzont 1/48000 s (ok. 44739 s)
   // ma w double blad ponizej mikrosekundy. Dokladne wartosci zostaja w silniku.
-  const double now     = boost::rational_cast<double>(axis.now);
-  const double horizon = boost::rational_cast<double>(axis.horizon);
+  const auto now     = boost::rational_cast<double>(axis.now);
+  const auto horizon = boost::rational_cast<double>(axis.horizon);
   ptree ptRetval;
   ptRetval.put("db.stream", stream);
   ptRetval.put("db.interval", axis.fastest.denominator() == 1 ? boost::lexical_cast<std::string>(axis.fastest.numerator())

@@ -2736,7 +2736,7 @@ std::string compiler::shareEquivalentSelectComputations() {
   };
 
   struct fromKey {
-    enum class Kind { add, program, source };
+    enum class Kind : std::uint8_t { add, program, source };
     Kind kind;
     std::vector<tokenKey> program;
     std::vector<fromKey> inputs;
@@ -2759,7 +2759,7 @@ std::string compiler::shareEquivalentSelectComputations() {
     std::set<std::string> visiting;
     auto fromTree = [&](auto &&self, const query &node) -> std::optional<fromKey> {
       if (!visiting.insert(node.id).second) return std::nullopt;
-      fromKey key{fromKey::Kind::program, {}, {}};
+      fromKey key{.kind = fromKey::Kind::program, .program = {}, .inputs = {}};
       for (const auto &item : node.lProgram) {
         if (item.getCommandID() != PUSH_STREAM) {
           key.program.emplace_back(item.getCommandID(), item.getVT());
