@@ -6,9 +6,13 @@
 # potok ZWIEKSZA ruch wychodzacy. Ten wariant pokazuje odciazenie lacza.
 #
 # Rozplot `&` jest doborem podciagu krotek (bez interpolacji i bez filtracji),
-# wiec decymacja jest dopuszczalna dopiero PO scaleniu w oknie ruchomym
-# (krok 4), ktore ogranicza pasmo obwiedni do ok. 12 Hz. Nyquist strumienia
-# wysylanego wynosi 18 Hz, wiec dobor co 10. krotki nie aliasuje obwiedni.
+# dlatego stoi PO wygladzeniu srednia ruchoma z kroku 4. Srednia z 30 probek
+# przy 360 Hz ma pierwsze zero charakterystyki przy 12 Hz, ale nie usuwa
+# wszystkich skladowych powyzej 18 Hz (Nyquist strumienia wysylanego). Np. przy
+# 30 Hz modul wzmocnienia przed rzutowaniem na int wynosi ok. 0,129, a po
+# probkowaniu 36 Hz taka skladowa trafilaby na 6 Hz. Wygladzenie ogranicza wiec
+# aliasing, ale go nie wyklucza; pomiar ruchu ponizej nie ocenia jego wielkosci
+# w rekordzie 205 (zastrzezenie o rozplocie w ograniczeniach artykulu).
 #
 # Argument rozplotu = delta strumienia USUWANEGO. Dla decymacji 10x z 1/360
 # jest to 1/324, bo (1/36 * 1/324) / (1/36 + 1/324) = 1/360.
@@ -20,8 +24,9 @@
 #   ecg_raw  179999 rek. x 8 B = 1 439 992 B = 2880,0 B/s
 #   qrs_ship  17940 rek. x 8 B =   143 520 B =  287,0 B/s
 #   iloraz 10,03 ; w stanie ustalonym dokladnie 10x, czyli 90,0% redukcji.
-# Roznica miedzy 10,03 a 10,00 to ogon startowy qrs_ship: staly ubytek
-# 59 rekordow, identyczny przy -m 36000 i przy -m 180000.
+# Roznica miedzy 10,03 a 10,00 to deficyt rozruchowy qrs_ship: staly ubytek
+# 59 rekordow, identyczny przy -m 36000 i przy -m 180000. Kompilacja (-c) podaje
+# dla qrs_ship(1/36) origin=23 i tail=36, czyli deficyt = O + W = 23 + 36.
 #
 # Dane wejsciowe sa wspoldzielone z examples/ecg/rec205 przez sciezki wzgledne,
 # zeby nie duplikowac 5,2 MB rekordu. Ten katalog istnieje osobno, bo przebieg
@@ -66,7 +71,7 @@ SELECT int(d_acc[0]) STREAM d_out FROM SUMC(d_acc)
 # 3. Kwadrat (dzielenie /1000 zapobiega przepelnieniu int32)
 SELECT d_out[0]^2/1000 STREAM sq_out FROM d_out
 
-# 4. Calkowanie w oknie ruchomym 30 probek (~83 ms) - ogranicza pasmo
+# 4. Wygladzenie srednia ruchoma z 30 probek (~83 ms)
 SELECT int(sq_out[0]) STREAM mwi FROM AVG(sq_out@(1,30))
 
 # 5. Prog adaptacyjny - srednia ruchoma 180 probek (0.5 s)

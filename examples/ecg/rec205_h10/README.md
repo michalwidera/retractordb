@@ -1,4 +1,4 @@
-# rec205_h10 - ogon startowy jako składnik budżetu łącza
+# rec205_h10 - deficyt rozruchowy jako składnik budżetu łącza
 
 Aparatura do samodzielnego powtórzenia pomiaru odciążenia łącza dla potoku EKG z redukcją tempa. Katalog jest samowystarczalny: dane wejściowe bierze przez ścieżki względne z `../rec205`, więc rekordu 205 (5,2 MB) nie duplikujemy.
 
@@ -10,21 +10,21 @@ Katalog jest osobny, bo przebieg nadpisuje artefakty strumieni o nazwach wspóln
 
 ## Co jest sprawdzane
 
-Iloraz bajtów surowe/wysyłane dąży do 10, a różnica między ilorazem zmierzonym a 10 jest w całości **ubytkiem ogona startowego** strumienia wysyłanego.
+Iloraz bajtów surowe/wysyłane dąży do 10, a różnica między ilorazem zmierzonym a 10 jest w całości **deficytem rozruchowym** strumienia wysyłanego.
 
-Ogon jest funkcją planu, nie przebiegu - więc ubytek musi być **tą samą liczbą rekordów** niezależnie od długości przebiegu. Gdyby rósł z długością, nie byłby ogonem, tylko wyciekiem. To jest H10 (`plan-derived startup boundaries`) pokazane jako składnik budżetu łącza, a nie jako warunek poprawności.
+Deficyt rozruchowy to suma logicznego początku `O` i ogona startowego `W` strumienia `qrs_ship`. Kompilacja (`xretractor rec205-offload.rql -c`) podaje dla `qrs_ship(1/36)` wartości `origin=23` i `tail=36`, a 23 + 36 = 59. Obie wielkości są funkcją planu, nie przebiegu - więc deficyt musi być **tą samą liczbą rekordów** niezależnie od długości przebiegu. Gdyby rósł z długością, nie byłby deficytem rozruchowym, tylko wyciekiem. To jest H10 (`plan-derived startup boundaries`) pokazane jako składnik budżetu łącza, a nie jako warunek poprawności.
 
 Bramka `experiment.sh`:
 
 | | warunek |
 |---|---|
-| (a) | ubytek ogona identyczny we wszystkich przebiegach |
+| (a) | deficyt rozruchowy identyczny we wszystkich przebiegach |
 | (b) | iloraz maleje monotonicznie ku 10 |
 | (c) | odchylenie ilorazu od 10 skaluje się jak 1/N |
 
-**Dlaczego (c) nie jest progiem bezwzględnym.** Pierwsza wersja tej bramki żądała „iloraz w najdłuższym przebiegu poniżej 10,05" i **padła na własnym domyślnym zestawie**: przy stałym ogonie odchylenie maleje jak 1/N, więc każdy próg bezwzględny jest osiągalny dopiero powyżej pewnej długości przebiegu. Domyślny zestaw kończy się na 300 s i daje 10,0558 - próg był nieosiągalny z konstrukcji, co jest defektem aparatury, nie wynikiem silnika.
+**Dlaczego (c) nie jest progiem bezwzględnym.** Pierwsza wersja tej bramki żądała „iloraz w najdłuższym przebiegu poniżej 10,05" i **padła na własnym domyślnym zestawie**: przy stałym deficycie odchylenie maleje jak 1/N, więc każdy próg bezwzględny jest osiągalny dopiero powyżej pewnej długości przebiegu. Domyślny zestaw kończy się na 300 s i daje 10,0558 - próg był nieosiągalny z konstrukcji, co jest defektem aparatury, nie wynikiem silnika.
 
-Zastąpiony niezmiennikiem niezależnym od długości przebiegu: iloczyn `(iloraz − 10) × sekundy` ma być **stały**. Dla ogona `t` slotów źródła dąży on do `10·t/360`; przy `t = 590` daje to 16,4. Zmierzone: 16,74…16,92, rozrzut 1,08%. Wyciek rosnący z długością przebiegu rozsadziłby ten iloczyn natychmiast, a próg bezwzględny by go przepuścił przy dostatecznie długim przebiegu - dlatego ta postać jest ostrzejsza, a nie łagodniejsza.
+Zastąpiony niezmiennikiem niezależnym od długości przebiegu: iloczyn `(iloraz − 10) × sekundy` ma być **stały**. Dla deficytu `d` rekordów `qrs_ship` dąży on do `10·d/36`; przy `d = 59` daje to 16,4. Zmierzone: 16,74…16,92, rozrzut 1,08%. Wyciek rosnący z długością przebiegu rozsadziłby ten iloczyn natychmiast, a próg bezwzględny by go przepuścił przy dostatecznie długim przebiegu - dlatego ta postać jest ostrzejsza, a nie łagodniejsza.
 
 ## Wymagania
 
@@ -63,7 +63,7 @@ Argument rozplotu to **delta strumienia usuwanego**. Dla decymacji 10× z `1/360
 xretractor -q rec205-offload.rql -c -m | head -3
 ```
 
-**Umiejscowienie decymacji jest merytoryczne, nie kosmetyczne.** Rozplot dobiera podciąg zapisanych krotek i **nie filtruje**, więc stoi **za** scaleniem w oknie ruchomym z kroku 4, które ogranicza pasmo obwiedni do ok. 12 Hz wobec Nyquista 18 Hz strumienia wysyłanego. Postawiony przed krokiem 4 aliasowałby - i to jest dokładnie zastrzeżenie, które artykuł stawia w ograniczeniach („a thinned constituent can alias").
+**Umiejscowienie decymacji jest merytoryczne, nie kosmetyczne.** Rozplot dobiera podciąg zapisanych krotek i **nie filtruje**, więc stoi **za** wygładzeniem średnią ruchomą z kroku 4. Średnia z 30 próbek przy 360 Hz ma pierwsze zero charakterystyki przy 12 Hz, ale nie usuwa wszystkich składowych powyżej 18 Hz, czyli częstotliwości Nyquista strumienia wysyłanego. Na przykład przy 30 Hz moduł wzmocnienia przed rzutowaniem na `int` wynosi około 0,129, a po próbkowaniu z częstotliwością 36 Hz taka składowa trafiłaby na 6 Hz. Wygładzenie ogranicza więc aliasing, ale go nie wyklucza. Postawiony przed krokiem 4 rozplot przenosiłby te składowe bez żadnego tłumienia. To jest zastrzeżenie, które artykuł stawia w ograniczeniach („a thinned constituent can alias"). Liczby rekordów i bajtów poniżej opisują ruch w łączu, nie jakość sygnału, i nie mierzą wielkości aliasingu w rekordzie 205.
 
 Do przebiegu dołożony jest strumień odniesienia `ecg_raw` (oba kanały, pełne tempo), żeby porównanie było na **jednym uruchomieniu**, a nie zestawieniem dwóch osobnych przebiegów.
 
@@ -71,18 +71,18 @@ Do przebiegu dołożony jest strumień odniesienia `ecg_raw` (oba kanały, pełn
 
 Silnik `master:6dec187`, Release, GCC 15.2.0. Liczby rekordów i szerokość rekordu odczytane z `xtrdb -s`, nie z rozmiaru pliku dzielonego przez założoną szerokość.
 
-| przebieg | `ecg_raw` | `qrs_ship` | iloraz | ubytek ogona |
+| przebieg | `ecg_raw` | `qrs_ship` | iloraz | deficyt rozruchowy |
 |---|---:|---:|---:|---:|
 | 36 000 slotów (100 s) | 35 999 rek. / 287 992 B | 3 540 rek. / 28 320 B | 10,1692 | 59 rek. |
 | 72 000 slotów (200 s) | 71 999 rek. / 575 992 B | 7 140 rek. / 57 120 B | 10,0839 | 59 rek. |
 | 108 000 slotów (300 s) | 107 999 rek. / 863 992 B | 10 740 rek. / 85 920 B | 10,0558 | 59 rek. |
 | 180 000 slotów (500 s) | 179 999 rek. / 1 439 992 B | 17 940 rek. / 143 520 B | 10,0334 | **59 rek.** |
 
-Trzy pierwsze wiersze to domyślny zestaw `experiment.sh`; czwarty zmierzono osobno. We wszystkich czterech zachodzi dokładnie `ship_rec = floor(raw_rec / 10) − 59`.
+Trzy pierwsze wiersze to domyślny zestaw `experiment.sh`; czwarty zmierzono osobno. We wszystkich czterech zachodzi dokładnie `ship_rec = floor(raw_rec / 10) − 59`. Skrypty nazywają tę wielkość ubytkiem ogona, a w `results.tsv` jest to kolumna `tail_deficit`.
 
 Stan ustalony: 8 B × 360/s = **2880 B/s** wobec 8 B × 36/s = **287 B/s**, czyli dokładnie **10×**, redukcja **90,0%**.
 
-Ubytek ogona jest **stały (59 rekordów)** w obu przebiegach - to jest właśnie sprawdzana teza. Wartości bezwzględne mogą się różnić, jeśli zmieni się rachunek ogona w silniku; stałość ubytku zmienić się nie może.
+Deficyt rozruchowy jest **stały (59 rekordów)** we wszystkich czterech przebiegach - to jest właśnie sprawdzana teza. Wartość bezwzględna może się zmienić, jeśli zmieni się rachunek początku lub ogona w silniku; stałość deficytu zmienić się nie może.
 
 ## Zakres
 
