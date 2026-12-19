@@ -38,7 +38,7 @@ Stan na 2026-12-14. Kolumna „Gdzie trafia” mówi, czy składnik jest w artef
 | Testy | `gtest/1.18.0` (oraz `1.17.0` w cache obrazu CI), `pytest` | `BSD-3-Clause`, `MIT` | nie | tak |
 | Narzędzia deweloperskie | `cmakelang`, Valgrind, cppcheck, ccache, GDB, ShellCheck, lcov | `GPL-3.0`, `GPL-2.0-or-later`, `GPL-3.0-or-later`, `GPL-3.0-or-later`, `GPL-3.0-or-later`, `GPL-3.0-or-later`, `GPL-2.0-or-later` | nie: osobne programy | tak, nie dotykają kodu projektu |
 | Narzędzia deweloperskie | mold, clang-format i clang-tidy, gcovr, ripgrep, Graphviz | `MIT`, `Apache-2.0 WITH LLVM-exception`, `BSD-3-Clause`, `MIT OR Unlicense`, `EPL-1.0` | nie: osobne programy | tak |
-| Dowody Lean | Lean 4 v4.36.0, Mathlib, Batteries, Aesop, Qq, ProofWidgets, Plausible, LeanSearchClient, importGraph, Verso, SubVerso, illuminate | `Apache-2.0` | nie: pobiera je `lake` | tak |
+| Dowody Lean | Lean 4 v4.37.0, Mathlib, Batteries, Aesop, Qq, ProofWidgets, Plausible, LeanSearchClient, importGraph, Verso, SubVerso, illuminate | `Apache-2.0` | nie: pobiera je `lake` | tak |
 | Dowody Lean | `Cli`, `MD4Lean` | `MIT` | nie: pobiera je `lake` | tak |
 | Obraz CI | `micwide/buildenv-retractordb` w Docker Hub: Debian trixie z narzędziami z tabeli i cache Conana | licencje pakietów Debiana, w tym GPL | publiczny obraz | poza zakresem oceny, patrz niżej |
 
