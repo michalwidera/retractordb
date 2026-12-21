@@ -82,7 +82,7 @@ class LayoutError(Exception):
 class Mark:
     """Element rysunku z prostokatem obrysu (x, y to lewy gorny rog)."""
 
-    kind: str  # label, port, badge, stamp, bundle, origin, tail
+    kind: str  # label, port, badge, stamp, bundle, origin, tail, origin0, tail0 (D49)
     owner: str  # znak (label, port, badge) albo tor (pozostale)
     x: int
     y: int
@@ -208,6 +208,14 @@ def runup(g: graph.Graph, seg: graph.Segment) -> tuple[int, int] | None:
     return None if here == (0, 0) else here
 
 
+def runup_input(g: graph.Graph, seg: graph.Segment) -> tuple[int, int] | None:
+    """(O, W) jedynego odcinka wejsciowego zrodla odcinka; None bez wejscia albo przy dwoch (D49)."""
+    if seg.src is None:
+        return None
+    ins = [x for x in g.incoming(seg.src) if x.src is not None]
+    return (ins[0].origin, ins[0].tail) if len(ins) == 1 else None
+
+
 def shows_bundle(g: graph.Graph, seg: graph.Segment) -> bool:
     """D12: ukosnik tam, gdzie liczba pol sie ustala, i zawsze na obu wejsciach `#`."""
     if seg.src is None:
@@ -286,17 +294,24 @@ def _alphabet_bundle(g: graph.Graph, seg: graph.Segment) -> bool:
 
 
 def decorations(g: graph.Graph, seg: graph.Segment, alphabet: bool = False) -> list[_Deco]:
-    """Elementy prostej czesci odcinka: domyslnie O, W, stempel, ukosnik (D13); w trybie
+    """Elementy prostej czesci odcinka: domyslnie O, W, stempel, ukosnik (D13, zero O i W: D49); w trybie
     `--alphabet` bez O i W oraz z niepowtarzajacymi sie stemplami i ukosnikami (sekcja 02b)."""
     out: list[_Deco] = []
     if not alphabet:
         ru = runup(g, seg)
         if ru is not None:
             o, w = ru
+            # D49: spadek do zera przy jedynym wejsciu to zmiana, ktorej brak znaku nie oddaje
+            # (brak znaku znaczy dziedziczenie), wiec stoi zwykly tor z etykieta zera.
+            o_in, w_in = runup_input(g, seg) or (0, 0)
             if o:
                 out.append(_Deco("origin", RUNUP, f"O = +{o}"))
+            elif o_in:
+                out.append(_Deco("origin0", RUNUP, "O = 0"))
             if w:
                 out.append(_Deco("tail", RUNUP, f"W = {w}"))
+            elif w_in:
+                out.append(_Deco("tail0", RUNUP, "W = 0"))
     show_stamp = _alphabet_stamp(g, seg) if alphabet else seg.stamp
     if show_stamp:
         text = stamp_text(seg.delta)

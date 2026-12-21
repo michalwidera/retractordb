@@ -222,7 +222,7 @@ def texts(lay: layout.Layout) -> list[Text]:
         elif m.kind == "badge":
             out.append(Text("badge", m.owner, m.x + m.w // 2, _centered_base(m.y + m.h // 2, m.size), m.text,
                             m.size, 400, "middle"))
-        elif m.kind in ("origin", "tail"):
+        elif m.kind in ("origin", "tail", "origin0", "tail0"):  # origin0, tail0: tylko etykieta (D49)
             cy = m.y + m.h // 2
             out.append(Text(m.kind, m.owner, m.x + m.w // 2, cy - RUN_LABEL_DY, m.text, m.size, 400, "middle"))
         elif m.kind == "label":
