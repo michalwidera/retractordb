@@ -8,8 +8,10 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -1773,6 +1775,386 @@ TEST(ProofOracle, r1_plan_admissible) {
       distinct.insert(record.field);
     }
     ASSERT_GE(distinct.size(), 2U) << suffix;
+  }
+}
+
+namespace {
+
+// Profs/VarTail.lean. Obie strony R1 podajemy jawnie, bo przy VAR dziala straznik #626.
+// Krok siatki to 1/30 s. Zegar liczy co dwa kroki, a seen odczytuje stan w kazdym.
+// W drugiej probie przesuniecie o dwa rekordy wyrownuje chwile odczytu i zapisu.
+// Pozniejsza regula na mb zeruje licznik co szesc krokow, takze przy zbiegu z advance.
+void runVarPlan(const char *expression, bool aligned, Trace &trace) {
+  std::filesystem::remove_all(kExecDir);
+  std::filesystem::create_directories(kExecDir);
+  for (const auto [name, base] : {std::pair{"a.txt", 1000}, std::pair{"b.txt", 2000}}) {
+    std::ofstream data(std::filesystem::path(kExecDir) / name);
+    for (int n = 0; n < 80; ++n)
+      data << base + n << '\n';
+  }
+  auto plan = std::format(R"(STORAGE '{0}'
+DECLARE v INTEGER STREAM ma, 1/10 TEXTFILE '{0}a.txt'
+DECLARE v INTEGER STREAM mb, 1/5 TEXTFILE '{0}b.txt'
+DECLARE v INTEGER STREAM clk, 1/15 TEXTFILE '{0}a.txt'
+DECLARE v INTEGER STREAM fast, 1/30 TEXTFILE '{0}a.txt'
+VAR ticks = 0
+VAR hits = 0
+SELECT * STREAM ticker FROM clk
+RULE tick ON ticker WHEN 1 = 1 DO SET ?ticks = ?ticks + 1
+SELECT * STREAM merged FROM {1}
+SELECT * STREAM base FROM merged{2}
+SELECT ?ticks STREAM observed FROM base
+SELECT ?hits STREAM feedback FROM base
+RULE advance ON feedback WHEN 1 = 1 DO SET ?hits = feedback[0] + 1
+SELECT ?hits STREAM seen FROM fast
+)",
+                          std::string(kExecDir) + "/", expression, aligned ? ">2" : "");
+  if (aligned) plan += "SELECT * STREAM slow FROM mb\nRULE clear ON slow WHEN 1 = 1 DO SET ?hits = 0\n";
+
+  qTree instance;
+  ASSERT_NO_FATAL_FAILURE(compilePlan(instance, plan));
+  trace = runPlan(instance, rational<int>(2));
+  std::filesystem::remove_all(kExecDir);
+  for (const char *id : {"merged", "base", "observed", "feedback", "seen"})
+    ASSERT_TRUE(trace.contains(id)) << id;
+}
+
+}  // namespace
+
+// Pierwszy rekord obu stron ma indeks 3. Zmiana ogona z 2 na 0 przesuwa odczyt ticks
+// i pierwsza aktualizacje hits. Zapis z chwili t widac na fast dopiero w chwili t + 1/30.
+TEST(ProofOracle, firstMay_iff) {
+  Trace lhs, rhs;
+  ASSERT_NO_FATAL_FAILURE(runVarPlan("(ma>2)#(mb>1)", false, lhs));
+  ASSERT_NO_FATAL_FAILURE(runVarPlan("(ma#mb)>3", false, rhs));
+  for (const auto &[trace, tail] : {std::pair{&lhs, 2}, std::pair{&rhs, 0}}) {
+    SCOPED_TRACE(tail);
+    const auto &observed = trace->at("observed");
+    const auto &seen     = trace->at("seen");
+    ASSERT_EQ(observed.size(), static_cast<size_t>(30 - 3 - tail));
+    ASSERT_EQ(trace->at("base").size(), observed.size());
+    ASSERT_EQ(seen.size(), 60U);
+    for (int n = 3; n < 30 - tail; ++n) {
+      ASSERT_TRUE(observed.contains(n));
+      ASSERT_TRUE(trace->at("base").contains(n));
+      EXPECT_EQ(trace->at("base").at(n).time, observed.at(n).time);
+      EXPECT_EQ(observed.at(n).time, rational<int>(n + 1 + tail, 15));
+      EXPECT_EQ(observed.at(n).value, n + tail);
+    }
+    for (int k = 0; k < 60; ++k) {
+      ASSERT_TRUE(seen.contains(k));
+      EXPECT_EQ(seen.at(k).value, std::max(0, k / 2 - 3 - tail)) << k;
+    }
+  }
+  for (const auto &[n, record] : lhs.at("base")) {
+    ASSERT_TRUE(rhs.at("base").contains(n));
+    EXPECT_EQ(record.value, rhs.at("base").at(n).value) << n;
+  }
+}
+
+// Wspolny harmonogram na granicy ze stanem. Sprawdzamy tez niezalezna rekurencje,
+// aby dwie identycznie bledne realizacje zapisu nie wystarczyly do zaliczenia testu.
+TEST(ProofOracle, stateful_substitution) {
+  Trace lhs, rhs;
+  ASSERT_NO_FATAL_FAILURE(runVarPlan("(ma>2)#(mb>1)", true, lhs));
+  ASSERT_NO_FATAL_FAILURE(runVarPlan("(ma#mb)>3", true, rhs));
+  ASSERT_EQ(lhs.at("merged").begin()->second.time, rational<int>(6, 15));
+  ASSERT_EQ(rhs.at("merged").begin()->second.time, rational<int>(4, 15));
+  for (const char *id : {"base", "observed", "feedback", "seen"}) {
+    SCOPED_TRACE(id);
+    const auto &left  = lhs.at(id);
+    const auto &right = rhs.at(id);
+    ASSERT_EQ(left.size(), right.size());
+    for (const auto &[n, record] : left) {
+      ASSERT_TRUE(right.contains(n));
+      EXPECT_EQ(record.time, right.at(n).time) << n;
+      EXPECT_EQ(record.value, right.at(n).value) << n;
+    }
+  }
+  ASSERT_EQ(lhs.at("seen").size(), 60U);
+  for (const char *id : {"base", "observed", "feedback"})
+    ASSERT_EQ(lhs.at(id).size(), 25U) << id;
+  int hits = 0;
+  for (int step = 1; step <= 60; ++step) {
+    ASSERT_TRUE(lhs.at("seen").contains(step - 1));
+    EXPECT_EQ(lhs.at("seen").at(step - 1).value, hits) << step;
+    if (step >= 12 && step % 2 == 0) {
+      const int n = step / 2 - 1;
+      for (const char *id : {"base", "observed", "feedback"}) {
+        ASSERT_TRUE(lhs.at(id).contains(n));
+        EXPECT_EQ(lhs.at(id).at(n).time, rational<int>(step, 30)) << id;
+      }
+      EXPECT_EQ(lhs.at("observed").at(n).value, n);
+      EXPECT_EQ(lhs.at("feedback").at(n).value, hits);
+      ++hits;
+    }
+    if (step % 6 == 0) hits = 0;
+  }
+}
+
+namespace {
+
+// Timing z Profs/VarTail.lean: poczatek o i ogon w w slotach wezla, okres d w jednostkach siatki.
+// Odejmowanie w count jest odejmowaniem w N.
+struct VarTiming {
+  int o, w, d;
+  int slot(int n) const { return (n + 1 + w) * d - 1; }
+  int count(int k) const { return std::max(0, k / d - (o + w)); }
+  bool due(int k) const { return count(k) < count(k + 1); }
+  int firstMay(const VarTiming &writer) const { return std::max(o, (writer.o + 1 + writer.w) * writer.d / d - w); }
+};
+
+}  // namespace
+
+// Duzy stosunek okresow: state czyta ?c co 1 s, a hourtick zeruje ?c co 3600 s. Krok siatki to 1 s.
+// Zapis z chwili 3600 s jest w tym samym kroku jeszcze niewidoczny, wiec zerowanie widzi dopiero
+// rekord firstMay = 3600 w chwili 3601 s. W kroku 3600 s przyrost cnt i zerowanie clear trafiaja
+// w ten sam slot i wygrywa pozniejsza w tekscie clear (D3).
+TEST(ProofOracle, firstMay_count) {
+  constexpr int kHour  = 3600;
+  constexpr int kReads = kHour + 4;
+  std::filesystem::remove_all(kExecDir);
+  std::filesystem::create_directories(kExecDir);
+  {
+    std::ofstream fast(std::filesystem::path(kExecDir) / "fast.txt");
+    for (int n = 0; n < kReads + 2; ++n)
+      fast << n + 1 << '\n';
+    std::ofstream slow(std::filesystem::path(kExecDir) / "slow.txt");
+    for (int n = 0; n < 3; ++n)
+      slow << n + 1 << '\n';
+  }
+  const auto plan = std::format(R"(STORAGE '{0}'
+DECLARE v INTEGER STREAM fast, 1 TEXTFILE '{0}fast.txt'
+DECLARE v INTEGER STREAM slow, {1} TEXTFILE '{0}slow.txt'
+VAR c = 0
+SELECT ?c STREAM state FROM fast
+RULE cnt ON state WHEN 1 = 1 DO SET ?c = ?c + 1
+SELECT * STREAM hourtick FROM slow
+RULE clear ON hourtick WHEN 1 = 1 DO SET ?c = 0
+)",
+                                std::string(kExecDir) + "/", kHour);
+
+  qTree instance;
+  ASSERT_NO_FATAL_FAILURE(compilePlan(instance, plan));
+  const Trace trace = runPlan(instance, rational<int>(kReads));
+  std::filesystem::remove_all(kExecDir);
+  ASSERT_TRUE(trace.contains("state"));
+  ASSERT_TRUE(trace.contains("hourtick"));
+
+  const VarTiming reader{0, 0, 1};
+  const VarTiming writer{0, 0, kHour};
+  ASSERT_EQ(trace.at("hourtick").size(), 1U);
+  ASSERT_TRUE(trace.at("hourtick").contains(0));
+  EXPECT_EQ(trace.at("hourtick").at(0).time, rational<int>(writer.slot(0) + 1));
+  ASSERT_EQ(reader.firstMay(writer), kHour);
+
+  const auto &state = trace.at("state");
+  ASSERT_EQ(state.size(), static_cast<size_t>(kReads));
+  int c = 0;
+  for (int n = 0; n < kReads; ++n) {
+    SCOPED_TRACE(n);
+    ASSERT_TRUE(state.contains(n));
+    const int k = reader.slot(n);
+    EXPECT_EQ(state.at(n).time, rational<int>(k + 1));
+    EXPECT_EQ(state.at(n).value, c);
+    // firstMay_count: rekord n moze widziec zerowanie wtedy i tylko wtedy, gdy przed jego krokiem
+    // byla emisja hourtick. Tu zerowanie zawsze wpisuje 0, wiec widac to po odejsciu od c = n.
+    const bool may = reader.firstMay(writer) <= n;
+    EXPECT_EQ(may, writer.count(k) > 0);
+    EXPECT_EQ(may, state.at(n).value != n);
+    // Krok k: cnt (wczesniej w tekscie) proponuje c + 1, clear (pozniej) proponuje 0.
+    c = writer.due(k) ? 0 : c + 1;
+  }
+  EXPECT_EQ(state.at(kHour - 1).value, kHour - 1);
+  EXPECT_EQ(state.at(kHour).value, 0);
+}
+
+namespace {
+
+// Odczyty ?X w strumieniach up i down z ProofOracle.commit_order, slot po slocie. v[k] to rekord src
+// z kroku k. W slocie najpierw liczy sie up, a po nim down (FROM up). Regula r_up stoi na up, a r_down
+// na down. W tekscie r_down jest przed r_up, a w kolejnosci wykonania po niej. Poprawna semantyka:
+// oba odczyty widza stan sprzed slotu (D1), a przy zbiegu wygrywa pozniejsza w tekscie r_up (D3).
+// Flaga immediate daje down widocznosc zapisu r_up z tego samego slotu. Flaga lastExecutedWins
+// oddaje zbieg r_down jako regule wykonanej ostatnio.
+std::pair<std::vector<int>, std::vector<int>> conflictReads(const std::vector<int> &v, bool immediate, bool lastExecutedWins) {
+  std::vector<int> up, down;
+  int x = 0;
+  for (const int value : v) {
+    up.push_back(x);
+    const std::optional<int> upWrite = value > 0 ? std::optional(value) : std::nullopt;
+    down.push_back(immediate && upWrite ? *upWrite : x);
+    const int downWrite = down.back() + 1;  // r_down odpala w kazdym slocie
+    x                   = upWrite && !lastExecutedWins ? *upWrite : downWrite;
+  }
+  return {up, down};
+}
+
+}  // namespace
+
+// Kolejnosc konfliktu (D3) a kolejnosc wykonania wezlow. Pozniejsza w tekscie r_up stoi na up,
+// liczonym w slocie wczesniej, a r_down na down, liczonym pozniej. Co czwarty rekord src jest
+// dodatni i wtedy obie reguly pisza ?X w tym samym slocie. Przy natychmiastowej widocznosci zapisu
+// down widzialby wartosc r_up z biezacego slotu. Gdyby wygrywala regula wykonana ostatnio, ?X
+// roslby o 1 w kazdym slocie. Obie bledne semantyki daja inny slad niz silnik.
+TEST(ProofOracle, commit_order) {
+  constexpr int kRecords = 40;
+  std::vector<int> v;
+  for (int n = 0; n < kRecords; ++n)
+    v.push_back(n % 4 == 3 ? 50 + n : -(n % 3));
+  std::filesystem::remove_all(kExecDir);
+  std::filesystem::create_directories(kExecDir);
+  {
+    std::ofstream src(std::filesystem::path(kExecDir) / "src.txt");
+    for (const int value : v)
+      src << value << '\n';
+    src << 0 << '\n';
+  }
+  const auto plan = std::format(R"(STORAGE '{0}'
+DECLARE v INTEGER STREAM src, 1 TEXTFILE '{0}src.txt'
+VAR X = 0
+SELECT ?X, src[0] STREAM up FROM src
+SELECT ?X STREAM down FROM up
+RULE r_down ON down WHEN 1 = 1 DO SET ?X = down[0] + 1
+RULE r_up ON up WHEN up[1] > 0 DO SET ?X = up[1]
+)",
+                                std::string(kExecDir) + "/");
+
+  qTree instance;
+  ASSERT_NO_FATAL_FAILURE(compilePlan(instance, plan));
+  const Trace trace = runPlan(instance, rational<int>(kRecords));
+  std::filesystem::remove_all(kExecDir);
+
+  std::pair<std::vector<int>, std::vector<int>> engine;
+  for (const auto &[id, reads] : {std::pair{"up", &engine.first}, std::pair{"down", &engine.second}}) {
+    SCOPED_TRACE(id);
+    ASSERT_TRUE(trace.contains(id));
+    const auto &records = trace.at(id);
+    ASSERT_EQ(records.size(), static_cast<size_t>(kRecords));
+    for (int n = 0; n < kRecords; ++n) {
+      ASSERT_TRUE(records.contains(n)) << n;
+      EXPECT_EQ(records.at(n).time, rational<int>(n + 1)) << n;
+      reads->push_back(records.at(n).value);
+    }
+  }
+
+  const auto expected = conflictReads(v, false, false);
+  for (int n = 0; n < kRecords; ++n) {
+    EXPECT_EQ(engine.first[n], expected.first[n]) << "up n=" << n;
+    EXPECT_EQ(engine.second[n], expected.second[n]) << "down n=" << n;
+  }
+  EXPECT_NE(conflictReads(v, true, false), engine) << "natychmiastowa widocznosc zapisu";
+  EXPECT_NE(conflictReads(v, false, true), engine) << "wygrywa regula wykonana ostatnio";
+}
+
+namespace {
+
+// Wyrazenia FROM dajace trojki (o, w, d) z varTimings w OracleMain.lean, krok siatki 1 s. Przesuniecie
+// >k daje poczatek k i zeruje ogon, a suma ze zrodlem o dluzszym okresie daje ogon. Wszystkie trojki
+// siatki sa osiagalne, wiec zaden wiersz kVarTimingRows nie jest pominiety. Kompilator sprawdza ponizej,
+// ze wezel ma dokladnie trojke z tablicy.
+struct VarTimingPlan {
+  int o, w, d;
+  const char *from;
+};
+
+constexpr VarTimingPlan kVarTimingPlans[] = {
+    {0, 0, 1, "a"},        {0, 0, 2, "b2"},        {0, 0, 3, "b3"},        {2, 0, 1, "a>2"},
+    {1, 0, 2, "b2>1"},     {0, 2, 1, "a+b3"},      {0, 1, 2, "b2+b3"},     {1, 1, 1, "(a>1)+b2"},
+    {2, 2, 1, "(a>2)+b3"}, {1, 2, 2, "(b2>1)+b5"}, {2, 1, 3, "(b3>2)+b5"}, {0, 1, 3, "b3+b5"},
+};
+
+int varTimingPlan(int o, int w, int d) {
+  for (int i = 0; const auto &plan : kVarTimingPlans) {
+    if (plan.o == o && plan.w == w && plan.d == d) return i;
+    ++i;
+  }
+  return -1;
+}
+
+}  // namespace
+
+// Tablice Timing.slot, count, firstMay i due z Profs/VarTail.lean (OracleMain.lean). Jeden plan zawiera
+// piszacego w<i> z regula SET ?Y<i> = ?Y<i> + 1 dla kazdej trojki oraz czytelnika r<i>_<j> zmiennej ?Y<i>
+// dla kazdej pary. Rekord n czytelnika powstaje w chwili slot + 1 i widzi count zapisow, czyli emisje
+// piszacego scisle przed swoim krokiem (D1). Pierwszy rekord z niezerowa wartoscia ma indeks firstMay.
+// Emisje piszacego w krokach 0..47 sa dokladnie wartosciami due.
+TEST(ProofOracle, var_timing_table) {
+  constexpr int kPlans   = static_cast<int>(std::size(kVarTimingPlans));
+  constexpr int kHorizon = 48;
+  std::filesystem::remove_all(kExecDir);
+  std::filesystem::create_directories(kExecDir);
+  {
+    std::ofstream src(std::filesystem::path(kExecDir) / "src.txt");
+    for (int n = 0; n < 2 * kHorizon; ++n)
+      src << n + 1 << '\n';
+  }
+  std::string plan = std::format(
+      "STORAGE '{0}/'\n"
+      "DECLARE v INTEGER STREAM a, 1 TEXTFILE '{0}/src.txt'\n"
+      "DECLARE v INTEGER STREAM b2, 2 TEXTFILE '{0}/src.txt'\n"
+      "DECLARE v INTEGER STREAM b3, 3 TEXTFILE '{0}/src.txt'\n"
+      "DECLARE v INTEGER STREAM b5, 5 TEXTFILE '{0}/src.txt'\n",
+      kExecDir);
+  for (int i = 0; i < kPlans; ++i)
+    plan += std::format("VAR Y{0} = 0\nSELECT * STREAM w{0} FROM {1}\nRULE inc{0} ON w{0} WHEN 1 = 1 DO SET ?Y{0} = ?Y{0} + 1\n",
+                        i, kVarTimingPlans[i].from);
+  for (int i = 0; i < kPlans; ++i)
+    for (int j = 0; j < kPlans; ++j)
+      plan += std::format("SELECT ?Y{0} STREAM r{0}_{1} FROM {2}\n", i, j, kVarTimingPlans[j].from);
+
+  qTree instance;
+  ASSERT_NO_FATAL_FAILURE(compilePlan(instance, plan));
+  auto expectTiming = [&](const std::string &id, const VarTimingPlan &want) {
+    const auto &q = instance.getQuery(id);
+    EXPECT_EQ(q.logicalOrigin, want.o) << id;
+    EXPECT_EQ(q.startupLatency, want.w) << id;
+    EXPECT_EQ(q.rInterval, rational<int>(want.d)) << id;
+  };
+  for (int i = 0; i < kPlans; ++i) {
+    expectTiming(std::format("w{}", i), kVarTimingPlans[i]);
+    for (int j = 0; j < kPlans; ++j)
+      expectTiming(std::format("r{}_{}", i, j), kVarTimingPlans[j]);
+  }
+  ASSERT_FALSE(HasFailure());
+  const Trace trace = runPlan(instance, rational<int>(kHorizon));
+  std::filesystem::remove_all(kExecDir);
+
+  std::set<std::pair<int, int>> pairs;
+  for (const auto &row : kVarTimingRows) {
+    const int i = varTimingPlan(row.wo, row.ww, row.wd);
+    const int j = varTimingPlan(row.ro, row.rw, row.rd);
+    ASSERT_GE(i, 0) << "brak planu dla piszacego " << row.wo << "," << row.ww << "," << row.wd;
+    ASSERT_GE(j, 0) << "brak planu dla czytelnika " << row.ro << "," << row.rw << "," << row.rd;
+    pairs.emplace(i, j);
+    const std::string id = std::format("r{}_{}", i, j);
+    SCOPED_TRACE(std::format("{} n={}", id, row.n));
+    ASSERT_TRUE(trace.contains(id));
+    ASSERT_TRUE(trace.at(id).contains(row.n));
+    const auto &record = trace.at(id).at(row.n);
+    EXPECT_EQ(record.time, rational<int>(row.slot + 1));
+    EXPECT_EQ(record.value, row.count);
+    // firstMay_count: prog firstMay to pierwszy rekord, ktory widzi zapis piszacego.
+    EXPECT_EQ(row.firstMay <= row.n, row.count > 0);
+  }
+  EXPECT_EQ(pairs.size(), static_cast<size_t>(kPlans * kPlans));
+
+  std::vector<std::map<int, rational<int>>> due(kPlans);
+  for (const auto &row : kVarDueRows) {
+    const int i = varTimingPlan(row.o, row.w, row.d);
+    ASSERT_GE(i, 0) << row.o << "," << row.w << "," << row.d;
+    if (row.due >= 0) due[i][row.due] = rational<int>(row.k + 1);
+  }
+  for (int i = 0; i < kPlans; ++i) {
+    const std::string id = std::format("w{}", i);
+    SCOPED_TRACE(id);
+    ASSERT_TRUE(trace.contains(id));
+    ASSERT_FALSE(due[i].empty());
+    ASSERT_EQ(trace.at(id).size(), due[i].size());
+    for (const auto &[n, at] : due[i]) {
+      ASSERT_TRUE(trace.at(id).contains(n)) << n;
+      EXPECT_EQ(trace.at(id).at(n).time, at) << n;
+    }
   }
 }
 
