@@ -256,7 +256,7 @@ VarTail	due_iff	TEST:ProofOracle.var_timing_table
 VarTail	time_eq	TEST:ProofOracle.plan_emission_schedule
 VarTail	withStateOK_iff	POZA_ZAKRESEM:eliminacja dodatkowego warunku gotowosci strumienia stanu
 VarTail	least_with_state	TEST:ProofOracle.firstMay_iff
-VarTail	causal	POZA_ZAKRESEM:lemat o dwoch zewnetrznych historiach stanu w otwartym planie
+VarTail	causal	TEST:ProofOracle.commit_order
 VarTail	commit_congr	POZA_ZAKRESEM:lemat pomocniczy close_substitution o rownych rekordach ON
 VarTail	commit_hold	TEST:ProofOracle.stateful_substitution
 VarTail	next_causal	POZA_ZAKRESEM:lemat pomocniczy unique_run dla prefiksow historii
@@ -264,7 +264,7 @@ VarTail	stable	POZA_ZAKRESEM:lemat o przyblizeniach historii w dowodzie unique_r
 VarTail	unique_run	TEST:ProofOracle.stateful_substitution
 VarTail	snapshot	TEST:ProofOracle.firstMay_iff
 VarTail	masked_sem	POZA_ZAKRESEM:wartosci funkcji przed poczatkiem strumienia
-VarTail	open_substitution	POZA_ZAKRESEM:podstawienie przy zewnetrznej historii stanu
+VarTail	open_substitution	TEST:ProofOracle.stateful_substitution
 VarTail	close_substitution	TEST:ProofOracle.stateful_substitution
 VarTail	r1_open_frontier	TEST:ProofOracle.firstMay_iff
 VarTail	stateful_substitution	TEST:ProofOracle.stateful_substitution
