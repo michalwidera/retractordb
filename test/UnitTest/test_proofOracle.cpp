@@ -2047,6 +2047,117 @@ RULE r_up ON up WHEN up[1] > 0 DO SET ?X = up[1]
   EXPECT_NE(conflictReads(v, false, true), engine) << "wygrywa regula wykonana ostatnio";
 }
 
+namespace {
+
+// Wyrazenia FROM dajace trojki (o, w, d) z varTimings w OracleMain.lean, krok siatki 1 s. Przesuniecie
+// >k daje poczatek k i zeruje ogon, a suma ze zrodlem o dluzszym okresie daje ogon. Wszystkie trojki
+// siatki sa osiagalne, wiec zaden wiersz kVarTimingRows nie jest pominiety. Kompilator sprawdza ponizej,
+// ze wezel ma dokladnie trojke z tablicy.
+struct VarTimingPlan {
+  int o, w, d;
+  const char *from;
+};
+
+constexpr VarTimingPlan kVarTimingPlans[] = {
+    {0, 0, 1, "a"},        {0, 0, 2, "b2"},        {0, 0, 3, "b3"},        {2, 0, 1, "a>2"},
+    {1, 0, 2, "b2>1"},     {0, 2, 1, "a+b3"},      {0, 1, 2, "b2+b3"},     {1, 1, 1, "(a>1)+b2"},
+    {2, 2, 1, "(a>2)+b3"}, {1, 2, 2, "(b2>1)+b5"}, {2, 1, 3, "(b3>2)+b5"}, {0, 1, 3, "b3+b5"},
+};
+
+int varTimingPlan(int o, int w, int d) {
+  for (int i = 0; const auto &plan : kVarTimingPlans) {
+    if (plan.o == o && plan.w == w && plan.d == d) return i;
+    ++i;
+  }
+  return -1;
+}
+
+}  // namespace
+
+// Tablice Timing.slot, count, firstMay i due z Profs/VarTail.lean (OracleMain.lean). Jeden plan zawiera
+// piszacego w<i> z regula SET ?Y<i> = ?Y<i> + 1 dla kazdej trojki oraz czytelnika r<i>_<j> zmiennej ?Y<i>
+// dla kazdej pary. Rekord n czytelnika powstaje w chwili slot + 1 i widzi count zapisow, czyli emisje
+// piszacego scisle przed swoim krokiem (D1). Pierwszy rekord z niezerowa wartoscia ma indeks firstMay.
+// Emisje piszacego w krokach 0..47 sa dokladnie wartosciami due.
+TEST(ProofOracle, var_timing_table) {
+  constexpr int kPlans   = static_cast<int>(std::size(kVarTimingPlans));
+  constexpr int kHorizon = 48;
+  std::filesystem::remove_all(kExecDir);
+  std::filesystem::create_directories(kExecDir);
+  {
+    std::ofstream src(std::filesystem::path(kExecDir) / "src.txt");
+    for (int n = 0; n < 2 * kHorizon; ++n)
+      src << n + 1 << '\n';
+  }
+  std::string plan = std::format(
+      "STORAGE '{0}/'\n"
+      "DECLARE v INTEGER STREAM a, 1 TEXTFILE '{0}/src.txt'\n"
+      "DECLARE v INTEGER STREAM b2, 2 TEXTFILE '{0}/src.txt'\n"
+      "DECLARE v INTEGER STREAM b3, 3 TEXTFILE '{0}/src.txt'\n"
+      "DECLARE v INTEGER STREAM b5, 5 TEXTFILE '{0}/src.txt'\n",
+      kExecDir);
+  for (int i = 0; i < kPlans; ++i)
+    plan += std::format("VAR Y{0} = 0\nSELECT * STREAM w{0} FROM {1}\nRULE inc{0} ON w{0} WHEN 1 = 1 DO SET ?Y{0} = ?Y{0} + 1\n",
+                        i, kVarTimingPlans[i].from);
+  for (int i = 0; i < kPlans; ++i)
+    for (int j = 0; j < kPlans; ++j)
+      plan += std::format("SELECT ?Y{0} STREAM r{0}_{1} FROM {2}\n", i, j, kVarTimingPlans[j].from);
+
+  qTree instance;
+  ASSERT_NO_FATAL_FAILURE(compilePlan(instance, plan));
+  auto expectTiming = [&](const std::string &id, const VarTimingPlan &want) {
+    const auto &q = instance.getQuery(id);
+    EXPECT_EQ(q.logicalOrigin, want.o) << id;
+    EXPECT_EQ(q.startupLatency, want.w) << id;
+    EXPECT_EQ(q.rInterval, rational<int>(want.d)) << id;
+  };
+  for (int i = 0; i < kPlans; ++i) {
+    expectTiming(std::format("w{}", i), kVarTimingPlans[i]);
+    for (int j = 0; j < kPlans; ++j)
+      expectTiming(std::format("r{}_{}", i, j), kVarTimingPlans[j]);
+  }
+  ASSERT_FALSE(HasFailure());
+  const Trace trace = runPlan(instance, rational<int>(kHorizon));
+  std::filesystem::remove_all(kExecDir);
+
+  std::set<std::pair<int, int>> pairs;
+  for (const auto &row : kVarTimingRows) {
+    const int i = varTimingPlan(row.wo, row.ww, row.wd);
+    const int j = varTimingPlan(row.ro, row.rw, row.rd);
+    ASSERT_GE(i, 0) << "brak planu dla piszacego " << row.wo << "," << row.ww << "," << row.wd;
+    ASSERT_GE(j, 0) << "brak planu dla czytelnika " << row.ro << "," << row.rw << "," << row.rd;
+    pairs.emplace(i, j);
+    const std::string id = std::format("r{}_{}", i, j);
+    SCOPED_TRACE(std::format("{} n={}", id, row.n));
+    ASSERT_TRUE(trace.contains(id));
+    ASSERT_TRUE(trace.at(id).contains(row.n));
+    const auto &record = trace.at(id).at(row.n);
+    EXPECT_EQ(record.time, rational<int>(row.slot + 1));
+    EXPECT_EQ(record.value, row.count);
+    // firstMay_count: prog firstMay to pierwszy rekord, ktory widzi zapis piszacego.
+    EXPECT_EQ(row.firstMay <= row.n, row.count > 0);
+  }
+  EXPECT_EQ(pairs.size(), static_cast<size_t>(kPlans * kPlans));
+
+  std::vector<std::map<int, rational<int>>> due(kPlans);
+  for (const auto &row : kVarDueRows) {
+    const int i = varTimingPlan(row.o, row.w, row.d);
+    ASSERT_GE(i, 0) << row.o << "," << row.w << "," << row.d;
+    if (row.due >= 0) due[i][row.due] = rational<int>(row.k + 1);
+  }
+  for (int i = 0; i < kPlans; ++i) {
+    const std::string id = std::format("w{}", i);
+    SCOPED_TRACE(id);
+    ASSERT_TRUE(trace.contains(id));
+    ASSERT_FALSE(due[i].empty());
+    ASSERT_EQ(trace.at(id).size(), due[i].size());
+    for (const auto &[n, at] : due[i]) {
+      ASSERT_TRUE(trace.at(id).contains(n)) << n;
+      EXPECT_EQ(trace.at(id).at(n).time, at) << n;
+    }
+  }
+}
+
 // ===== Przepisania funkcji SOperations.hpp (Profs/EngineRules.lean, #634, krok A4) =====
 //
 // Twierdzenia <nazwa>Cpp_* mowia o przepisaniu funkcji C++ do Lean w arytmetyce sprawdzanej.

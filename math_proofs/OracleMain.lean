@@ -61,6 +61,41 @@ def affineTailRows : List String := Id.run do
           rows := rows ++ [s!"    \{{p}, {q}, {c}, {ws}, {affineTail p q c ws}},"]
   return rows
 
+/- Siatka (o, w, d) strumieni VarTail.Timing. Kazda trojka ma odpowiednik w planie RQL
+   testu ProofOracle.var_timing_table. -/
+def varTimings : List (ℕ × ℕ × ℕ) :=
+  [(0, 0, 1), (0, 0, 2), (0, 0, 3), (2, 0, 1), (1, 0, 2), (0, 2, 1), (0, 1, 2),
+   (1, 1, 1), (2, 2, 1), (1, 2, 2), (2, 1, 3), (0, 1, 3)]
+
+def varTiming (t : ℕ × ℕ × ℕ) : VarTail.Timing := ⟨t.1, t.2.1, t.2.2 - 1 + 1, Nat.succ_pos _⟩
+
+/- Dla kazdej pary piszacy i czytelnik oraz rekordow n od poczatku czytelnika: krok odczytu
+   slot n, liczba emisji piszacego przed tym krokiem i prog firstMay. -/
+def varTimingRows : List String := Id.run do
+  let mut rows := []
+  for w in varTimings do
+    for r in varTimings do
+      let writer := varTiming w
+      let reader := varTiming r
+      for i in List.range 12 do
+        let n := reader.o + i
+        let k := reader.slot n
+        rows := rows ++ [s!"    \{{writer.o}, {writer.w}, {writer.d}, {reader.o}, {reader.w}, {reader.d}, " ++
+          s!"{n}, {k}, {writer.count k}, {reader.firstMay writer}},"]
+  return rows
+
+/- due k dla krokow 0..47; -1 oznacza brak emisji. -/
+def varDueRows : List String := Id.run do
+  let mut rows := []
+  for t in varTimings do
+    let a := varTiming t
+    for k in List.range 48 do
+      let due : Int := match a.due k with
+        | some n => n
+        | none => -1
+      rows := rows ++ [s!"    \{{a.o}, {a.w}, {a.d}, {k}, {due}},"]
+  return rows
+
 def agseOriginRows : List String := Id.run do
   let mut rows := []
   for f in List.range' 1 6 do
@@ -263,6 +298,17 @@ def main : IO Unit := do
   IO.println "  int p, q, c, ws, tail;"
   IO.println "};"
   IO.println ""
+  IO.println "// VarTail: dla piszacego (wo, ww, wd) i czytelnika (ro, rw, rd) rekord n czytelnika czyta"
+  IO.println "// stan w kroku slot = reader.slot n, count = writer.count slot, firstMay = reader.firstMay writer."
+  IO.println "struct VarTimingRow {"
+  IO.println "  int wo, ww, wd, ro, rw, rd, n, slot, count, firstMay;"
+  IO.println "};"
+  IO.println ""
+  IO.println "// VarTail: due k strumienia (o, w, d); -1 to brak emisji w kroku k."
+  IO.println "struct VarDueRow {"
+  IO.println "  int o, w, d, k, due;"
+  IO.println "};"
+  IO.println ""
   IO.println "// agseOrigin F h w Os."
   IO.println "struct AgseOriginRow {"
   IO.println "  int f, h, w, os, origin;"
@@ -345,6 +391,8 @@ def main : IO Unit := do
   emitTable "AffineReadRow kAffineReadRows" affineReadRows
   emitTable "AffineTailRow kAffineTailRows" affineTailRows
   emitTable "AgseOriginRow kAgseOriginRows" agseOriginRows
+  emitTable "VarTimingRow kVarTimingRows" varTimingRows
+  emitTable "VarDueRow kVarDueRows" varDueRows
   emitTable "CppDivisionRow kCppDivisionRows" cppDivisionRows
   emitTable "CppSaturatedIndexRow kCppSaturatedIndexRows" (← IO.ofExcept cppSaturatedIndexRows)
   emitTable "CppSaturatedTailRow kCppSaturatedTailRows" cppSaturatedTailRows

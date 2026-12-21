@@ -218,6 +218,18 @@ dwie rekurencje z błędną semantyką: natychmiastową widoczność zapisu w ty
 slocie i zasadę „wygrywa reguła wykonana jako ostatnia”. Każda z nich daje inny
 ślad niż silnik.
 
+Test `var_timing_table` porównuje silnik z tablicami liczonymi w Lean przez
+`OracleMain.lean`. Tablica `kVarTimingRows` podaje `slot`, `count` i `firstMay`
+dla 144 par piszącego i czytelnika. Tablica `kVarDueRows` podaje `due` dla
+kroków 0..47. Siatka 12 trójek `(o, w, d)` obejmuje okresy 1, 2 i 3 s, pary
+podzielne i niepodzielne, równoczesne emisje oraz `o > 0` i `w > 0`. Jeden plan
+RQL zawiera dla każdej trójki piszącego z regułą `?Y = ?Y + 1`. Dla każdej pary
+zawiera też czytelnika tej zmiennej. Test sprawdza najpierw, że kompilator nadał
+węzłom trójki z tablicy. Każda trójka siatki ma swoje wyrażenie w RQL, więc żaden
+wiersz nie jest pominięty. Potem test porównuje chwilę emisji rekordu `n` ze
+`slot n + 1`, a wartość z `count`. Sprawdza też, że niezerowa wartość pojawia się
+dokładnie od `firstMay`, a emisje piszącego wypadają w krokach z `due`.
+
 Semantykę `commit` sprawdzają także testy integracyjne z wyrocznią napisaną
 niezależnie od silnika. `it_var_set-value` obejmuje odczyt stanu sprzed slotu
 (D1) i zapis `NULL` (D4). Plany `conflict_ab.rql` i `conflict_ba.rql` różnią się
