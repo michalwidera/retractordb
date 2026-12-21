@@ -235,8 +235,8 @@ class Section04Test(unittest.TestCase):
         self.assertEqual(marks(HASH, ADD), [("tail", "W = 2"), ("stamp", f"{delta} = 1/3"), ("bundle", "1")])
         self.assertEqual(marks("e:A", ADD), [("stamp", f"{delta} = 1"), ("bundle", "2")])
         self.assertEqual(marks(ADD, "o:F"), [("tail", "W = 2"), ("stamp", f"{delta} = 1/3"), ("bundle", "3")])
-        # Za `>` tylko rozbieg O = 2, dalej dziedziczenie.
-        self.assertEqual(marks("o:F", "b:F"), [("origin", "O = +2")])
+        # Za `>` rozbieg O = 2 i etykieta W = 0: ogon spada z 2 do zera (D49), dalej dziedziczenie.
+        self.assertEqual(marks("o:F", "b:F"), [("origin", "O = +2"), ("tail0", "W = 0")])
         self.assertEqual(marks("b:F", "s:F"), [])
 
     def test_sign_marks(self):
@@ -296,6 +296,17 @@ class RunupTest(unittest.TestCase):
         )
         lay = layout.layout(make(lst, rql))
         self.assertEqual([(m.kind, m.w, m.text) for m in lay.marks if m.kind == "origin"], [("origin", 64, "O = +2")])
+        # D49: spadek O do zera przy jedynym wejsciu to zwykly tor z etykieta, nie przerwa w torze.
+        self.assertEqual([(m.kind, m.w, m.text) for m in lay.marks if m.kind == "origin0"], [("origin0", 64, "O = 0")])
+
+    def test_zero_marks_only_where_value_drops(self):
+        """D49: `O = 0` i `W = 0` tylko przy spadku do zera za znakiem z jednym wejsciem."""
+        g = make(SECTION_04, SECTION_04_RQL)
+        kinds = {(s.src, s.dst): [d.kind for d in layout.decorations(g, s)] for s in g.segments}
+        self.assertEqual(kinds[("o:F", "b:F")], ["origin", "tail0"])  # W: 2 -> 0 za `>`
+        self.assertEqual(kinds[("b:F", "s:F")], [])  # dziedziczenie, bez etykiety zera
+        self.assertNotIn("tail0", kinds[(HASH, ADD)])  # dwa wejscia: dziedziczenie nieokreslone (D13)
+        self.assertEqual(layout.runup_input(g, g.segments[0]), None)  # korzen bez wejscia
 
     def test_dot_diagonal_exit_to_hash_clears_dot_ring(self):
         rql = (
