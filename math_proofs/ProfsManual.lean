@@ -8,6 +8,7 @@ import ProfsManual.ShiftMatching
 import ProfsManual.StartupBoundaries
 import ProfsManual.PlanComposition
 import ProfsManual.PlanValues
+import ProfsManual.VarTail
 import ProfsManual.EngineRules
 
 open Verso.Genre Manual
@@ -36,5 +37,7 @@ dowodem zgodności całej implementacji C++ z tym modelem.
 {include 1 ProfsManual.PlanComposition}
 
 {include 1 ProfsManual.PlanValues}
+
+{include 1 ProfsManual.VarTail}
 
 {include 1 ProfsManual.EngineRules}

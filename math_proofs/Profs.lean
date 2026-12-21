@@ -14,5 +14,6 @@ public import Profs.StartupBoundaries
 public import Profs.PlanComposition
 public import Profs.PlanInstances
 public import Profs.PlanValues
+public import Profs.VarTail
 public import Profs.CppArith
 public import Profs.EngineRules

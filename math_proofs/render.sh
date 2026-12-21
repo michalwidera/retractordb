@@ -29,7 +29,7 @@ mkdir -p build/verso/text
 python3 render_text.py build/verso/html-single/index.html \
   build/verso/text/all-proofs.txt
 
-for chapter in interleave-covering deinterleave exact-invertibility event-order sum-commutativity shift-matching startup-boundaries plan-composition plan-values engine-rules; do
+for chapter in interleave-covering deinterleave exact-invertibility event-order sum-commutativity shift-matching startup-boundaries plan-composition plan-values var-tail engine-rules; do
   python3 render_text.py "build/verso/html-multi/$chapter/index.html" \
     "build/verso/text/$chapter.txt"
 done

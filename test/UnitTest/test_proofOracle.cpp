@@ -1776,6 +1776,120 @@ TEST(ProofOracle, r1_plan_admissible) {
   }
 }
 
+namespace {
+
+// Profs/VarTail.lean. Obie strony R1 podajemy jawnie, bo przy VAR dziala straznik #626.
+// Krok siatki to 1/30 s. Zegar liczy co dwa kroki, a seen odczytuje stan w kazdym.
+// W drugiej probie przesuniecie o dwa rekordy wyrownuje chwile odczytu i zapisu.
+// Pozniejsza regula na mb zeruje licznik co szesc krokow, takze przy zbiegu z advance.
+void runVarPlan(const char *expression, bool aligned, Trace &trace) {
+  std::filesystem::remove_all(kExecDir);
+  std::filesystem::create_directories(kExecDir);
+  for (const auto [name, base] : {std::pair{"a.txt", 1000}, std::pair{"b.txt", 2000}}) {
+    std::ofstream data(std::filesystem::path(kExecDir) / name);
+    for (int n = 0; n < 80; ++n)
+      data << base + n << '\n';
+  }
+  auto plan = std::format(R"(STORAGE '{0}'
+DECLARE v INTEGER STREAM ma, 1/10 TEXTFILE '{0}a.txt'
+DECLARE v INTEGER STREAM mb, 1/5 TEXTFILE '{0}b.txt'
+DECLARE v INTEGER STREAM clk, 1/15 TEXTFILE '{0}a.txt'
+DECLARE v INTEGER STREAM fast, 1/30 TEXTFILE '{0}a.txt'
+VAR ticks = 0
+VAR hits = 0
+SELECT * STREAM ticker FROM clk
+RULE tick ON ticker WHEN 1 = 1 DO SET ?ticks = ?ticks + 1
+SELECT * STREAM merged FROM {1}
+SELECT * STREAM base FROM merged{2}
+SELECT ?ticks STREAM observed FROM base
+SELECT ?hits STREAM feedback FROM base
+RULE advance ON feedback WHEN 1 = 1 DO SET ?hits = feedback[0] + 1
+SELECT ?hits STREAM seen FROM fast
+)",
+                          std::string(kExecDir) + "/", expression, aligned ? ">2" : "");
+  if (aligned) plan += "SELECT * STREAM slow FROM mb\nRULE clear ON slow WHEN 1 = 1 DO SET ?hits = 0\n";
+
+  qTree instance;
+  ASSERT_NO_FATAL_FAILURE(compilePlan(instance, plan));
+  trace = runPlan(instance, rational<int>(2));
+  std::filesystem::remove_all(kExecDir);
+  for (const char *id : {"merged", "base", "observed", "feedback", "seen"})
+    ASSERT_TRUE(trace.contains(id)) << id;
+}
+
+}  // namespace
+
+// Pierwszy rekord obu stron ma indeks 3. Zmiana ogona z 2 na 0 przesuwa odczyt ticks
+// i pierwsza aktualizacje hits. Zapis z chwili t widac na fast dopiero w chwili t + 1/30.
+TEST(ProofOracle, firstMay_iff) {
+  Trace lhs, rhs;
+  ASSERT_NO_FATAL_FAILURE(runVarPlan("(ma>2)#(mb>1)", false, lhs));
+  ASSERT_NO_FATAL_FAILURE(runVarPlan("(ma#mb)>3", false, rhs));
+  for (const auto &[trace, tail] : {std::pair{&lhs, 2}, std::pair{&rhs, 0}}) {
+    SCOPED_TRACE(tail);
+    const auto &observed = trace->at("observed");
+    const auto &seen     = trace->at("seen");
+    ASSERT_EQ(observed.size(), static_cast<size_t>(30 - 3 - tail));
+    ASSERT_EQ(trace->at("base").size(), observed.size());
+    ASSERT_EQ(seen.size(), 60U);
+    for (int n = 3; n < 30 - tail; ++n) {
+      ASSERT_TRUE(observed.contains(n));
+      ASSERT_TRUE(trace->at("base").contains(n));
+      EXPECT_EQ(trace->at("base").at(n).time, observed.at(n).time);
+      EXPECT_EQ(observed.at(n).time, rational<int>(n + 1 + tail, 15));
+      EXPECT_EQ(observed.at(n).value, n + tail);
+    }
+    for (int k = 0; k < 60; ++k) {
+      ASSERT_TRUE(seen.contains(k));
+      EXPECT_EQ(seen.at(k).value, std::max(0, k / 2 - 3 - tail)) << k;
+    }
+  }
+  for (const auto &[n, record] : lhs.at("base")) {
+    ASSERT_TRUE(rhs.at("base").contains(n));
+    EXPECT_EQ(record.value, rhs.at("base").at(n).value) << n;
+  }
+}
+
+// Wspolny harmonogram na granicy ze stanem. Sprawdzamy tez niezalezna rekurencje,
+// aby dwie identycznie bledne realizacje zapisu nie wystarczyly do zaliczenia testu.
+TEST(ProofOracle, stateful_substitution) {
+  Trace lhs, rhs;
+  ASSERT_NO_FATAL_FAILURE(runVarPlan("(ma>2)#(mb>1)", true, lhs));
+  ASSERT_NO_FATAL_FAILURE(runVarPlan("(ma#mb)>3", true, rhs));
+  ASSERT_EQ(lhs.at("merged").begin()->second.time, rational<int>(6, 15));
+  ASSERT_EQ(rhs.at("merged").begin()->second.time, rational<int>(4, 15));
+  for (const char *id : {"base", "observed", "feedback", "seen"}) {
+    SCOPED_TRACE(id);
+    const auto &left  = lhs.at(id);
+    const auto &right = rhs.at(id);
+    ASSERT_EQ(left.size(), right.size());
+    for (const auto &[n, record] : left) {
+      ASSERT_TRUE(right.contains(n));
+      EXPECT_EQ(record.time, right.at(n).time) << n;
+      EXPECT_EQ(record.value, right.at(n).value) << n;
+    }
+  }
+  ASSERT_EQ(lhs.at("seen").size(), 60U);
+  for (const char *id : {"base", "observed", "feedback"})
+    ASSERT_EQ(lhs.at(id).size(), 25U) << id;
+  int hits = 0;
+  for (int step = 1; step <= 60; ++step) {
+    ASSERT_TRUE(lhs.at("seen").contains(step - 1));
+    EXPECT_EQ(lhs.at("seen").at(step - 1).value, hits) << step;
+    if (step >= 12 && step % 2 == 0) {
+      const int n = step / 2 - 1;
+      for (const char *id : {"base", "observed", "feedback"}) {
+        ASSERT_TRUE(lhs.at(id).contains(n));
+        EXPECT_EQ(lhs.at(id).at(n).time, rational<int>(step, 30)) << id;
+      }
+      EXPECT_EQ(lhs.at("observed").at(n).value, n);
+      EXPECT_EQ(lhs.at("feedback").at(n).value, hits);
+      ++hits;
+    }
+    if (step % 6 == 0) hits = 0;
+  }
+}
+
 // ===== Przepisania funkcji SOperations.hpp (Profs/EngineRules.lean, #634, krok A4) =====
 //
 // Twierdzenia <nazwa>Cpp_* mowia o przepisaniu funkcji C++ do Lean w arytmetyce sprawdzanej.
