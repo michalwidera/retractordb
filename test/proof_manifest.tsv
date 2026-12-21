@@ -271,3 +271,6 @@ VarTail	stateful_substitution	TEST:ProofOracle.stateful_substitution
 VarTail	tail_le_of_counts	POZA_ZAKRESEM:lemat pomocniczy o nieograniczonej liczbie emisji
 VarTail	counts_iff_tail	TEST:ProofOracle.firstMay_iff
 VarTail	aligned_iff_fixed_reads	POZA_ZAKRESEM:kryterium dla planu zamknietego, kompilator stosuje straznik #626
+VarTail	d_eq_of_interval	POZA_ZAKRESEM:lemat pomocniczy o wspolnej siatce tau
+VarTail	tm_eq	POZA_ZAKRESEM:lemat pomocniczy o rownym harmonogramie strumienia ON
+VarTail	r1_stateful_admissible	TEST:ProofOracle.stateful_substitution

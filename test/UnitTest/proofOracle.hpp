@@ -25,7 +25,7 @@ inline constexpr ProofSource kProofSources[] = {
     {"Profs/ShiftMatching.lean", "ca3784fdee89682fa1ab2a93085950c8cccc9795a5415ca429c287d4bfa88124"},
     {"Profs/StartupBoundaries.lean", "426a8051c158df7f17f84c15e990510215316d70f5e5000f5391dbadd1e439c3"},
     {"Profs/SumCommutativity.lean", "6828f636ca7ed583c17833364a5b3ce4220f9cdfa38a34da79445bbfedc3b8a4"},
-    {"Profs/VarTail.lean", "4d6945246f7e941d5342c886432199e307336e81f5b4bea88786c80029034c9a"},
+    {"Profs/VarTail.lean", "ff3dd000671de6cb6f59bf2ecf3b8f13d719f50eaae60778adec9b971879f024"},
     {"OracleMain.lean", "a567bb062c97eaa0d3923706e60a70370bcbc0a446f8c7aa19beff151a09ff9b"},
     {"lakefile.lean", "ed697a2dbed608e71c233e50ccda4655aae4cf62766ce9e252f40f49bd74cfde"},
     {"lean-toolchain", "323e130b43b532d2f87b388732db1a0687684359f919d9311da0f6fa2ddd5fc9"},

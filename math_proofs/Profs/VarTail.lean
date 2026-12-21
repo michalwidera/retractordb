@@ -506,6 +506,58 @@ theorem aligned_iff_fixed_reads (S : ℕ → Prop) (uses : ℕ → ℕ → Prop)
       (h v hv x hx r hr ht) n hn
 -- ANCHOR_END: aligned_iff_fixed_reads
 
+/-- Wspólna siatka τ: równe interwały oznaczają równe okresy. -/
+theorem d_eq_of_interval (v : ℕ) (h : (N.P v).interval = (M.P v).interval) :
+    N.d v = M.d v := by
+  have e : (N.d v : ℚ) * τ = M.d v * τ := by rw [← N.grid, ← M.grid, h]
+  exact_mod_cast mul_right_cancel₀ M.base.ne' e
+
+theorem tm_eq (v : ℕ) (hd : N.d v = M.d v) (ho : (N.P v).origin = (M.P v).origin)
+    (hw : N.W v = M.W v) : N.tm v = M.tm v := by
+  unfold tm
+  congr
+
+/-- R1 w planie z VAR i DO SET. Rdzeń przeplotu i przesunięć jest czysty (R1Shape)
+    dla każdej historii zgodnej z okazjami do zapisu, a wejścia nA i nB pasują w każdej
+    takiej historii. Projekcja, która czyta VAR za przeplotem, należy do S. Jej odczyty
+    obejmuje FixedReads, czyli zachowany ogon czytelnika każdej zapisywanej zmiennej.
+    Każdy strumień ON leży w S albo na granicy {r, nA, nB} i zachowuje okres,
+    początek i ogon. Wtedy oba przebiegi mają tę samą historię stanu, a węzły z S
+    i z granicy zachowują interwał, początek i rekordy od początku i nie wydłużają ogona. -/
+-- ANCHOR: r1_stateful_admissible
+theorem r1_stateful_admissible (init : Store β) (S : ℕ → Prop) (uses : ℕ → ℕ → Prop)
+    (nA nB sA sB r c a b i k : ℕ) (tick : ℚ)
+    (hshape : ∀ H, M.Compatible rs H →
+      R1Shape M.P N.P (M.eval H) (N.eval H) nA nB sA sB r c a b i k tick)
+    (hA : ∀ H, M.Compatible rs H → Matches M.P N.P (M.X H) (N.X H) M.W N.W nA)
+    (hB : ∀ H, M.Compatible rs H → Matches M.P N.P (M.X H) (N.X H) M.W N.W nB)
+    (hs : M.Supports (fun v _ => uses v)) (hfix : M.FixedReads N rs S uses)
+    (hsame : ∀ v, S v → N.P v = M.P v ∧ N.E v = M.E v)
+    (hsrc : ∀ v, S v → (M.P v).source = true → N.Ws v ≤ M.Ws v ∧
+      ∀ n, (M.P v).origin ≤ n → M.src v n = N.src v n)
+    (hclos : ∀ v, S v → ∀ n ij, ij ∈ (M.P v).reads n →
+      S ij.1 ∨ ij.1 = r ∨ ij.1 = nA ∨ ij.1 = nB)
+    (hon : ∀ q ∈ rs, (S q.onNode ∨ q.onNode = r ∨ q.onNode = nA ∨ q.onNode = nB) ∧
+      N.d q.onNode = M.d q.onNode ∧ (N.P q.onNode).origin = (M.P q.onNode).origin ∧
+      N.W q.onNode = M.W q.onNode)
+    (H G : History β) (hc : M.Closed rs init H) (hg : N.Closed rs init G) :
+    H = G ∧ ∀ v, (S v ∨ v = r ∨ v = nA ∨ v = nB) →
+      Matches M.P N.P (M.X H) (N.X G) M.W N.W v := by
+  have hd : ∀ v, S v → M.d v = N.d v := fun v hv =>
+    (M.d_eq_of_interval N v (by rw [(hsame v hv).1])).symm
+  have ha := (M.aligned_iff_fixed_reads N rs S uses hd).mpr hfix
+  refine M.stateful_substitution N rs init S (fun u => u = r ∨ u = nA ∨ u = nB)
+    (fun v _ => uses v) hs ha hsame hsrc hclos ?_ ?_ H G hc hg
+  · intro q hq
+    obtain ⟨hu, h1, h2, h3⟩ := hon q hq
+    exact ⟨hu, M.tm_eq N q.onNode h1 h2 h3⟩
+  · rintro A hA' u (h | h | h) <;> subst h
+    · exact M.r1_open_frontier N A nA nB sA sB u c a b i k tick (hshape A hA') (hA A hA')
+        (hB A hA')
+    · exact hA A hA'
+    · exact hB A hA'
+-- ANCHOR_END: r1_stateful_admissible
+
 end Model
 
 /- Cztery małe kontrole semantyki bufora. -/

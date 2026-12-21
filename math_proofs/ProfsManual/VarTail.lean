@@ -139,7 +139,8 @@ W tej samej historii oba odczyty dadzą tę samą wartość (`snapshot`).
 Na granicy `F` zakładamy zgodność dla każdej historii, w której zmienna
 zachowuje wartość między okazjami do zapisu (`Compatible`). Dla przeplotu
 i przesunięć wynika to z `r1_open_frontier` przy zgodnych wejściach.
-Projekcja czytająca `VAR` wymaga osobnego sprawdzenia.
+Projekcja czytająca `VAR` jest węzłem `S`, a nie częścią granicy (rozdział
+„Wniosek R1 ze stanem”).
 
 Obu planom podajemy historię pierwszego przebiegu. Lemat `snapshot` zapewnia,
 że spełnia ona warunek `Compatible`. Możemy więc zastosować twierdzenie
@@ -193,6 +194,76 @@ theorem aligned_iff_fixed_reads (S : ℕ → Prop) (uses : ℕ → ℕ → Prop)
 
 To równoważność dwóch warunków strukturalnych. Oba mogą być zbyt silne dla
 konkretnych danych, na przykład gdy warunek reguły nigdy nie zachodzi.
+
+# Wniosek R1 ze stanem
+
+Twierdzenie `stateful_substitution` zakłada zgodność granicy dla każdej
+historii zgodnej z okazjami do zapisu. Lemat `r1_open_frontier` daje ją dla
+jednej ustalonej historii. Twierdzenie `r1_stateful_admissible` składa oba
+wyniki w odpowiednik `r1_plan_admissible` dla planu z `VAR` i `DO SET`.
+
+Granicą jest węzeł przeplotu `r` wraz z wejściami `nA` i `nB`. Przesłanki są
+następujące:
+
+- `R1Shape` zachodzi w każdej zgodnej historii, czyli rdzeń przeplotu
+  i przesunięć nie czyta zmiennych;
+- wejścia `nA` i `nB` pasują w każdej zgodnej historii;
+- każdy strumień `ON` leży w `S` albo na granicy i zachowuje okres, początek
+  i ogon;
+- `FixedReads`: każdy węzeł z `S`, który czyta zmienną z regułą zapisu,
+  zachowuje ogon.
+
+Wniosek to równość historii stanu obu przebiegów i `Matches` na `S` oraz na
+granicy. Warunek `Aligned` wynika z `FixedReads` przez
+`aligned_iff_fixed_reads`. Równość okresów węzłów z `S` wynika z równości
+interwałów na wspólnej siatce τ (`d_eq_of_interval`).
+
+Projekcja, która czyta `VAR` za przeplotem, jest tu węzłem `S` objętym
+`Aligned`. Nie jest osobną przesłanką o granicy. Przepisany `SELECT` z `VAR`
+trzeba więc rozłożyć na czysty rdzeń `R1Shape` i projekcję. Projekcja leży
+w `S` i ma ten sam węzeł i tę samą funkcję wartości w obu planach. Jej ogon
+pozostaje bez zmian, jeśli czyta zmienną zapisywaną przez regułę `SET`.
+Wybór ten pozwala sprawdzić warunek odczytu porównaniem ogonów. Jawna
+przesłanka o rekordach projekcji wymagałaby z kolei rozumowania o wartościach
+`WHEN` dla każdej zgodnej historii.
+
+```anchor r1_stateful_admissible -showProofStates (module := Profs.VarTail)
+theorem r1_stateful_admissible (init : Store β) (S : ℕ → Prop) (uses : ℕ → ℕ → Prop)
+    (nA nB sA sB r c a b i k : ℕ) (tick : ℚ)
+    (hshape : ∀ H, M.Compatible rs H →
+      R1Shape M.P N.P (M.eval H) (N.eval H) nA nB sA sB r c a b i k tick)
+    (hA : ∀ H, M.Compatible rs H → Matches M.P N.P (M.X H) (N.X H) M.W N.W nA)
+    (hB : ∀ H, M.Compatible rs H → Matches M.P N.P (M.X H) (N.X H) M.W N.W nB)
+    (hs : M.Supports (fun v _ => uses v)) (hfix : M.FixedReads N rs S uses)
+    (hsame : ∀ v, S v → N.P v = M.P v ∧ N.E v = M.E v)
+    (hsrc : ∀ v, S v → (M.P v).source = true → N.Ws v ≤ M.Ws v ∧
+      ∀ n, (M.P v).origin ≤ n → M.src v n = N.src v n)
+    (hclos : ∀ v, S v → ∀ n ij, ij ∈ (M.P v).reads n →
+      S ij.1 ∨ ij.1 = r ∨ ij.1 = nA ∨ ij.1 = nB)
+    (hon : ∀ q ∈ rs, (S q.onNode ∨ q.onNode = r ∨ q.onNode = nA ∨ q.onNode = nB) ∧
+      N.d q.onNode = M.d q.onNode ∧ (N.P q.onNode).origin = (M.P q.onNode).origin ∧
+      N.W q.onNode = M.W q.onNode)
+    (H G : History β) (hc : M.Closed rs init H) (hg : N.Closed rs init G) :
+    H = G ∧ ∀ v, (S v ∨ v = r ∨ v = nA ∨ v = nB) →
+      Matches M.P N.P (M.X H) (N.X G) M.W N.W v := by
+  have hd : ∀ v, S v → M.d v = N.d v := fun v hv =>
+    (M.d_eq_of_interval N v (by rw [(hsame v hv).1])).symm
+  have ha := (M.aligned_iff_fixed_reads N rs S uses hd).mpr hfix
+  refine M.stateful_substitution N rs init S (fun u => u = r ∨ u = nA ∨ u = nB)
+    (fun v _ => uses v) hs ha hsame hsrc hclos ?_ ?_ H G hc hg
+  · intro q hq
+    obtain ⟨hu, h1, h2, h3⟩ := hon q hq
+    exact ⟨hu, M.tm_eq N q.onNode h1 h2 h3⟩
+  · rintro A hA' u (h | h | h) <;> subst h
+    · exact M.r1_open_frontier N A nA nB sA sB u c a b i k tick (hshape A hA') (hA A hA')
+        (hB A hA')
+    · exact hA A hA'
+    · exact hB A hA'
+```
+
+Twierdzenie nie mówi nic o kompilatorze. Kompilator nie stosuje R1 w żadnym
+planie z zadeklarowaną zmienną `VAR` (strażnik #626). Wynik podaje warunki,
+przy których takie przepisanie zachowałoby wartości.
 
 # Związek z silnikiem i zakres
 
