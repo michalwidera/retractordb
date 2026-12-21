@@ -210,6 +210,14 @@ co 3600 s dają próg `firstMay` równy 3600. Rekord 3599, emitowany w chwili
 widzi już 0. Zerowanie wygrało z równoczesnym przyrostem, bo reguła zerująca
 stoi później w tekście.
 
+Test `commit_order` odróżnia kolejność konfliktu od kolejności wykonania.
+Reguła późniejsza w tekście stoi na strumieniu liczonym w slocie wcześniej,
+a reguła wcześniejsza na strumieniu liczonym po nim. Oba strumienie czytają
+zmienną. Ślad silnika zgadza się z rekurencją według D1 i D3. Test liczy też
+dwie rekurencje z błędną semantyką: natychmiastową widoczność zapisu w tym samym
+slocie i zasadę „wygrywa reguła wykonana jako ostatnia”. Każda z nich daje inny
+ślad niż silnik.
+
 Semantykę `commit` sprawdzają także testy integracyjne z wyrocznią napisaną
 niezależnie od silnika. `it_var_set-value` obejmuje odczyt stanu sprzed slotu
 (D1) i zapis `NULL` (D4). Plany `conflict_ab.rql` i `conflict_ba.rql` różnią się

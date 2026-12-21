@@ -8,8 +8,10 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -1965,6 +1967,84 @@ RULE clear ON hourtick WHEN 1 = 1 DO SET ?c = 0
   }
   EXPECT_EQ(state.at(kHour - 1).value, kHour - 1);
   EXPECT_EQ(state.at(kHour).value, 0);
+}
+
+namespace {
+
+// Odczyty ?X w strumieniach up i down z ProofOracle.commit_order, slot po slocie. v[k] to rekord src
+// z kroku k. W slocie najpierw liczy sie up, a po nim down (FROM up). Regula r_up stoi na up, a r_down
+// na down. W tekscie r_down jest przed r_up, a w kolejnosci wykonania po niej. Poprawna semantyka:
+// oba odczyty widza stan sprzed slotu (D1), a przy zbiegu wygrywa pozniejsza w tekscie r_up (D3).
+// Flaga immediate daje down widocznosc zapisu r_up z tego samego slotu. Flaga lastExecutedWins
+// oddaje zbieg r_down jako regule wykonanej ostatnio.
+std::pair<std::vector<int>, std::vector<int>> conflictReads(const std::vector<int> &v, bool immediate, bool lastExecutedWins) {
+  std::vector<int> up, down;
+  int x = 0;
+  for (const int value : v) {
+    up.push_back(x);
+    const std::optional<int> upWrite = value > 0 ? std::optional(value) : std::nullopt;
+    down.push_back(immediate && upWrite ? *upWrite : x);
+    const int downWrite = down.back() + 1;  // r_down odpala w kazdym slocie
+    x                   = upWrite && !lastExecutedWins ? *upWrite : downWrite;
+  }
+  return {up, down};
+}
+
+}  // namespace
+
+// Kolejnosc konfliktu (D3) a kolejnosc wykonania wezlow. Pozniejsza w tekscie r_up stoi na up,
+// liczonym w slocie wczesniej, a r_down na down, liczonym pozniej. Co czwarty rekord src jest
+// dodatni i wtedy obie reguly pisza ?X w tym samym slocie. Przy natychmiastowej widocznosci zapisu
+// down widzialby wartosc r_up z biezacego slotu. Gdyby wygrywala regula wykonana ostatnio, ?X
+// roslby o 1 w kazdym slocie. Obie bledne semantyki daja inny slad niz silnik.
+TEST(ProofOracle, commit_order) {
+  constexpr int kRecords = 40;
+  std::vector<int> v;
+  for (int n = 0; n < kRecords; ++n)
+    v.push_back(n % 4 == 3 ? 50 + n : -(n % 3));
+  std::filesystem::remove_all(kExecDir);
+  std::filesystem::create_directories(kExecDir);
+  {
+    std::ofstream src(std::filesystem::path(kExecDir) / "src.txt");
+    for (const int value : v)
+      src << value << '\n';
+    src << 0 << '\n';
+  }
+  const auto plan = std::format(R"(STORAGE '{0}'
+DECLARE v INTEGER STREAM src, 1 TEXTFILE '{0}src.txt'
+VAR X = 0
+SELECT ?X, src[0] STREAM up FROM src
+SELECT ?X STREAM down FROM up
+RULE r_down ON down WHEN 1 = 1 DO SET ?X = down[0] + 1
+RULE r_up ON up WHEN up[1] > 0 DO SET ?X = up[1]
+)",
+                                std::string(kExecDir) + "/");
+
+  qTree instance;
+  ASSERT_NO_FATAL_FAILURE(compilePlan(instance, plan));
+  const Trace trace = runPlan(instance, rational<int>(kRecords));
+  std::filesystem::remove_all(kExecDir);
+
+  std::pair<std::vector<int>, std::vector<int>> engine;
+  for (const auto &[id, reads] : {std::pair{"up", &engine.first}, std::pair{"down", &engine.second}}) {
+    SCOPED_TRACE(id);
+    ASSERT_TRUE(trace.contains(id));
+    const auto &records = trace.at(id);
+    ASSERT_EQ(records.size(), static_cast<size_t>(kRecords));
+    for (int n = 0; n < kRecords; ++n) {
+      ASSERT_TRUE(records.contains(n)) << n;
+      EXPECT_EQ(records.at(n).time, rational<int>(n + 1)) << n;
+      reads->push_back(records.at(n).value);
+    }
+  }
+
+  const auto expected = conflictReads(v, false, false);
+  for (int n = 0; n < kRecords; ++n) {
+    EXPECT_EQ(engine.first[n], expected.first[n]) << "up n=" << n;
+    EXPECT_EQ(engine.second[n], expected.second[n]) << "down n=" << n;
+  }
+  EXPECT_NE(conflictReads(v, true, false), engine) << "natychmiastowa widocznosc zapisu";
+  EXPECT_NE(conflictReads(v, false, true), engine) << "wygrywa regula wykonana ostatnio";
 }
 
 // ===== Przepisania funkcji SOperations.hpp (Profs/EngineRules.lean, #634, krok A4) =====
