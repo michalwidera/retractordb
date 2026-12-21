@@ -38,7 +38,7 @@ As of 2026-12-14. The "Ships in" column states whether the component is included
 | Tests | `gtest/1.18.0` (and `1.17.0` in CI image cache), `pytest` | `BSD-3-Clause`, `MIT` | no | yes |
 | Development tools | `cmakelang`, Valgrind, cppcheck, ccache, GDB, ShellCheck, lcov | `GPL-3.0`, `GPL-2.0-or-later`, `GPL-3.0-or-later`, `GPL-3.0-or-later`, `GPL-3.0-or-later`, `GPL-3.0-or-later`, `GPL-2.0-or-later` | no: standalone programs | yes, do not touch project code |
 | Development tools | mold, clang-format and clang-tidy, gcovr, ripgrep, Graphviz | `MIT`, `Apache-2.0 WITH LLVM-exception`, `BSD-3-Clause`, `MIT OR Unlicense`, `EPL-1.0` | no: standalone programs | yes |
-| Lean proofs | Lean 4 v4.36.0, Mathlib, Batteries, Aesop, Qq, ProofWidgets, Plausible, LeanSearchClient, importGraph, Verso, SubVerso, illuminate | `Apache-2.0` | no: fetched by `lake` | yes |
+| Lean proofs | Lean 4 v4.37.0, Mathlib, Batteries, Aesop, Qq, ProofWidgets, Plausible, LeanSearchClient, importGraph, Verso, SubVerso, illuminate | `Apache-2.0` | no: fetched by `lake` | yes |
 | Lean proofs | `Cli`, `MD4Lean` | `MIT` | no: fetched by `lake` | yes |
 | CI image | `micwide/buildenv-retractordb` on Docker Hub: Debian trixie with the tools from this table and Conan cache | Debian package licenses, including GPL | public image | out of scope, see below |
 
