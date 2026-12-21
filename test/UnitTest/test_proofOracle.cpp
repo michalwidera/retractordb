@@ -1890,6 +1890,83 @@ TEST(ProofOracle, stateful_substitution) {
   }
 }
 
+namespace {
+
+// Timing z Profs/VarTail.lean: poczatek o i ogon w w slotach wezla, okres d w jednostkach siatki.
+// Odejmowanie w count jest odejmowaniem w N.
+struct VarTiming {
+  int o, w, d;
+  int slot(int n) const { return (n + 1 + w) * d - 1; }
+  int count(int k) const { return std::max(0, k / d - (o + w)); }
+  bool due(int k) const { return count(k) < count(k + 1); }
+  int firstMay(const VarTiming &writer) const { return std::max(o, (writer.o + 1 + writer.w) * writer.d / d - w); }
+};
+
+}  // namespace
+
+// Duzy stosunek okresow: state czyta ?c co 1 s, a hourtick zeruje ?c co 3600 s. Krok siatki to 1 s.
+// Zapis z chwili 3600 s jest w tym samym kroku jeszcze niewidoczny, wiec zerowanie widzi dopiero
+// rekord firstMay = 3600 w chwili 3601 s. W kroku 3600 s przyrost cnt i zerowanie clear trafiaja
+// w ten sam slot i wygrywa pozniejsza w tekscie clear (D3).
+TEST(ProofOracle, firstMay_count) {
+  constexpr int kHour  = 3600;
+  constexpr int kReads = kHour + 4;
+  std::filesystem::remove_all(kExecDir);
+  std::filesystem::create_directories(kExecDir);
+  {
+    std::ofstream fast(std::filesystem::path(kExecDir) / "fast.txt");
+    for (int n = 0; n < kReads + 2; ++n)
+      fast << n + 1 << '\n';
+    std::ofstream slow(std::filesystem::path(kExecDir) / "slow.txt");
+    for (int n = 0; n < 3; ++n)
+      slow << n + 1 << '\n';
+  }
+  const auto plan = std::format(R"(STORAGE '{0}'
+DECLARE v INTEGER STREAM fast, 1 TEXTFILE '{0}fast.txt'
+DECLARE v INTEGER STREAM slow, {1} TEXTFILE '{0}slow.txt'
+VAR c = 0
+SELECT ?c STREAM state FROM fast
+RULE cnt ON state WHEN 1 = 1 DO SET ?c = ?c + 1
+SELECT * STREAM hourtick FROM slow
+RULE clear ON hourtick WHEN 1 = 1 DO SET ?c = 0
+)",
+                                std::string(kExecDir) + "/", kHour);
+
+  qTree instance;
+  ASSERT_NO_FATAL_FAILURE(compilePlan(instance, plan));
+  const Trace trace = runPlan(instance, rational<int>(kReads));
+  std::filesystem::remove_all(kExecDir);
+  ASSERT_TRUE(trace.contains("state"));
+  ASSERT_TRUE(trace.contains("hourtick"));
+
+  const VarTiming reader{0, 0, 1};
+  const VarTiming writer{0, 0, kHour};
+  ASSERT_EQ(trace.at("hourtick").size(), 1U);
+  ASSERT_TRUE(trace.at("hourtick").contains(0));
+  EXPECT_EQ(trace.at("hourtick").at(0).time, rational<int>(writer.slot(0) + 1));
+  ASSERT_EQ(reader.firstMay(writer), kHour);
+
+  const auto &state = trace.at("state");
+  ASSERT_EQ(state.size(), static_cast<size_t>(kReads));
+  int c = 0;
+  for (int n = 0; n < kReads; ++n) {
+    SCOPED_TRACE(n);
+    ASSERT_TRUE(state.contains(n));
+    const int k = reader.slot(n);
+    EXPECT_EQ(state.at(n).time, rational<int>(k + 1));
+    EXPECT_EQ(state.at(n).value, c);
+    // firstMay_count: rekord n moze widziec zerowanie wtedy i tylko wtedy, gdy przed jego krokiem
+    // byla emisja hourtick. Tu zerowanie zawsze wpisuje 0, wiec widac to po odejsciu od c = n.
+    const bool may = reader.firstMay(writer) <= n;
+    EXPECT_EQ(may, writer.count(k) > 0);
+    EXPECT_EQ(may, state.at(n).value != n);
+    // Krok k: cnt (wczesniej w tekscie) proponuje c + 1, clear (pozniej) proponuje 0.
+    c = writer.due(k) ? 0 : c + 1;
+  }
+  EXPECT_EQ(state.at(kHour - 1).value, kHour - 1);
+  EXPECT_EQ(state.at(kHour).value, 0);
+}
+
 // ===== Przepisania funkcji SOperations.hpp (Profs/EngineRules.lean, #634, krok A4) =====
 //
 // Twierdzenia <nazwa>Cpp_* mowia o przepisaniu funkcji C++ do Lean w arytmetyce sprawdzanej.

@@ -251,7 +251,7 @@ VarTail	slot_succ	POZA_ZAKRESEM:zmiana numeracji slotow w modelu
 VarTail	ready	POZA_ZAKRESEM:pomocniczy strumien stanu sprzed slotu
 VarTail	before_iff	TEST:ProofOracle.firstMay_iff
 VarTail	firstMay_iff	TEST:ProofOracle.firstMay_iff
-VarTail	firstMay_count	TEST:ProofOracle.firstMay_iff
+VarTail	firstMay_count	TEST:ProofOracle.firstMay_count
 VarTail	due_iff	TEST:ProofOracle.firstMay_iff
 VarTail	time_eq	TEST:ProofOracle.plan_emission_schedule
 VarTail	withStateOK_iff	POZA_ZAKRESEM:eliminacja dodatkowego warunku gotowosci strumienia stanu
@@ -269,5 +269,5 @@ VarTail	close_substitution	TEST:ProofOracle.stateful_substitution
 VarTail	r1_open_frontier	TEST:ProofOracle.firstMay_iff
 VarTail	stateful_substitution	TEST:ProofOracle.stateful_substitution
 VarTail	tail_le_of_counts	POZA_ZAKRESEM:lemat pomocniczy o nieograniczonej liczbie emisji
-VarTail	counts_iff_tail	POZA_ZAKRESEM:rownosc liczby okazji do zapisu na nieskonczonym sufiksie
+VarTail	counts_iff_tail	TEST:ProofOracle.firstMay_iff
 VarTail	aligned_iff_fixed_reads	POZA_ZAKRESEM:kryterium dla planu zamknietego, kompilator stosuje straznik #626

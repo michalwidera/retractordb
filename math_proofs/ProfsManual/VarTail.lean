@@ -46,6 +46,11 @@ Lemat `Timing.ready` gwarantuje, że próbka jest zawsze dostępna. Odczyt
 zmiennej nie opóźnia początku strumienia. Twierdzenie `least_with_state`
 potwierdza, że najmniejszy ogon wyznaczony dla danych nadal wystarcza.
 
+`Timing.ready`, `withStateOK_iff` i `least_with_state` wynikają z przyjętej
+konwencji. Strumień stanu ma początek 0, ogon 0 i okres `τ`, więc jego próbka
+jest gotowa w każdym kroku. Te wyniki pokazują, że konwencja nie dokłada
+warunków do reguł początku i ogona. Nie opisują zachowania silnika.
+
 # Pierwszy widoczny zapis
 
 Dla strumienia `writer`, na którym działa reguła, `writer.count k` liczy
@@ -198,6 +203,20 @@ Obie strony R1 zapisano jawnie w dwóch testach z zestawu `ProofOracle`.
 - `stateful_substitution` dodaje przesunięcie `>2` po obu stronach R1. Oba
   strumienie mają teraz początek 5 i ogon 0. Test porównuje rekordy i chwile
   emisji oraz sprawdza sprzężenie zwrotne z późniejszą regułą zerującą licznik.
+
+Test `firstMay_count` sprawdza duży stosunek okresów. Odczyt co 1 s i zerowanie
+co 3600 s dają próg `firstMay` równy 3600. Rekord 3599, emitowany w chwili
+3600 s, widzi jeszcze licznik sprzed zerowania. Rekord 3600 w chwili 3601 s
+widzi już 0. Zerowanie wygrało z równoczesnym przyrostem, bo reguła zerująca
+stoi później w tekście.
+
+Semantykę `commit` sprawdzają także testy integracyjne z wyrocznią napisaną
+niezależnie od silnika. `it_var_set-value` obejmuje odczyt stanu sprzed slotu
+(D1) i zapis `NULL` (D4). Plany `conflict_ab.rql` i `conflict_ba.rql` różnią się
+tylko kolejnością reguł w tekście. W `conflict_ab.rql` wygrywa reguła późniejsza
+w tekście, choć jej węzeł liczy się w planie wcześniej. Test odróżnia więc
+kolejność tekstu od kolejności wykonania węzłów (D3). Konflikty zapisu
+w dłuższych scenariuszach sprawdzają `it_var_corpus-uc15` i `it_var_corpus-uc16`.
 
 Model obejmuje udane sloty planu startowego. Dołączenie reguły ad hoc może
 dodać zapis na wcześniej nieobserwowanym strumieniu. Z tego powodu twierdzenie
