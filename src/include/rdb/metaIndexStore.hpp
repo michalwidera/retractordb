@@ -31,7 +31,10 @@ namespace rdb {
 ///   jak dotychczasowy wariant metaData dla źródeł deklarowanych,
 /// - [metaindexstore.meta-index-store.5~1] udostępniać abandon() odłączające magazyn od pliku - dalsze operacje stają się no-opem;
 ///   używane przez metaData przed usunięciem pliku dysponowalnego magazynu, żeby destruktor
-///   nie odtworzył go ponownie.
+///   nie odtworzył go ponownie,
+/// - [metaindexstore.meta-index-store.6~1] przy niepełnym nagłówku lub ostatnim wpisie (ślad przerwanego zapisu) odczytać pełne wpisy
+///   bez zmiany pliku, a przy pierwszym dopisaniu lub nadpisaniu podmienić plik na komplet wpisów z cache bez tej resztki;
+///   nieudaną podmianę ponawiać przy następnym zapisie.
 /// @note saveHeader(), appendEntry() i overwriteLast() nie zwracają potwierdzenia I/O; błędy zapisu
 ///       nie są propagowane, więc po awarii I/O cache może odbiegać od pliku.
 class MetaIndexStore {
@@ -72,6 +75,7 @@ class MetaIndexStore {
   size_t entrySize_;
   mutable std::vector<IndexRecord> entriesCache_;
   mutable bool cacheValid_{false};
+  mutable bool tornTail_{false};  ///< plik kończy się niepełnym nagłówkiem lub wpisem - zob. appendEntry()
   mutable std::optional<Error> initializationError_;
 };
 

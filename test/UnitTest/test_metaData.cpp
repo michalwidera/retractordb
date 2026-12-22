@@ -14,6 +14,8 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
+#include <vector>
 
 struct MetaTestFixture : public ::testing::Test {
   const std::string metaFile = "test_metaData.meta";
@@ -21,7 +23,7 @@ struct MetaTestFixture : public ::testing::Test {
 };
 
 TEST_F(MetaTestFixture, header_lazy_tail_and_gap_have_exact_bytes_after_reopen) {
-  // covers: metadata.meta-data.4~1, metadata.meta-data.5~1, metadata.meta-data.6~1, metadata.meta-data.7~1
+  // covers: metadata.meta-data.4~1, metadata.meta-data.5~2, metadata.meta-data.6~1, metadata.meta-data.7~1
   // covers: metadata.meta-data.8~1, metadata.meta-data.11~1, metadata.meta-data.13~1, metadata.meta-data.16~1
   // covers: metadata.meta-data.17~1, metadata.disk-tail-state.2~1, metadata.disk-tail-state.3~1, metadata.disk-tail-state.4~1
   // covers: metadata.disk-tail-state.5~1
@@ -62,11 +64,10 @@ TEST_F(MetaTestFixture, header_lazy_tail_and_gap_have_exact_bytes_after_reopen) 
   }
   appendFrame(false, 1, 1);
   EXPECT_EQ(bytes(), expected);
-  const std::string committed = expected.substr(0, expected.size() - (1 + 2 * sizeof(size_t) + 1));
   {
     rdb::metaData reopened(descriptor, metaFile);
     ASSERT_FALSE(reopened.initializationError());
-    EXPECT_EQ(bytes(), committed) << "ostatni segment nie-gap wraca do pamieci i znika z pliku";
+    EXPECT_EQ(bytes(), expected) << "otwarcie musi zachować także ostatni segment";
     EXPECT_EQ(reopened.totalRecords(), 4U);
     EXPECT_EQ(reopened.getNullBitset(0), a);
     EXPECT_EQ(reopened.getNullBitset(1), a);
@@ -76,7 +77,62 @@ TEST_F(MetaTestFixture, header_lazy_tail_and_gap_have_exact_bytes_after_reopen) 
     EXPECT_FALSE(reopened.isGapBefore(0));
     EXPECT_EQ(reopened.nullBitsetFor(4), (std::vector<bool>{false, false}));
   }
-  EXPECT_EQ(bytes(), expected) << "zamkniecie utrwala segment z pamieci";
+  EXPECT_EQ(bytes(), expected) << "zamknięcie bez zmian nie dopisuje ostatniego segmentu";
+}
+
+TEST_F(MetaTestFixture, reopen_extends_last_run_once_and_never_across_a_gap) {
+  // covers: metadata.meta-data.5~2, metadata.meta-data.16~1
+  const rdb::Descriptor descriptor{{"a", 4, 1, rdb::INTEGER}};
+  {
+    rdb::metaData meta(descriptor, metaFile);
+    meta.onRecordAppended({true});
+  }
+  {
+    rdb::metaData meta(descriptor, metaFile);
+    meta.onRecordAppended({true});
+    const auto pending = meta.segments();
+    ASSERT_EQ(pending.size(), 1U);
+    EXPECT_EQ(pending.front().recordCount, 2U);
+    EXPECT_EQ(meta.totalRecords(), 2U);
+    meta.onRecordAppended({false});
+    meta.onTransmissionGap(7);
+  }
+  {
+    rdb::metaData meta(descriptor, metaFile);
+    meta.onRecordAppended({false});
+  }
+  rdb::metaData meta(descriptor, metaFile);
+  const auto entries = meta.segments();
+  ASSERT_EQ(entries.size(), 4U);
+  EXPECT_EQ(meta.totalRecords(), 4U);
+  EXPECT_EQ(entries[0].recordCount, 2U);
+  EXPECT_EQ(entries[1].recordCount, 1U);
+  EXPECT_TRUE(entries[2].isGap);
+  EXPECT_EQ(entries[2].recordCount, 7U);
+  EXPECT_EQ(entries[3].recordCount, 1U);
+  EXPECT_TRUE(meta.isGapBefore(3));
+  EXPECT_EQ(meta.getNullBitset(1), std::vector<bool>{true});
+  EXPECT_EQ(meta.getNullBitset(2), std::vector<bool>{false});
+  EXPECT_EQ(meta.getNullBitset(3), std::vector<bool>{false});
+}
+
+TEST_F(MetaTestFixture, reopen_then_edit_and_extend_last_run) {
+  // covers: metadata.meta-data.2~1, metadata.meta-data.5~2
+  const rdb::Descriptor descriptor{{"a", 4, 1, rdb::INTEGER}};
+  {
+    rdb::metaData meta(descriptor, metaFile);
+    meta.onRecordAppended({true});
+  }
+  {
+    rdb::metaData meta(descriptor, metaFile);
+    ASSERT_RDB_OK(meta.onRecordModified(0, {false}));
+    meta.onRecordAppended({false});
+  }
+  rdb::metaData reopened(descriptor, metaFile);
+  const auto entries = reopened.segments();
+  ASSERT_EQ(entries.size(), 1U);
+  EXPECT_EQ(entries.front().recordCount, 2U);
+  EXPECT_EQ(entries.front().nullBitset, std::vector<bool>{false});
 }
 
 TEST_F(MetaTestFixture, reset_keeps_gap_detection_but_discards_tail_and_pending_gap) {
@@ -256,7 +312,7 @@ TEST_F(MetaTestFixture, otwarcie_uszkodzonego_meta_zwraca_blad_io) {
 // record has already been committed to disk by a pattern change.
 
 TEST_F(MetaTestFixture, test_modify_committed_entry_on_disk) {
-  // covers: metadata.meta-data.2~1, metadata.meta-data.5~1
+  // covers: metadata.meta-data.2~1, metadata.meta-data.5~2
   rdb::Descriptor descriptor;
   descriptor.append({{"x", 4, 0, rdb::INTEGER}});
 
@@ -308,8 +364,9 @@ TEST_F(MetaTestFixture, nieudana_podmiana_meta_wraca_bledem_io) {
   std::filesystem::remove_all(metaFile);
 }
 
-// Ta sama awaria przy wczytaniu: loadIndex() podmienia plik, gdy ostatni wpis nie jest luka.
-TEST_F(MetaTestFixture, nieudana_podmiana_przy_wczytaniu_jest_bledem_inicjalizacji) {
+// #696: zajęta ścieżka .tmp blokuje zmianę zatwierdzonego segmentu, ale nie odczyt indeksu.
+TEST_F(MetaTestFixture, otwarcie_nie_wymaga_podmiany_indeksu) {
+  // covers: metadata.meta-data.5~2
   rdb::Descriptor descriptor;
   descriptor.append({{"x", 4, 0, rdb::INTEGER}});
   {
@@ -323,12 +380,190 @@ TEST_F(MetaTestFixture, nieudana_podmiana_przy_wczytaniu_jest_bledem_inicjalizac
   std::ofstream(tmp + "/blocker").put('x');
   {
     rdb::metaData meta(descriptor, metaFile);
-    ASSERT_TRUE(meta.initializationError().has_value());
-    EXPECT_EQ(meta.initializationError()->code(), rdb::Errc::IO);
-    EXPECT_TRUE(meta.initializationError()->message().contains(tmp));
-  }  // odpiety plik: destruktor nie dopisuje wpisu drugi raz
+    EXPECT_FALSE(meta.initializationError());
+    EXPECT_EQ(std::filesystem::file_size(metaFile), before);
+    EXPECT_EQ(meta.nullBitsetFor(0), std::vector<bool>{true});
+    EXPECT_RDB_ERROR(meta.onRecordModified(0, {false}), rdb::Errc::IO, tmp);
+    EXPECT_EQ(meta.nullBitsetFor(0), std::vector<bool>{true});
+  }
   EXPECT_EQ(std::filesystem::file_size(metaFile), before);
   std::filesystem::remove_all(tmp);
+}
+
+// ── Niepelna koncowka pliku (#696) ──────────────────────────────────
+//
+// Zapis przerwany w polowie (pelny dysk, zanik zasilania) zostawia w `.meta` poczatek wpisu albo
+// naglowka. Otwarcie ma go nie ruszac, a dopisanie za nim przesuneloby wszystkie nastepne wpisy.
+// Wzorcem jest indeks bez koncowki po tych samych operacjach: pliki maja byc rowne co do bajtu.
+
+struct TornMetaFixture : public ::testing::Test {
+  const rdb::Descriptor descriptor{{"a", 4, 1, rdb::INTEGER}};
+  const std::string tornFile      = "test_metaData_torn.meta";
+  const std::string controlFile   = "test_metaData_control.meta";
+  static constexpr size_t kHeader = sizeof(int64_t);
+  static constexpr size_t kEntry  = sizeof(uint8_t) + (2 * sizeof(size_t)) + 1;
+
+  void clean() const {
+    for (const auto &file : {tornFile, controlFile}) {
+      std::filesystem::remove_all(file);
+      std::filesystem::remove_all(file + ".tmp");
+    }
+  }
+  void SetUp() override { clean(); }
+  void TearDown() override { clean(); }
+
+  static std::string bytes(const std::string &file) {
+    std::ifstream input(file, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+  }
+  static void put(const std::string &file, const std::string &content) {
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << content;
+  }
+  // Rekordy 0-2: NULL, NULL, wartosc; opcjonalnie przerwa na koncu.
+  std::string intactIndex(const bool endsWithGap) const {
+    clean();
+    {
+      rdb::metaData meta(descriptor, controlFile);
+      for (const bool isNull : {true, true, false})
+        meta.onRecordAppended({isNull});
+      if (endsWithGap) meta.onTransmissionGap(5);
+    }
+    return bytes(controlFile);
+  }
+  // Poczatek kolejnego, prawidlowego wpisu.
+  static std::string tornEntry(const size_t length) {
+    const auto entry = rdb::IndexRecord{.nullBitset = {true}, .recordCount = 9}.serialize();
+    return {reinterpret_cast<const char *>(entry.data()), length};
+  }
+};
+
+TEST_F(TornMetaFixture, otwarcie_czyta_pelne_wpisy_i_nie_zmienia_pliku) {
+  // covers: metadata.meta-data.5~2, metaindexstore.meta-index-store.6~1
+  for (const bool endsWithGap : {false, true}) {
+    const std::string intact = intactIndex(endsWithGap);
+    ASSERT_EQ(intact.size(), kHeader + ((endsWithGap ? 3 : 2) * kEntry));
+    for (size_t length = 1; length < kEntry; ++length) {
+      SCOPED_TRACE(testing::Message() << "przerwa na koncu: " << endsWithGap << ", koncowka: " << length << " B");
+      const std::string torn = intact + tornEntry(length);
+      put(tornFile, torn);
+      {
+        const rdb::metaData meta(descriptor, tornFile);
+        ASSERT_FALSE(meta.initializationError());
+        EXPECT_EQ(meta.segments().size(), endsWithGap ? 3U : 2U);
+        EXPECT_EQ(meta.totalRecords(), 3U);
+        EXPECT_EQ(meta.nullBitsetFor(1), std::vector<bool>{true});
+        EXPECT_EQ(meta.nullBitsetFor(2), std::vector<bool>{false});
+        EXPECT_EQ(meta.isGapBefore(3), endsWithGap);
+      }
+      EXPECT_EQ(bytes(tornFile), torn);
+    }
+  }
+}
+
+TEST_F(TornMetaFixture, pierwszy_zapis_usuwa_koncowke) {
+  // covers: metadata.meta-data.2~1, metadata.meta-data.16~1, metaindexstore.meta-index-store.6~1
+  using Operation = void (*)(rdb::metaData &);
+  const std::vector<std::pair<const char *, Operation>> operations{
+      {"ten sam wzorzec", [](rdb::metaData &m) { m.onRecordAppended({false}); }},
+      {"inny wzorzec", [](rdb::metaData &m) { m.onRecordAppended({true}); }},
+      {"kazdy rekord z flush",
+       [](rdb::metaData &m) {
+         for (const bool isNull : {false, true, true, false}) {
+           m.onRecordAppended({isNull});
+           m.flushCurrentEntry();
+         }
+       }},
+      {"przerwa", [](rdb::metaData &m) { m.onTransmissionGap(4); }},
+      {"korekta rekordu", [](rdb::metaData &m) { ASSERT_RDB_OK(m.onRecordModified(0, {false})); }},
+      {"purge i dopisanie",
+       [](rdb::metaData &m) {
+         m.reset();
+         m.onRecordAppended({true});
+       }},
+  };
+  for (const bool endsWithGap : {false, true}) {
+    const std::string intact = intactIndex(endsWithGap);
+    for (const auto &[name, operation] : operations) {
+      for (size_t length = 1; length < kEntry; ++length) {
+        SCOPED_TRACE(testing::Message() << name << ", przerwa na koncu: " << endsWithGap << ", koncowka: " << length << " B");
+        put(controlFile, intact);
+        put(tornFile, intact + tornEntry(length));
+        for (const auto &file : {controlFile, tornFile}) {
+          rdb::metaData meta(descriptor, file);
+          operation(meta);
+        }
+        ASSERT_EQ(bytes(tornFile), bytes(controlFile));
+        EXPECT_NE(bytes(tornFile), intact) << "operacja musi zmienic indeks, inaczej niczego nie sprawdza";
+      }
+    }
+  }
+}
+
+TEST_F(TornMetaFixture, niepelny_naglowek_wraca_przy_pierwszym_zapisie) {
+  // covers: metaindexstore.meta-index-store.6~1
+  {
+    rdb::metaData meta(descriptor, controlFile);
+    meta.onRecordAppended({true});
+  }
+  for (size_t length = 0; length < kHeader; ++length) {
+    SCOPED_TRACE(length);
+    const std::string torn(length, '\0');
+    put(tornFile, torn);
+    {
+      rdb::metaData meta(descriptor, tornFile);
+      EXPECT_TRUE(meta.isEmpty());
+      EXPECT_EQ(bytes(tornFile), torn);
+      meta.onRecordAppended({true});
+    }
+    EXPECT_EQ(bytes(tornFile), bytes(controlFile));
+  }
+}
+
+// Podmiana pliku tez moze sie nie udac (dysk nadal pelny). Indeks w pamieci liczy wtedy dalej, plik zostaje
+// bez zmian, a nastepny zapis odtwarza komplet razem z wpisami z nieudanych prob.
+TEST_F(TornMetaFixture, nieudana_podmiana_jest_ponawiana_z_kompletem_wpisow) {
+  // covers: metaindexstore.meta-index-store.6~1
+  const std::string intact = intactIndex(false);
+  const std::string torn   = intact + tornEntry(3);
+  put(tornFile, torn);
+  std::filesystem::create_directory(tornFile + ".tmp");
+
+  const auto append = [](rdb::metaData &meta, const bool isNull) {
+    meta.onRecordAppended({isNull});
+    meta.flushCurrentEntry();
+  };
+  {
+    rdb::metaData meta(descriptor, tornFile);
+    append(meta, false);  // nadpisanie ostatniego wpisu
+    append(meta, true);   // nowy wpis
+    EXPECT_EQ(bytes(tornFile), torn);
+    EXPECT_EQ(meta.totalRecords(), 5U);
+    EXPECT_EQ(meta.nullBitsetFor(3), std::vector<bool>{false});
+    EXPECT_EQ(meta.nullBitsetFor(4), std::vector<bool>{true});
+    std::filesystem::remove(tornFile + ".tmp");
+    append(meta, false);
+  }
+  {
+    rdb::metaData control(descriptor, controlFile);
+    for (const bool isNull : {false, true, false})
+      append(control, isNull);
+  }
+  EXPECT_EQ(bytes(tornFile), bytes(controlFile));
+}
+
+TEST_F(TornMetaFixture, uszkodzony_wpis_przed_koncowka_nadal_jest_odmowa) {
+  // covers: metadata.meta-data.5~2
+  std::string corrupt                      = intactIndex(false) + tornEntry(3);
+  corrupt[kHeader + kBitsetSizeOffset + 1] = '\x7f';
+  put(tornFile, corrupt);
+  {
+    rdb::metaData meta(descriptor, tornFile);
+    ASSERT_TRUE(meta.initializationError().has_value());
+    EXPECT_EQ(meta.initializationError()->code(), rdb::Errc::IO);
+    meta.onRecordAppended({true});
+    meta.flushCurrentEntry();
+  }
+  EXPECT_EQ(bytes(tornFile), corrupt) << "odmowa nie moze przepisac uszkodzonego indeksu";
 }
 
 // ── Stress ───────────────────────────────────────────────────────────

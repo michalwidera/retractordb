@@ -44,22 +44,18 @@ void metaData::flushPendingEntry() {
 }
 
 void metaData::loadIndex() {
-  auto allEntries = store_.readAll();
+  const auto &allEntries = store_.readAll();
   if (initializationError()) return;
 
-  if (!allEntries.empty() && !allEntries.back().isGap) {
-    currentEntry_ = allEntries.back();
-    allEntries.pop_back();
-    // Bez podmiany pliku ostatni wpis bylby na dysku i w currentEntry_ naraz - policzony dwa razy.
-    // Plik zostaje odpiety: destruktor (flushCurrentEntry) dopisalby inaczej ten wpis drugi raz.
-    if (auto rewritten = store_.rewrite(allEntries); !rewritten) {
-      loadError_ = std::move(rewritten).error();
-      store_.abandon();
-      return;
-    }
-  }
-
   committedRecordCount_ = sumNonGapRecords(allEntries);
+  // Jak po flushPendingEntry(): dopiero dopisanie rekordu o tym samym wzorcu wciągnie
+  // ostatni segment do currentEntry_. Po korekcie wcześniejszego rekordu możemy już
+  // mieć własny, jeszcze niezapisany segment.
+  tail_.reset();
+  if (currentEntry_.recordCount == 0 && !allEntries.empty() && !allEntries.back().isGap) {
+    currentEntry_.nullBitset = allEntries.back().nullBitset;
+    tail_.markWritten(allEntries.back().recordCount);
+  }
 }
 
 std::pair<std::optional<size_t>, size_t> metaData::locateRecord(size_t recordIndex) const {
@@ -172,8 +168,7 @@ Result<> metaData::onRecordModified(size_t recordIndex, const std::vector<bool> 
   allEntries.insert(allEntries.begin() + static_cast<std::ptrdiff_t>(*segIdx), replacement.begin(), replacement.end());
 
   RDB_TRY(store_.rewrite(allEntries));
-  tail_.reset();
-  committedRecordCount_ = sumNonGapRecords(allEntries);
+  loadIndex();  // rewrite odświeżył cache, więc nie czytamy pliku ponownie
   return {};
 }
 
@@ -194,6 +189,7 @@ size_t metaData::totalRecords() const { return committedRecordCount_ + currentEn
 
 std::vector<metaData::IndexRecord> metaData::segments() const {
   auto result = store_.readAll();
+  if (tail_.shouldOverwrite() && !result.empty()) result.pop_back();
   if (currentEntry_.recordCount > 0) result.push_back(currentEntry_);
   return result;
 }
