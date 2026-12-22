@@ -26,9 +26,9 @@ namespace rdb {
 /// - [metadata.meta-data.2~1] umożliwiać dopisywanie informacji o nowym rekordzie oraz aktualizację informacji dla rekordu już istniejącego,
 /// - [metadata.meta-data.3~1] kompresować kolejne rekordy o tym samym wzorcu null za pomocą prostego RLE,
 /// - [metadata.meta-data.4~1] utrzymywać ostatni segment RLE w pamięci i zapisywać go do pliku przy zmianie wzorca, oznaczeniu gap lub zamknięciu obiektu,
-/// - [metadata.meta-data.5~1] utrzymywać zatwierdzone segmenty RLE przez MetaIndexStore, a przy wczytaniu przenosić ostatni segment
-///   niebędący gap do pamięci i usuwać jego kopię z pliku; aktualizacja zatwierdzonego segmentu korzysta
-///   z readAll/rewrite, a jawny flush może utrwalić także ostatni segment,
+/// - [metadata.meta-data.5~2] wczytywać istniejący indeks bez zmiany pliku, także przy zamknięciu bez zapisu.
+///   Ostatni segment danych można dalej wydłużać po otwarciu, o ile nie zamyka go przerwa.
+///   Aktualizacja zatwierdzonego segmentu korzysta z readAll/rewrite, a jawny flush utrwala bieżący segment,
 /// - [metadata.meta-data.6~1] przy udanym I/O zapisywać i odtwarzać indeks z pliku do użycia po ponownym uruchomieniu programu; surowe
 ///   I/O pliku .meta (nagłówek, wpisy, cache) deleguje do obiektu MetaIndexStore (metaIndexStore.hpp),
 /// - [metadata.meta-data.7~1] umożliwiać odczyt wzorca null dla dowolnego logicznego rekordu zarejestrowanego w indeksie; dla rekordów spoza
@@ -221,9 +221,7 @@ class metaData {
   /// implicit flushCurrentEntry() would recreate the just-deleted file (appendEntry() opens
   /// with ios::app, which creates a missing file).
   void abandonFile();
-  [[nodiscard]] virtual const std::optional<Error> &initializationError() const {
-    return store_.initializationError() ? store_.initializationError() : loadError_;
-  }
+  [[nodiscard]] virtual const std::optional<Error> &initializationError() const { return store_.initializationError(); }
 
  private:
   /// @brief State of the lazy-overwrite optimisation for the last on-disk RLE entry.
@@ -263,7 +261,7 @@ class metaData {
 
   void createNullBitsetTemplate();
   void flushPendingEntry();  ///< zapis pending entry bez sprawdzania stanu inicjalizacji - sprawdza wywolujacy
-  void loadIndex();          ///< restore currentEntry_ from store_'s committed entries
+  void loadIndex();          ///< odtwórz stan jak po flushu, bez modyfikacji pliku
 
   /// @brief Locate the RLE segment and offset within it for a given global record index.
   /// @return {segment index in committed entries (nullopt = currentEntry_), offset within segment}
@@ -275,7 +273,6 @@ class metaData {
   DiskTailState tail_{};                       ///< lazy-overwrite state for the last on-disk entry
   IndexRecord currentEntry_;                   ///< accumulator for the pending (not yet committed) RLE run
   GapDetector gapDetector_;                    ///< nullfill/absorb state machine (przejęte od storage)
-  std::optional<Error> loadError_;             ///< loadIndex() nie podmienil pliku indeksu
 };  // class metaData
 
 }  // namespace rdb

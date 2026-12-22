@@ -48,6 +48,7 @@ void MetaIndexStore::saveHeader() {
   if (!out.isOpen()) return;  // plik nietkniety -- cache pozostaje aktualny
   (void)out.write(headerBytes());
   // write-through: po truncate plik zawiera tylko naglowek -> zero wpisow
+  tornTail_ = false;
   entriesCache_.clear();
   cacheValid_ = true;
 }
@@ -69,6 +70,7 @@ const std::vector<IndexRecord> &MetaIndexStore::readAll() const {
 
   const off_t fileSize = in.size();
   if (fileSize <= 0 || std::cmp_less_equal(fileSize, kHeaderSize)) {
+    tornTail_   = fileSize >= 0 && std::cmp_less(fileSize, kHeaderSize);
     cacheValid_ = true;
     return entriesCache_;
   }
@@ -93,12 +95,20 @@ const std::vector<IndexRecord> &MetaIndexStore::readAll() const {
     remaining = remaining.subspan(entrySize_);
   }
 
+  tornTail_   = !remaining.empty();
   cacheValid_ = true;
   return entriesCache_;
 }
 
 void MetaIndexStore::appendEntry(const IndexRecord &entry) {
   if (metaFilePath_.empty()) return;
+  if (tornTail_) {
+    // Dopisanie za resztka przesuneloby ten i wszystkie nastepne wpisy (#696). Cache dostaje wpis takze
+    // po nieudanej podmianie, jak przy zwyklym zapisie nizej - nastepny zapis ponowi ja z kompletem.
+    entriesCache_.push_back(entry);
+    (void)rewrite(entriesCache_);
+    return;
+  }
   const StorageFd out(metaFilePath_, O_WRONLY | O_CREAT | O_APPEND);
   if (!out.isOpen()) return;  // plik nietkniety -- cache pozostaje aktualny
   (void)out.write(entry.serialize());
@@ -107,6 +117,11 @@ void MetaIndexStore::appendEntry(const IndexRecord &entry) {
 
 void MetaIndexStore::overwriteLast(const IndexRecord &entry) {
   if (metaFilePath_.empty()) return;
+  if (tornTail_ && !entriesCache_.empty()) {  // jak w appendEntry: pozycja liczona od konca pliku bylaby przesunieta
+    entriesCache_.back() = entry;
+    (void)rewrite(entriesCache_);
+    return;
+  }
   const StorageFd f(metaFilePath_, O_RDWR);
   if (!f.isOpen()) return;
   const off_t fileSize = f.size();
@@ -149,6 +164,7 @@ Result<> MetaIndexStore::rewrite(const std::vector<IndexRecord> &entries) {
   // write-through; guard na wypadek, gdyby caller podal sam cache (self-assign jest
   // bezpieczny dla std::vector, ale jawny warunek dokumentuje intencje)
   if (&entries != &entriesCache_) entriesCache_ = entries;
+  tornTail_   = false;
   cacheValid_ = true;
   return {};
 }
