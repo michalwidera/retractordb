@@ -28,7 +28,7 @@
 ///   zerami; getItem() zwraca tekst do pierwszego bajtu zerowego albo do końca pola, jeśli nie ma zera,
 /// - [payload.payload.7~1] zwalniać własną pamięć przy niszczeniu obiektu,
 ///   Nietestowalne: brak publicznego pomiaru zwalnianej pamięci; cykle kopiowania i przenoszenia payload sprawdza ut_payload-valgrind.
-/// - [payload.payload.8~1] udostępniać tekstową reprezentację danych przez operator<< oraz wczytywanie wartości przez operator>>,
+/// - [payload.payload.8~2] udostępniać tekstową reprezentację danych przez operator<<,
 /// - [payload.payload.9~1] umożliwiać formatowanie tekstowej reprezentacji wartości numerycznych w trybie dziesiętnym lub szesnastkowym,
 /// - [payload.payload.10~1] wspierać kopiowanie stanu obiektu przez konstruktor kopiujący i operator=,
 /// - [payload.payload.11~1] wspierać przenoszenie stanu obiektu przez konstruktor przenoszący i operator=(payload&&), zachowując regułę zgodności deskryptorów obowiązującą przy przypisaniu,
@@ -113,6 +113,7 @@ class payload {
   /// @brief Set format input/output formater - default false
   /// @param hexFormat true if out/in in hex
   void setHex(bool hexFormat);
+  [[nodiscard]] bool isHex() const { return hexFormat_; }
 
   /// @brief Expose null metadata for external persistence (metaData)
   [[nodiscard]] const std::vector<bool> &getNullBitset() const;
@@ -120,7 +121,6 @@ class payload {
   /// @brief Restore null metadata read from metaData/text source
   void setNullBitset(const std::vector<bool> &nullBitset);
 
-  friend std::istream &operator>>(std::istream &is, payload &rhs);
   friend std::ostream &operator<<(std::ostream &os, const payload &rhs);
 
   payload &operator=(const payload &other);

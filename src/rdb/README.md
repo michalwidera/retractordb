@@ -30,6 +30,8 @@ Stop engines that own the target files before opening them. Interactive and batc
 
 `xtrdb --noprompt` accepts commands from standard input without prompts. A refused command can still be followed by a normal process exit: inspect diagnostics and `status`, rather than treating exit code 0 as proof that every operation succeeded. `set` changes the payload buffer; `append` or `write` persists it. `quit` does not save unwritten payload edits.
 
+Arguments are read from the command's own line, except the schema of `open` and the following pairs of `input`. A missing or wrong argument prints an error, skips the rest of that line and leaves records, buffer and `status` unchanged; the script then goes on, so an `append` after a refused `set` stores the previous buffer.
+
 For live results use [`xqry`](../qry/README.md). For programmatic offline reads and schema inspection use Python [`Storage` and `Descriptor`](../../api/python/README.md).
 
 ## Documentation

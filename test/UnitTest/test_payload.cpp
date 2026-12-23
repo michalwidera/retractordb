@@ -244,7 +244,7 @@ TEST(payload, operator_ostream_emits_null_for_null_field) {
 }
 
 TEST(payload, operator_ostream_mixed_null_and_value) {
-  // covers: payload.payload.8~1
+  // covers: payload.payload.8~2
   auto desc = rdb::Descriptor("a", 4, 1, rdb::INTEGER) +  //
               rdb::Descriptor("b", 4, 1, rdb::INTEGER);
   rdb::payload p(desc);
@@ -310,51 +310,12 @@ TEST(payload, operator_ostream_null_string_field) {
   EXPECT_EQ(out.str(), "{ name:null }");
 }
 
-TEST(payload, operator_istream_clears_null_flag_for_integer_field) {
-  // covers: payload.payload.8~1
-  auto desc = rdb::Descriptor("value", 4, 1, rdb::INTEGER);
-  rdb::payload p(desc);
-
-  p.setItem(0, std::nullopt);
-  EXPECT_FALSE(p.getItem(0).has_value());
-
-  std::stringstream in;
-  in << "value 123";
-  in >> p;
-
-  ASSERT_TRUE(p.getItem(0).has_value());
-  EXPECT_EQ(std::any_cast<int>(p.getItem(0).value()), 123);
-  EXPECT_EQ(p.getNullBitset(), std::vector<bool>({false}));
-}
-
-TEST(payload, operator_istream_clears_null_flag_for_string_field) {
-  // covers: payload.payload.8~1
-  auto desc = rdb::Descriptor("name", 1, 8, rdb::STRING);
-  rdb::payload p(desc);
-
-  p.setItem(0, std::nullopt);
-  EXPECT_FALSE(p.getItem(0).has_value());
-
-  std::stringstream in;
-  in << "name abc";
-  in >> p;
-
-  ASSERT_TRUE(p.getItem(0).has_value());
-  EXPECT_EQ(std::any_cast<std::string>(p.getItem(0).value()), "abc");
-  EXPECT_EQ(p.getNullBitset(), std::vector<bool>({false}));
-}
-
-TEST(payload, stream_operators_support_rational_fields) {
-  // covers: payload.payload.8~1
+TEST(payload, operator_ostream_rational_field) {
+  // covers: payload.payload.8~2
   auto desc = rdb::Descriptor("ratio", static_cast<int>(sizeof(boost::rational<int>)), 1, rdb::RATIONAL);
   rdb::payload p(desc);
 
-  std::stringstream in;
-  in << "ratio 3/4";
-  in >> p;
-
-  ASSERT_TRUE(p.getItem(0).has_value());
-  EXPECT_EQ(std::any_cast<boost::rational<int>>(p.getItem(0).value()), boost::rational<int>(3, 4));
+  p.setItem(0, boost::rational<int>(3, 4));
 
   std::stringstream out;
   out << rdb::singleLineFormat << p;

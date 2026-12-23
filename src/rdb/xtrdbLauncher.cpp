@@ -25,6 +25,7 @@
 
 #include "appConfig.hpp"
 #include "bus.hpp"
+#include "cmdArgs.hpp"
 #include "cmdDropFile.hpp"
 #include "cmdFieldAccess.hpp"
 #include "cmdMeta.hpp"
@@ -251,12 +252,19 @@ int main(int argc, char *argv[]) {
       continue;
     }
     if (cmd == "storage") {
-      std::cin >> storageParam;
+      if (const auto path = cmdArgs::nextWord())
+        storageParam = *path;
+      else
+        cmdArgs::refuse(ctx, "storage: missing path");
       continue;
     }
     if (cmd == "policy") {
-      std::cin >> storagePolicy;
-      std::ranges::transform(storagePolicy, storagePolicy.begin(), ::toupper);
+      if (const auto name = cmdArgs::nextWord()) {
+        storagePolicy = *name;
+        std::ranges::transform(storagePolicy, storagePolicy.begin(), ::toupper);
+      } else {
+        cmdArgs::refuse(ctx, "policy: missing name");
+      }
       continue;
     }
 

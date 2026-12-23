@@ -1,10 +1,13 @@
 #include "cmdOpen.hpp"
 
+#include <format>
 #include <iostream>
 #include <print>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
+#include "cmdArgs.hpp"
 #include "rdb/descriptor.hpp"
 #include "rdb/error.hpp"
 #include "rdb/storageRotation.hpp"
@@ -15,10 +18,13 @@ std::pair<std::string, std::vector<std::string>> OpenCmd::usage() const {
 }
 
 bool OpenCmd::execute(CommandContext &ctx) {
-  if (!(std::cin >> ctx.file) || ctx.file.contains('{')) {
-    std::print("{}unrecognized or missing file:{}\n{}", ctx.colors.RED, ctx.file, ctx.colors.RESET);
-    return false;
+  auto fileName = cmdArgs::nextWord();
+  if (!fileName || fileName->contains('{')) {
+    // Jak przy kazdej odmowie open: dalsze polecenia skryptu nie moga trafic do poprzednio otwartego magazynu.
+    ctx.dacc.reset();
+    return cmdArgs::refuse(ctx, std::format("unrecognized or missing file:{}", fileName.value_or("")));
   }
+  ctx.file            = std::move(*fileName);
   const auto archived = rdb::parseArchiveName(ctx.file);
   auto created =
       archived ? rdb::storage::openArchive(archived->file, archived->file, archived->number, ctx.storageParam, ctx.storagePolicy)
