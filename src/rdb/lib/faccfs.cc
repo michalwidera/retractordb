@@ -10,6 +10,7 @@
 #include <system_error>
 
 #include <fmt/format.h>
+#include <spdlog/spdlog.h>
 
 #include "rdb/storageFile.hpp"
 #include "rdb/storageRotation.hpp"
@@ -23,7 +24,12 @@ genericBinaryFile::genericBinaryFile(  //
     : filename_(std::string(fileName)),
       recordSize_(static_cast<ssize_t>(descriptor.getSizeInBytes())),
       percounter_(percounter),
-      followFinalLink_(followFinalLink) {}
+      followFinalLink_(followFinalLink) {
+  if (recordSize_ == 0) return;
+  // Bez O_CREAT: przed pierwszym zapisem pliku nie ma. Inna odmowe otwarcia zglosi pierwsza operacja.
+  const StorageFd file(filename_, O_RDWR, kStreamFileMode, followFinalLink_);
+  if (file.isOpen()) writeBlocked_ = !file.trimToRecords(recordSize_, filename_);
+}
 
 genericBinaryFile::~genericBinaryFile() {
   if (percounter_ >= 0) {
@@ -56,14 +62,25 @@ ssize_t genericBinaryFile::write(const uint8_t *ptrData, const std::vector<bool>
   // wyzej), wiec purge wpadal w zwykly zapis spod nullptr i po cichu nie robil nic.
   if (ptrData == nullptr && position == 0) {
     const StorageFd purged(filename_, O_WRONLY | O_CREAT | O_TRUNC, kStreamFileMode, followFinalLink_);
-    return purged.isOpen() ? EXIT_SUCCESS : EIO;
+    if (!purged.isOpen()) return EIO;
+    writeBlocked_ = false;  // pusty plik nie ma urwanego rekordu
+    return EXIT_SUCCESS;
+  }
+  if (writeBlocked_) {
+    SPDLOG_ERROR("write to {} refused: a torn record is left at its end", filename_);
+    return EIO;
   }
   const auto record = std::as_bytes(std::span{ptrData, static_cast<size_t>(recordSize_)});
   // Tryby jak dawniej w std::fstream: dopisanie tworzy plik ("a+"), zapis pod pozycje wymaga
   // istniejacego pliku ("r+").
   if (position == std::numeric_limits<size_t>::max()) {
     const StorageFd file(filename_, O_RDWR | O_CREAT | O_APPEND, kStreamFileMode, followFinalLink_);
-    if (!file.isOpen() || !file.write(record)) return EIO;
+    if (!file.isOpen()) return EIO;
+    if (!file.write(record)) {
+      // Urwany poczatek rekordu przesunalby wszystkie nastepne (#707); rozmiar czytany dopiero po bledzie.
+      writeBlocked_ = !file.trimToRecords(recordSize_, filename_);
+      return EIO;
+    }
   } else {
     const StorageFd file(filename_, O_RDWR, kStreamFileMode, followFinalLink_);
     if (!file.isOpen() || !file.writeAt(record, static_cast<off_t>(position))) return EIO;

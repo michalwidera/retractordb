@@ -1,6 +1,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <unistd.h>
+
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
@@ -13,6 +15,7 @@
 #include "rdb/descriptor.hpp"
 #include "rdb/fagrp.hpp"
 #include "rdbResult.hpp"
+#include "syscallWrap.hpp"
 
 static rdb::Descriptor makeDesc(size_t size) { return {"f", static_cast<int>(size), 1, rdb::BYTE}; }
 
@@ -22,6 +25,20 @@ using BYTE = unsigned char;
 
 // Source under test:
 // src/rdb/lib/fagrp.cc
+
+// Licznik fsync(): jedno wywolanie to 4-5 ms w watku liczacym slot (#707).
+static thread_local int g_fsync_calls = 0;
+
+extern "C" {
+int __real_fsync(int fd);
+
+int __wrap_fsync(int fd) {
+  ++g_fsync_calls;
+  return __real_fsync(fd);
+}
+}
+
+RDB_WRAP_SYSCALL(int, fsync, (int fd), (fd));
 
 // --- Helpers ---
 
@@ -201,7 +218,7 @@ TEST_F(GroupFileTest, test_fagrp_segment_rotation) {
 
 // Verify rotation removes shadow file for evicted segment as well.
 TEST_F(GroupFileTest, test_fagrp_segment_rotation_removes_shadow) {
-  // covers: faccposixshd.posix-binary-file-with-shadow.11~1
+  // covers: faccposixshd.posix-binary-file-with-shadow.11~2
   BYTE record;
 
   rdb::segments_t silos_count = 2;
@@ -282,7 +299,7 @@ TEST_F(GroupFileTest, test_fagrp_purge_no_retention) {
 // probowac rotacji skasowanego pliku (falszywy "Failed to rotate" w logu). Segmenty, ktore
 // retencje przetrwaly, dostaja przy koncu sesji zwykla rotacje do .old<N>.
 TEST_F(GroupFileTest, test_fagrp_retention_drop_is_not_a_rotation_failure) {
-  // covers: faccposix.posix-binary-file.7~1
+  // covers: faccposix.posix-binary-file.7~2
   LogCapture log;
   {
     auto gfa = std::make_unique<rdb::groupFile<>>(filename, makeDesc(recsize), rdb::retention_t{2, 2}, 3);
@@ -313,6 +330,40 @@ TEST_F(GroupFileTest, test_fagrp_purge_is_not_a_rotation_failure) {
   // archiwum widac tylko w logu.
   EXPECT_EQ(log.text().find("overwrote existing archive"), std::string::npos) << log.text();
   EXPECT_EQ(readFile(sandboxPath("test_file.old3")), std::vector<BYTE>({42}));
+}
+
+// Segment skasowany przez retencje albo purge nie jest utrwalany: jego danych nikt juz nie przeczyta.
+// Segmenty, ktore zostaly, utrwala jak dotad zwykle zamkniecie - po jednym fsync() na plik.
+template <typename Segment>
+void expectNoFsyncForRemovedSegments(const std::string &name, const int filesPerSegment) {
+  g_fsync_calls = 0;
+  {
+    rdb::groupFile<Segment> gfa(name, makeDesc(sizeof(BYTE)), rdb::retention_t{2, 2}, -1);
+    for (BYTE record = 1; record <= 10; record++)
+      ASSERT_EQ(gfa.write(&record), EXIT_SUCCESS);
+    ASSERT_FALSE(std::filesystem::exists(name + "_segment_2"));
+    ASSERT_TRUE(std::filesystem::exists(name + "_segment_3"));
+    EXPECT_EQ(g_fsync_calls, 0) << "zmiana segmentu";
+
+    ASSERT_EQ(gfa.purge(), EXIT_SUCCESS);
+    EXPECT_EQ(g_fsync_calls, 0) << "purge";
+
+    for (BYTE record = 1; record <= 4; record++)
+      ASSERT_EQ(gfa.write(&record), EXIT_SUCCESS);
+  }
+  EXPECT_EQ(g_fsync_calls, 2 * filesPerSegment) << "zwykle zamkniecie dwoch segmentow";
+}
+
+TEST_F(GroupFileTest, removed_segments_are_not_synced) {
+  // covers: faccposix.posix-binary-file.7~2, faccposixshd.posix-binary-file-with-shadow.11~2
+  {
+    SCOPED_TRACE("posixBinaryFile");
+    expectNoFsyncForRemovedSegments<rdb::posixBinaryFile>(filename + "_direct", 1);
+  }
+  {
+    SCOPED_TRACE("posixBinaryFileWithShadow");
+    expectNoFsyncForRemovedSegments<rdb::posixBinaryFileWithShadow>(filename + "_default", 2);
+  }
 }
 
 // Verify name() returns base filename in no-retention mode

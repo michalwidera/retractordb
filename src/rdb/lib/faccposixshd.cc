@@ -102,6 +102,7 @@ posixBinaryFileWithShadow::posixBinaryFileWithShadow(const std::string_view file
                     mainSize - alignedMainSize, alignedMainSize);
         if (::ftruncate(fd, alignedMainSize) != 0) {
           SPDLOG_ERROR("::ftruncate {} to {} failed during state restore: {}", filename_, alignedMainSize, strerror(errno));
+          writeBlocked_ = true;  // uzasadnienie w faccposix.cc
         }
       }
     }
@@ -120,6 +121,7 @@ posixBinaryFileWithShadow::posixBinaryFileWithShadow(const std::string_view file
         if (::ftruncate(fd_shadow, alignedShadowSize) != 0) {
           SPDLOG_ERROR("::ftruncate shadow {} to {} failed during state restore: {}", shadowName(), alignedShadowSize,
                        strerror(errno));
+          writeBlocked_ = true;
         }
       }
     }
@@ -155,8 +157,12 @@ posixBinaryFileWithShadow::~posixBinaryFileWithShadow() {
   }
 }
 
-// Plik porzucony celowo nie jest archiwum - uzasadnienie przy posixBinaryFile::discard.
+// Plik porzucony celowo nie jest archiwum i nie wymaga fsync() - uzasadnienie przy posixBinaryFile::discard.
 void posixBinaryFileWithShadow::discard() {
+  if (fd_shadow >= 0 && ::close(fd_shadow) != 0) SPDLOG_ERROR("::close shadow {} failed: {}", shadowName(), strerror(errno));
+  if (fd >= 0 && ::close(fd) != 0) SPDLOG_ERROR("::close {} failed: {}", filename_, strerror(errno));
+  fd_shadow = -1;
+  fd        = -1;
   std::error_code ec;  // uzasadnienie przy posixBinaryFile::discard
   std::filesystem::remove(filename_, ec);
   std::filesystem::remove(shadowName(), ec);
@@ -164,6 +170,12 @@ void posixBinaryFileWithShadow::discard() {
 }
 
 auto posixBinaryFileWithShadow::name() -> std::string & { return filename_; }
+
+// Uzasadnienie przy posixBinaryFile::undoAppend. Tu oba pliki tylko rosna: glowny o rekord, cien o wpis.
+ssize_t posixBinaryFileWithShadow::undoAppend(const int file, const off_t length, const ssize_t error) {
+  if (!restoreStorageLength(file, length, file == fd ? filename_ : shadowName())) writeBlocked_ = true;
+  return error;
+}
 
 ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vector<bool> & /*nullBitset*/,
                                          const size_t position) {
@@ -174,7 +186,12 @@ ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vect
     // dodatkowo stary wpis cienia przeslanial po purge nowy rekord na tej samej pozycji.
     if (::ftruncate(fd, 0) != 0) return errno;
     if (::ftruncate(fd_shadow, 0) != 0) return errno;
+    writeBlocked_ = false;  // puste pliki nie maja urwanego wpisu
     return EXIT_SUCCESS;
+  }
+  if (writeBlocked_) {
+    SPDLOG_ERROR("write to {} refused: a torn record is left at the end of the file or its shadow", filename_);
+    return EIO;
   }
 
   if (position == std::numeric_limits<size_t>::max()) {
@@ -190,7 +207,7 @@ ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vect
       ssize_t write_result = ::write(fd, ptr, sizesh);
       if (write_result == 0) {
         SPDLOG_ERROR("::write {} made no progress", filename_);
-        return EIO;
+        return undoAppend(fd, result, EIO);
       }
       if (write_result > 0) {
         retries = 0;
@@ -201,11 +218,11 @@ ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vect
       if (errno != EINTR) {
         const int error = errno;
         SPDLOG_ERROR("::write {} failed: {}", filename_, strerror(error));
-        return error;
+        return undoAppend(fd, result, error);
       }
       if (++retries > maxRetries) {
         SPDLOG_ERROR("::write {} failed after {} EINTR retries", filename_, maxRetries);
-        return EINTR;
+        return undoAppend(fd, result, EINTR);
       }
     }
     return EXIT_SUCCESS;
@@ -220,7 +237,7 @@ ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vect
   if (wr != sizeof(size_t)) {
     const int error = wr < 0 ? errno : EIO;
     SPDLOG_ERROR("::write shadow position {} failed: {}", shadowName(), strerror(error));
-    return error;
+    return undoAppend(fd_shadow, result, error);
   }
 
   // Zapisz dane
@@ -232,7 +249,7 @@ ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vect
     ssize_t write_result = ::write(fd_shadow, ptr, sizesh);
     if (write_result == 0) {
       SPDLOG_ERROR("::write shadow {} made no progress", shadowName());
-      return EIO;
+      return undoAppend(fd_shadow, result, EIO);
     }
     if (write_result > 0) {
       retries = 0;
@@ -243,11 +260,11 @@ ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vect
     if (errno != EINTR) {
       const int error = errno;
       SPDLOG_ERROR("::write shadow {} failed: {}", shadowName(), strerror(error));
-      return error;
+      return undoAppend(fd_shadow, result, error);
     }
     if (++retries > maxRetries) {
       SPDLOG_ERROR("::write shadow {} failed after {} EINTR retries", shadowName(), maxRetries);
-      return EINTR;
+      return undoAppend(fd_shadow, result, EINTR);
     }
   }
   return EXIT_SUCCESS;

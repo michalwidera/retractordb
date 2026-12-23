@@ -44,12 +44,16 @@ static rdb::Descriptor makeDesc(size_t size) { return {"f", static_cast<int>(siz
 // before delegating to the real implementation.
 // g_write_zero_on_call / g_write_error_on_call = N: N-te wywolanie write() od ustawienia
 // zwraca 0 bajtow albo -1 z errno = g_write_error_errno; pozostale ida do jadra.
+// g_write_short_on_call = N: N-te wywolanie write() zapisuje tylko g_write_short_bytes bajtow. Razem z
+// g_write_error_on_call = N + 1 i ENOSPC daje dysk, ktory zapelnil sie w polowie rekordu (#707).
 
 static thread_local int g_pread_eintr_count    = 0;
 static thread_local int g_write_eintr_count    = 0;
 static thread_local int g_write_error_on_call  = 0;
 static thread_local int g_write_error_errno    = 0;
 static thread_local int g_write_zero_on_call   = 0;
+static thread_local int g_write_short_on_call  = 0;
+static thread_local size_t g_write_short_bytes = 0;
 static thread_local bool g_write_close_fd_once = false;
 
 extern "C" {
@@ -71,6 +75,7 @@ ssize_t __wrap_write(int fd, const void *buf, size_t count) {
     errno = g_write_error_errno;
     return -1;
   }
+  if (g_write_short_on_call > 0 && --g_write_short_on_call == 0) return __real_write(fd, buf, g_write_short_bytes);
   if (g_write_close_fd_once) {
     g_write_close_fd_once = false;
     ::close(fd);
@@ -113,6 +118,44 @@ int __wrap_stat(const char *path, struct stat *buf) {
 
 RDB_WRAP_SYSCALL(int, stat, (const char *path, struct stat *buf), (path, buf));
 
+// Skrocenie pliku i utrwalanie (#707): g_ftruncate_fail_count najblizszych ftruncate() zwraca EIO,
+// a liczniki wywolan pokazuja, co robi udana sciezka zapisu i porzucenie pliku.
+
+static thread_local int g_ftruncate_fail_count = 0;
+static thread_local int g_ftruncate_calls      = 0;
+static thread_local int g_fsync_calls          = 0;
+
+extern "C" {
+int __real_ftruncate(int fd, off_t length);
+int __real_fsync(int fd);
+
+int __wrap_ftruncate(int fd, off_t length) {
+  ++g_ftruncate_calls;
+  if (g_ftruncate_fail_count > 0) {
+    --g_ftruncate_fail_count;
+    errno = EIO;
+    return -1;
+  }
+  return __real_ftruncate(fd, length);
+}
+
+int __wrap_fsync(int fd) {
+  ++g_fsync_calls;
+  return __real_fsync(fd);
+}
+}
+
+RDB_WRAP_SYSCALL(int, ftruncate, (int fd, off_t length), (fd, length));
+RDB_WRAP_SYSCALL(int, fsync, (int fd), (fd));
+
+// Dysk zapelnia sie w polowie: N-te write() zapisuje `bytes` bajtow, nastepne zwraca ENOSPC.
+static void tearWrite(int onCall, size_t bytes) {
+  g_write_short_on_call = onCall;
+  g_write_short_bytes   = bytes;
+  g_write_error_on_call = onCall + 1;
+  g_write_error_errno   = ENOSPC;
+}
+
 // --- Helpers ---
 
 std::ifstream::pos_type filesize(const std::string &filename) {
@@ -141,14 +184,19 @@ class PosixFileTest : public ::testing::Test {
   const rdb::Descriptor desc                = makeDesc(sizeof(BYTE));
 
   void SetUp() override {
-    g_pread_eintr_count   = 0;
-    g_write_eintr_count   = 0;
-    g_write_error_on_call = 0;
-    g_write_error_errno   = 0;
-    g_write_zero_on_call  = 0;
-    g_write_close_fd_once = false;
-    g_stat_fail_count     = 0;
-    g_stat_fail_errno     = 0;
+    g_pread_eintr_count    = 0;
+    g_write_eintr_count    = 0;
+    g_write_error_on_call  = 0;
+    g_write_error_errno    = 0;
+    g_write_zero_on_call   = 0;
+    g_write_close_fd_once  = false;
+    g_stat_fail_count      = 0;
+    g_stat_fail_errno      = 0;
+    g_write_short_on_call  = 0;
+    g_write_short_bytes    = 0;
+    g_ftruncate_fail_count = 0;
+    g_ftruncate_calls      = 0;
+    g_fsync_calls          = 0;
     if (std::filesystem::is_directory(sandBoxFolder)) {
       std::filesystem::remove_all(sandBoxFolder);
     }
@@ -162,14 +210,19 @@ class PosixFileTest : public ::testing::Test {
   }
 
   void TearDown() override {
-    g_pread_eintr_count   = 0;
-    g_write_eintr_count   = 0;
-    g_write_error_on_call = 0;
-    g_write_error_errno   = 0;
-    g_write_zero_on_call  = 0;
-    g_write_close_fd_once = false;
-    g_stat_fail_count     = 0;
-    g_stat_fail_errno     = 0;
+    g_pread_eintr_count    = 0;
+    g_write_eintr_count    = 0;
+    g_write_error_on_call  = 0;
+    g_write_error_errno    = 0;
+    g_write_zero_on_call   = 0;
+    g_write_close_fd_once  = false;
+    g_stat_fail_count      = 0;
+    g_stat_fail_errno      = 0;
+    g_write_short_on_call  = 0;
+    g_write_short_bytes    = 0;
+    g_ftruncate_fail_count = 0;
+    g_ftruncate_calls      = 0;
+    g_fsync_calls          = 0;
     if (std::filesystem::is_directory(sandBoxFolder)) {
       std::filesystem::remove_all(sandBoxFolder);
     }
@@ -510,4 +563,113 @@ TEST_F(PosixFileTest, test_faccposix_rotation_overwrite_is_logged) {
     const bool logged = log.text().find("overwrote existing archive " + archive) != std::string::npos;
     EXPECT_EQ(logged, session == 1) << "session " << session << ", log: " << log.text();
   }
+}
+
+// ============================================================
+// Urwane dopisanie i porzucenie pliku (#707)
+// ============================================================
+
+// Dysk pelny w polowie rekordu: w pliku nie zostaje poczatek rekordu, wiec nastepne dopisanie trafia na
+// granice rekordu. Udane dopisanie nie wola ani ftruncate(), ani fsync() - lezy w mierzonym czasie slotu.
+TEST_F(PosixFileTest, failed_append_restores_length_and_next_append_is_aligned) {
+  // covers: faccposix.posix-binary-file.11~1, storagefile.restore-storage-length.1~1
+  const std::string path = sandboxPath("posix_enospc");
+  rdb::posixBinaryFile file(path, makeDesc(4));
+  const std::vector<BYTE> first{1, 2, 3, 4};
+  const std::vector<BYTE> lost{5, 6, 7, 8};
+  const std::vector<BYTE> next{9, 10, 11, 12};
+  ASSERT_EQ(file.write(first.data()), EXIT_SUCCESS);
+  EXPECT_EQ(g_ftruncate_calls, 0);
+  EXPECT_EQ(g_fsync_calls, 0);
+
+  tearWrite(1, 3);
+  EXPECT_EQ(file.write(lost.data()), ENOSPC);
+  EXPECT_EQ(readFile(path), first);
+
+  ASSERT_EQ(file.write(next.data()), EXIT_SUCCESS);
+  EXPECT_EQ(rdbtest::ok(file.count()), 2U);
+  EXPECT_EQ(readFile(path), std::vector<BYTE>({1, 2, 3, 4, 9, 10, 11, 12}));
+}
+
+// Urwanego poczatku nie da sie usunac: kazdy nastepny rekord bylby przesuniety, wiec akcesor odmawia
+// zapisu. Odczyt dziala, a purge oproznia plik i przywraca zapis.
+TEST_F(PosixFileTest, failed_length_restore_blocks_writes_until_purge) {
+  // covers: faccposix.posix-binary-file.12~1, storagefile.restore-storage-length.1~1
+  const std::string path = sandboxPath("posix_blocked");
+  rdb::posixBinaryFile file(path, makeDesc(4));
+  const std::vector<BYTE> first{1, 2, 3, 4};
+  const std::vector<BYTE> next{9, 10, 11, 12};
+  ASSERT_EQ(file.write(first.data()), EXIT_SUCCESS);
+
+  tearWrite(1, 3);
+  g_ftruncate_fail_count = 1;
+  EXPECT_EQ(file.write(next.data()), ENOSPC);
+  const auto torn = readFile(path);
+  ASSERT_EQ(torn.size(), 7U);
+
+  EXPECT_EQ(file.write(next.data()), EIO);
+  EXPECT_EQ(file.write(next.data(), 0), EIO);
+  EXPECT_EQ(readFile(path), torn) << "odrzucony zapis nie moze ruszyc pliku";
+  std::vector<BYTE> got(4);
+  EXPECT_EQ(file.read(got.data(), 0), EXIT_SUCCESS);
+  EXPECT_EQ(got, first);
+
+  ASSERT_EQ(file.write(nullptr, 0), EXIT_SUCCESS);
+  EXPECT_EQ(file.write(next.data()), EXIT_SUCCESS);
+  EXPECT_EQ(readFile(path), next);
+}
+
+// Ten sam stan zastany przy otwarciu: urwany koniec po poprzedniej sesji, ktorego nie da sie przyciac.
+TEST_F(PosixFileTest, unaligned_tail_that_cannot_be_trimmed_blocks_writes) {
+  // covers: faccposix.posix-binary-file.12~1
+  const std::string path = sandboxPath("posix_open_blocked");
+  std::ofstream(path, std::ios::binary) << "abcde";
+  g_ftruncate_fail_count = 1;
+  rdb::posixBinaryFile file(path, makeDesc(4));
+  const std::vector<BYTE> next{9, 10, 11, 12};
+  EXPECT_EQ(file.write(next.data()), EIO);
+  EXPECT_EQ(filesize(path), std::ifstream::pos_type(5));
+}
+
+// Ta sama awaria widziana przez storage, czyli tak, jak trafia na nia sesja xtrdb: licznik rekordow i
+// zawartosc pliku zostaja zgodne, a dopisanie po zwolnieniu miejsca jest czytelne.
+TEST_F(PosixFileTest, storage_append_after_full_disk_keeps_records_readable) {
+  auto sOwner           = rdbtest::ok(rdb::storage::create("enospc", "enospc_data", ".", "POSIX"));
+  rdb::storage &s       = *sOwner;
+  const auto descriptor = rdb::Descriptor("f", 4, 1, rdb::INTEGER);
+  ASSERT_RDB_OK(s.attachDescriptor(&descriptor));
+  s.getPayload()->setItem(0, 11);
+  ASSERT_EQ(rdbtest::ok(s.write()), rdb::WriteStatus::Ok);
+
+  s.getPayload()->setItem(0, 22);
+  tearWrite(1, 2);
+  EXPECT_RDB_ERROR(s.write(), rdb::Errc::IO);
+
+  s.getPayload()->setItem(0, 33);
+  ASSERT_EQ(rdbtest::ok(s.write()), rdb::WriteStatus::Ok);
+  EXPECT_EQ(s.getRecordsCount(), 2U);
+  int value = 0;
+  ASSERT_EQ(rdbtest::ok(s.read(1, reinterpret_cast<uint8_t *>(&value))), rdb::ReadStatus::Ok);
+  EXPECT_EQ(value, 33);
+}
+
+// Plik porzucony celowo znika od razu, bez utrwalania danych, ktorych nikt nie przeczyta. Zwykle
+// zamkniecie nadal wola fsync().
+TEST_F(PosixFileTest, discard_closes_without_fsync) {
+  // covers: faccposix.posix-binary-file.7~2, faccposix.posix-binary-file.9~1
+  const std::string path = sandboxPath("posix_discard");
+  BYTE data              = 0xAA;
+  {
+    rdb::posixBinaryFile file(path, desc);
+    ASSERT_EQ(file.write(&data), EXIT_SUCCESS);
+    file.discard();
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_EQ(file.write(&data), EBADF);
+  }
+  EXPECT_EQ(g_fsync_calls, 0);
+  {
+    rdb::posixBinaryFile file(path, desc);
+    ASSERT_EQ(file.write(&data), EXIT_SUCCESS);
+  }
+  EXPECT_EQ(g_fsync_calls, 1);
 }

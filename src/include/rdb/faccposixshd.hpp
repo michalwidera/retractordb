@@ -22,11 +22,13 @@ namespace rdb {
 /// - [faccposixshd.posix-binary-file-with-shadow.8~1] implementować interfejs FileInterface,
 /// - [faccposixshd.posix-binary-file-with-shadow.9~1] udostępniać operację merge(), która scala zmiany z pliku cienia do pliku głównego i zeruje plik cienia,
 /// - [faccposixshd.posix-binary-file-with-shadow.10~1] w operacji purge wywołanej przez write(nullptr, ..., 0) opróżniać w miejscu zarówno plik główny, jak i plik cienia,
-/// - [faccposixshd.posix-binary-file-with-shadow.11~1] przez discard() usuwać oba pliki i rezygnować z rotacji - dla właściciela, który porzuca plik celowo,
+/// - [faccposixshd.posix-binary-file-with-shadow.11~2] przez discard() zamykać oba deskryptory bez fsync, usuwać oba pliki i rezygnować z rotacji - dla właściciela, który porzuca plik celowo,
 /// - [faccposixshd.posix-binary-file-with-shadow.12~1] zwracać przez count() liczbę rekordów wynikającą wyłącznie z rozmiaru pliku głównego,
 /// - [faccposixshd.posix-binary-file-with-shadow.13~1] raportować przez hasShadow() posiadanie pliku cienia danych, aby storage dobrał wariant indeksu metadanych,
 /// - [faccposixshd.posix-binary-file-with-shadow.14~1] przy tworzeniu obiektu odtwarzać stan z istniejącego pliku głównego i istniejącego pliku cienia, przycinając niepełne końcówki wpisów,
-/// - [faccposixshd.posix-binary-file-with-shadow.15~1] zwalniać deskryptory plików przy niszczeniu obiektu i podejmować próbę utrwalenia zapisanych danych przez fsync.
+/// - [faccposixshd.posix-binary-file-with-shadow.15~1] zwalniać deskryptory plików przy niszczeniu obiektu i podejmować próbę utrwalenia zapisanych danych przez fsync,
+/// - [faccposixshd.posix-binary-file-with-shadow.16~1] po nieudanym dopisaniu albo nieudanym zapisie wpisu cienia przywracać długość danego pliku sprzed zapisu i zwracać kod błędu zapisu; udany zapis nie wykonuje w tym celu żadnych wywołań systemowych,
+/// - [faccposixshd.posix-binary-file-with-shadow.17~1] gdy urwanego końca jednego z plików nie da się usunąć (po nieudanym zapisie albo przy tworzeniu obiektu), odrzucać dopisania i aktualizacje z EIO aż do udanego purge; odczyt działa dalej.
 ///
 /// @note Klasa nie utrzymuje osobnego indeksu zmian; wyszukiwanie aktualizacji w pliku cienia odbywa się przez przeszukiwanie wpisów od końca.
 /// @note Zwykłe operacje update nie modyfikują głównego pliku danych; fizyczne scalenie zmian następuje dopiero po wywołaniu merge().
@@ -48,9 +50,11 @@ class posixBinaryFileWithShadow : public FileInterface {
   int percounter_;
   std::string initializationError_;
   int initializationErrno_{0};
+  bool writeBlocked_{false};  ///< w jednym z plikow zostal urwany wpis, ktorego nie dalo sie usunac
 
   [[nodiscard]] std::string shadowName() const;
   ssize_t shadowFind(uint8_t *ptrData, size_t position) const;
+  ssize_t undoAppend(int file, off_t length, ssize_t error);
 
  public:
   /// @param followFinalLink plik danych spod REF wolajacego moze byc dowiazaniem; cien `.shadow` nigdy (#374)
@@ -76,7 +80,7 @@ class posixBinaryFileWithShadow : public FileInterface {
   /// @brief Scala plik cienia z głównym plikiem i usuwa plik cienia
   ssize_t merge();
 
-  /// @brief Usuwa oba pliki i wylacza rotacje w destruktorze (groupFile: retencja i purge).
+  /// @brief Zamyka i usuwa oba pliki bez fsync, wylacza rotacje w destruktorze (groupFile: retencja i purge).
   ///        Obiekt nie nadaje sie potem do zapisu.
   void discard();
   void suppressRotation() { percounter_ = -1; }

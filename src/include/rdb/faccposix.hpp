@@ -17,10 +17,12 @@ namespace rdb {
 /// - [faccposix.posix-binary-file.4~1] ignorować parametr nullBitset przy zapisie i czyścić go przy odczycie; klasa nie przechowuje metadanych null,
 /// - [faccposix.posix-binary-file.5~1] zwracać przez count() liczbę rekordów wynikającą z rozmiaru pliku danych,
 /// - [faccposix.posix-binary-file.6~1] obsługiwać purge przez write(nullptr, ..., 0), opróżniając plik danych w miejscu (deskryptor pozostaje ważny),
-/// - [faccposix.posix-binary-file.7~1] przez discard() usuwać plik i rezygnować z rotacji - dla właściciela, który porzuca plik celowo,
+/// - [faccposix.posix-binary-file.7~2] przez discard() zamykać deskryptor bez fsync, usuwać plik i rezygnować z rotacji - dla właściciela, który porzuca plik celowo,
 /// - [faccposix.posix-binary-file.8~1] przy tworzeniu obiektu odtwarzać spójny stan istniejącego pliku przez przycięcie niepełnego końca do wielokrotności rozmiaru rekordu,
 /// - [faccposix.posix-binary-file.9~1] przy niszczeniu obiektu zamykać deskryptor pliku i podejmować próbę utrwalenia danych przez fsync,
-/// - [faccposix.posix-binary-file.10~1] jeśli parametr percounter jest nieujemny, próbować po zamknięciu przemianować plik do postaci `<nazwa>.old<percounter>`.
+/// - [faccposix.posix-binary-file.10~1] jeśli parametr percounter jest nieujemny, próbować po zamknięciu przemianować plik do postaci `<nazwa>.old<percounter>`,
+/// - [faccposix.posix-binary-file.11~1] po nieudanym dopisaniu przywracać długość pliku sprzed zapisu i zwracać kod błędu zapisu; udany zapis nie wykonuje w tym celu żadnych wywołań systemowych,
+/// - [faccposix.posix-binary-file.12~1] gdy urwanego końca pliku nie da się usunąć (po nieudanym dopisaniu albo przy tworzeniu obiektu), odrzucać dopisania i nadpisania z EIO aż do udanego purge; odczyt działa dalej.
 ///
 /// @note Klasa nie zapewnia dodatkowej warstwy trwałości ani wersjonowania poza bezpośrednim zapisem do jednego pliku binarnego.
 
@@ -34,6 +36,9 @@ class posixBinaryFile : public FileInterface {
   int percounter_;
   std::string initializationError_;
   int initializationErrno_{0};
+  bool writeBlocked_{false};  ///< w pliku zostal urwany rekord, ktorego nie dalo sie usunac
+
+  ssize_t undoAppend(off_t length, ssize_t error);
 
  public:
   /// @param followFinalLink plik danych spod REF wolajacego moze byc dowiazaniem (#374, storageFile.hpp)
@@ -54,7 +59,7 @@ class posixBinaryFile : public FileInterface {
   [[nodiscard]] const std::string &initializationError() const override { return initializationError_; }
   [[nodiscard]] int initializationErrno() const override { return initializationErrno_; }
 
-  /// @brief Usuwa plik i wylacza rotacje w destruktorze (groupFile: retencja i purge).
+  /// @brief Zamyka i usuwa plik bez fsync, wylacza rotacje w destruktorze (groupFile: retencja i purge).
   ///        Obiekt nie nadaje sie potem do zapisu.
   void discard();
   void suppressRotation() { percounter_ = -1; }

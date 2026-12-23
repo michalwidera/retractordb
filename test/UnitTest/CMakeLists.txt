@@ -178,8 +178,21 @@ foreach(item ${V_GLOB})
     endif()
     if(OUTPUT_FILE_NOEXT STREQUAL "test_faccposix"
        OR OUTPUT_FILE_NOEXT STREQUAL "test_faccposixshd")
-      target_link_options(${OUTPUT_FILE_NOEXT} PRIVATE -Wl,--wrap=pread
-                          -Wl,--wrap=write -Wl,--wrap=stat)
+      target_link_options(
+        ${OUTPUT_FILE_NOEXT}
+        PRIVATE
+        -Wl,--wrap=pread
+        -Wl,--wrap=write
+        -Wl,--wrap=stat
+        -Wl,--wrap=ftruncate
+        -Wl,--wrap=fsync)
+    endif()
+    if(OUTPUT_FILE_NOEXT STREQUAL "test_faccfs")
+      target_link_options(${OUTPUT_FILE_NOEXT} PRIVATE -Wl,--wrap=write
+                          -Wl,--wrap=ftruncate)
+    endif()
+    if(OUTPUT_FILE_NOEXT STREQUAL "test_fagrp")
+      target_link_options(${OUTPUT_FILE_NOEXT} PRIVATE -Wl,--wrap=fsync)
     endif()
     if(OUTPUT_FILE_NOEXT STREQUAL "test_dumpManager")
       target_link_options(${OUTPUT_FILE_NOEXT} PRIVATE -Wl,--wrap=lseek

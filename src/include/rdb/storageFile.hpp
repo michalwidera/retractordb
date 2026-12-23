@@ -6,6 +6,7 @@
 
 #include <cerrno>
 #include <cstddef>
+#include <cstring>
 #include <span>
 #include <string>
 
@@ -42,6 +43,21 @@ inline constexpr mode_t kStreamFileMode = 0666;
   return fd;
 }
 
+/// @brief Usuniecie poczatku rekordu, ktory zostal w pliku po zapisie urwanym w polowie, np. przy pelnym
+///        dysku (#707). Bez tego kazdy nastepny rekord lezalby przesuniety wzgledem granic rekordow.
+/// Funkcja restoreStorageLength powinna:
+/// - [storagefile.restore-storage-length.1~1] skracać plik pod deskryptorem do podanej długości, ponawiając po EINTR najwyżej pięć razy, i zwracać fałsz z wpisem w logu, gdy skrócenie się nie uda.
+[[nodiscard]] inline bool restoreStorageLength(const int fd, const off_t length, const std::string &path) {
+  constexpr int maxRetries = 5;
+  int result               = ::ftruncate(fd, length);
+  for (int retries = 0; result != 0 && errno == EINTR && retries < maxRetries; ++retries)
+    result = ::ftruncate(fd, length);
+  if (result == 0) return true;
+  SPDLOG_ERROR("storage: cannot cut '{}' back to {} bytes after a torn write: {} - further writes are refused", path, length,
+               strerror(errno));
+  return false;
+}
+
 /// @brief Deskryptor pliku magazynu zamykany w destruktorze; zastepuje std::fstream, ktory nie
 ///        przyjmuje deskryptora (a __gnu_cxx::stdio_filebuf nie istnieje w libc++ na macOS).
 /// Obiekt klasy StorageFd powinien:
@@ -53,6 +69,7 @@ inline constexpr mode_t kStreamFileMode = 0666;
 /// - [storagefile.storage-fd.6~1] przez readAt czytać od wskazanej pozycji do zapełnienia bufora albo do końca pliku, ponawiając po EINTR, i zwracać liczbę przeczytanych bajtów albo -1 przy błędzie.
 /// - [storagefile.storage-fd.7~1] zamykać posiadany deskryptor przy zniszczeniu i uniemożliwiać kopiowanie, tak aby deskryptor miał jednego właściciela.
 ///   Sprawdzenie kompilacji: test/UnitTest/test_contracts.cpp - static_assert braku kopiowania i przypisania StorageFd.
+/// - [storagefile.storage-fd.8~1] przez trimToRecords usuwać niepełny koniec pliku za ostatnim pełnym rekordem, z wpisem WARN w logu (Release wycina go przy kompilacji), a plik złożony z pełnych rekordów zostawiać bez zmian, i zwracać fałsz, gdy rozmiaru nie da się odczytać albo pliku skrócić.
 class StorageFd {
   int fd_;
 
@@ -94,6 +111,16 @@ class StorageFd {
       offset += done;
     }
     return true;
+  }
+
+  /// @brief Usuniecie niepelnego konca pliku zlozonego z rekordow po @p recordSize bajtow.
+  [[nodiscard]] bool trimToRecords(const off_t recordSize, const std::string &path) const {
+    const off_t current = size();
+    if (current < 0) return false;
+    const off_t aligned = (current / recordSize) * recordSize;
+    if (aligned == current) return true;
+    SPDLOG_WARN("{} has {} trailing bytes; truncating to {} to restore consistent records", path, current - aligned, aligned);
+    return restoreStorageLength(fd_, aligned, path);
   }
 
   /// @brief Odczyt od pozycji @p offset do zapelnienia @p bytes albo do konca pliku;
