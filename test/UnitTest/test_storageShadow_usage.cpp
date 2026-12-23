@@ -43,7 +43,7 @@ TEST(StorageShadowTest, hasShadow_raportowany_przez_accessor) {
 }
 
 TEST(StorageShadowTest, metaShadowFilePath_dopisuje_sufiks_shadow) {
-  // covers: metashadow.meta-shadow.6~1, storageshadow.storage-shadow.9~1
+  // covers: metashadow.meta-shadow.6~2, storageshadow.storage-shadow.9~1
   EXPECT_EQ(rdb::storageShadow::metaShadowFilePath("data.meta"), "data.meta.shadow");
   EXPECT_EQ(rdb::storageShadow::metaShadowFilePath(""), "");
 }

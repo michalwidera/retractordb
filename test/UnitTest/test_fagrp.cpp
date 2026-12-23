@@ -634,3 +634,54 @@ TEST(RetentionTest, test_pair_assignment) {
   EXPECT_EQ(ret.capacity, 10);
   EXPECT_FALSE(ret.noRetention());
 }
+
+// Archiwum strumienia z retencja to segmenty `<nazwa>_segment_<n>.old<N>`. Obok leza segmenty innej sesji i zywe; kazda
+// grupa widzi tylko swoje (#707).
+TEST_F(GroupFileTest, archived_segments_form_a_read_only_group) {
+  // covers: fagrp.group-file.15~1
+  const auto retention = rdb::retention_t{2, 3};
+  const auto fill      = [&](const int percounter, const BYTE first, const BYTE count) {
+    rdb::groupFile<> group(filename, makeDesc(recsize), retention, percounter);
+    for (BYTE i = 0; i < count; ++i) {
+      const BYTE value = first + i;
+      ASSERT_EQ(group.write(&value), EXIT_SUCCESS);
+    }
+  };
+  fill(4, 1, 8);     // segmenty 1 i 2; segment 0 usunela retencja
+  fill(5, 101, 2);   // segment 0
+  fill(-1, 201, 1);  // zywy segment 0
+  const auto before = collectFiles();
+
+  BYTE record = 0;
+  {
+    rdb::groupFile<> group(filename, makeDesc(recsize), retention, 9, false, 4);
+    ASSERT_EQ(group.initializationError(), "");
+    EXPECT_EQ(group.name(), filename + "_segment_2.old4");
+    EXPECT_EQ(rdbtest::ok(group.count()), 8U);
+    EXPECT_EQ(group.firstRetained(), 3U);
+    EXPECT_EQ(group.read(&record, 2), ERANGE);
+    for (BYTE i = 3; i < 8; ++i) {
+      ASSERT_EQ(group.read(&record, i), EXIT_SUCCESS);
+      EXPECT_EQ(record, i + 1);
+    }
+    EXPECT_EQ(group.write(&record), EROFS);
+    EXPECT_EQ(group.write(&record, 3), EROFS);
+    EXPECT_EQ(group.write(nullptr, 0), EROFS);
+  }
+  {
+    rdb::groupFile<rdb::posixBinaryFile> group(filename, makeDesc(recsize), retention, -1, false, 5);
+    EXPECT_EQ(rdbtest::ok(group.count()), 2U);
+    ASSERT_EQ(group.read(&record, 1), EXIT_SUCCESS);
+    EXPECT_EQ(record, 102);
+  }
+  const rdb::groupFile<> missing(filename, makeDesc(recsize), retention, -1, false, 6);
+  EXPECT_EQ(missing.initializationErrno(), ENOENT);
+  EXPECT_THAT(missing.initializationError(), testing::HasSubstr(filename + ".old6"));
+
+  const auto after = collectFiles();
+  ASSERT_EQ(after.size(), before.size());
+  for (const auto &[name, info] : before) {
+    ASSERT_TRUE(after.contains(name)) << name;
+    EXPECT_EQ(after.at(name).fileContents, info.fileContents) << name;
+  }
+}

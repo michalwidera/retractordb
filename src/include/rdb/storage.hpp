@@ -83,10 +83,17 @@ enum class WriteStatus : std::uint8_t {
 /// - [storage.storage.10~1] umożliwiać konfigurację interwału próbkowania oraz liczby rekordów nullfill poprzedzających oznaczenie gap;
 ///   samą maszynę detekcji gap (nullfill/absorpcja/flush) realizuje metaData,
 /// - [storage.storage.11~1] przy starcie wyznaczać przerwę w transmisji danych (wynikającą z niedziałania systemu) jako liczbę interwałów próbkowania, które upłynęły od ostatniego zapisu pliku danych do momentu startu, i przekazywać ją do obiektu indeksu metadanych w celu zarejestrowania jako wpis gap,
-/// - [storage.storage.12~1] przy zamknieciu rotowac indeks metadanych pod tym samym numerem .old<percounter> co dane,
-///   a przy starcie pustego magazynu usuwac osierocony indeks pozostawiony przez starsza wersje,
+/// - [storage.storage.12~2] przy zamknieciu rotowac indeks metadanych pod tym samym numerem .old<percounter> co dane,
+///   a przy otwarciu pustego magazynu z deskryptorem wolajacego (start planu) usuwac osierocony indeks pozostawiony
+///   przez starsza wersje; otwarcie na podstawie samego pliku .desc niczego nie usuwa,
 /// - [storage.storage.13~1] po dopisaniu rekordu przekazywać indeksowi metadanych FileInterface::firstRetained(), tak aby rozmiar .meta
-///   zależał od liczby rekordów zachowanych przez retencję, a nie od liczby wszystkich zapisanych.
+///   zależał od liczby rekordów zachowanych przez retencję, a nie od liczby wszystkich zapisanych,
+/// - [storage.storage.14~1] gdy przy otwarciu indeks metadanych opisuje inną liczbę rekordów niż dane, otwierać magazyn do odczytu,
+///   podawać obie liczby przez indexWarning() i odrzucać write() z Errc::Config aż do udanego purge(); dla MEMORY, którego danych
+///   nie ma na dysku, odrzucać zapis tak samo, ale bez ostrzeżenia,
+/// - [storage.storage.15~1] przez openArchive() otwierać pliki rotacji `<nazwa>.old<N>` razem z ich indeksem i cieniami, na podstawie
+///   istniejącego deskryptora, wyłącznie do odczytu: nie tworzyć, nie zmieniać ani nie usuwać żadnego pliku, a write() i purge()
+///   odrzucać z Errc::Config; brak danych archiwum kończy otwarcie błędem.
 ///
 /// @note Klasa sama nie implementuje fizycznego formatu magazynu; deleguje operacje I/O do accessor_.
 /// @note Semantyka nullfill i gap dotyczy tylko ścieżki zapisu z włączonym mechanizmem gap detection (configureGapDetection()).
@@ -100,6 +107,7 @@ class storage {
   bool refFromCaller_  = false;  // REF pochodzi od wolajacego (plan, schemat), nie wylacznie z wczytanego .desc
   bool isOneShot_      = false;  // if false - storage will be looped when end is reached
   bool isHold_         = false;  // if true - no processing until first query appear
+  bool writeRefused_   = false;  // archiwum albo indeks niezgodny z danymi (writeRefusal())
   size_t recordsCount_ = 0;
   StoragePaths paths_;
   std::string storageType_;
@@ -107,6 +115,7 @@ class storage {
 
   boost::rational<int> rInterval_{1};  ///< sampling interval for time calculations
 
+  [[nodiscard, gnu::cold]] Error writeRefusal() const;
   void detectStartupState();  ///< detect rotation or startup gap after meta index is ready
   [[nodiscard]] Result<> attachStorage();
 
@@ -164,6 +173,10 @@ class storage {
                                                                int percounter               = -1,         //
                                                                MemoryStore *memory          = nullptr     //
   );
+  /// @brief Archiwum rotacji `<fileName>.old<number>` do odczytu. Deskryptor musi istniec; wolac attachDescriptor() bez argumentu.
+  [[nodiscard]] static Result<std::unique_ptr<storage>> openArchive(std::string_view qryID, std::string_view fileName,
+                                                                    int number, std::string_view storageParam,
+                                                                    std::string_view storageType = "DEFAULT");
   storage(const storage &)            = delete;
   storage &operator=(const storage &) = delete;
   virtual ~storage();
@@ -218,7 +231,18 @@ class storage {
   /// kodzie wolajacego (RDB_ASSERT), nie stan, ktory trzeba obslugiwac.
   std::unique_ptr<rdb::payload>::pointer getPayload();
 
+  /// Archiwum nigdy nie jest dysponowalne: jego .desc nalezy tez do zywego strumienia i pozostalych archiwow.
   void setDisposable(bool value);
+  /// @brief Czy to archiwum rotacji z openArchive(), czyli magazyn tylko do odczytu.
+  [[nodiscard]] bool isArchive() const { return paths_.archive() >= 0; }
+
+  /// @brief Ostrzezenie dla czlowieka, gdy indeks opisuje inna liczbe rekordow niz dane; pusty napis = zgodne.
+  ///
+  /// Magazyn tylko je podaje: wypisuje je xtrdb (stderr) i wiazanie Pythona (UserWarning).
+  [[nodiscard]] std::string indexWarning() const;
+
+  /// @brief Sciezka indeksu metadanych otwartego magazynu, takze archiwum i pliku spod REF.
+  [[nodiscard]] const std::string &metaIndexFile() const { return paths_.metaIndexFile(); }
 
   /// @brief Katalogi spoza katalogu magazynu, do których REF z wczytanego `.desc` może przenieść
   ///        zapisywalny plik danych (`storage.ref_dirs`, #278). Wołać przed attachDescriptor().

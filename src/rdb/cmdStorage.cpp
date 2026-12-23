@@ -129,6 +129,10 @@ std::pair<std::string, std::vector<std::string>> RoxCmd::usage() const {
 }
 
 bool RoxCmd::execute(CommandContext &ctx) {
+  if (ctx.dacc->isArchive()) {
+    std::print("{}rox: a rotation archive is read-only\n{}", ctx.colors.RED, ctx.colors.RESET);
+    return false;
+  }
   ctx.rox = !ctx.rox;
   ctx.dacc->setDisposable(ctx.rox);
   return true;

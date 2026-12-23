@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <array>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -672,4 +673,31 @@ TEST_F(PosixFileTest, discard_closes_without_fsync) {
     ASSERT_EQ(file.write(&data), EXIT_SUCCESS);
   }
   EXPECT_EQ(g_fsync_calls, 1);
+}
+
+// Archiwum rotacji (#707): sam odczyt. Urwany rekord na koncu zostaje na dysku, a brak pliku nie tworzy go.
+TEST_F(PosixFileTest, archive_is_read_without_touching_the_file) {
+  // covers: faccposix.posix-binary-file.13~1
+  const std::string path = sandboxPath("posix_archive");
+  const auto desc4       = makeDesc(4);
+  std::ofstream(path + ".old3", std::ios::binary) << "aaaabbbbcc";
+  std::array<uint8_t, 4> record{};
+  {
+    rdb::posixBinaryFile file(path, desc4, 7, false, 3);
+    ASSERT_EQ(file.initializationError(), "");
+    EXPECT_EQ(file.name(), path + ".old3");
+    EXPECT_EQ(rdbtest::ok(file.count()), 2U);
+    EXPECT_EQ(file.read(record.data(), 4), EXIT_SUCCESS);
+    EXPECT_EQ(record[0], 'b');
+    EXPECT_EQ(file.write(record.data()), EROFS);
+    EXPECT_EQ(file.write(record.data(), 0), EROFS);
+    EXPECT_EQ(file.write(nullptr, 0), EROFS);
+  }
+  EXPECT_EQ(std::filesystem::file_size(path + ".old3"), 10U);
+  EXPECT_FALSE(std::filesystem::exists(path));
+  EXPECT_FALSE(std::filesystem::exists(path + ".old7"));
+
+  const rdb::posixBinaryFile missing(path, desc4, -1, false, 4);
+  EXPECT_EQ(missing.initializationErrno(), ENOENT);
+  EXPECT_FALSE(std::filesystem::exists(path + ".old4"));
 }

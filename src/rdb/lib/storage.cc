@@ -54,6 +54,13 @@ Result<std::unique_ptr<storage>> storage::create(const std::string_view qryID,  
   return std::unique_ptr<storage>(new storage(std::move(paths), storageType, oneShot, isHold, percounter, memory));
 }
 
+Result<std::unique_ptr<storage>> storage::openArchive(const std::string_view qryID, const std::string_view fileName,
+                                                      const int number, const std::string_view storageParam,
+                                                      const std::string_view storageType) {
+  RDB_TRY_ASSIGN(StoragePaths paths, StoragePaths::make(qryID, fileName, storageParam, number));
+  return std::unique_ptr<storage>(new storage(std::move(paths), storageType, false, false, -1, nullptr));
+}
+
 Result<> storage::attachDescriptor(const Descriptor *descriptorParam) {
   const bool descriptorExisted = descriptorFileExist();
   if (descriptorExisted) {
@@ -75,7 +82,7 @@ Result<> storage::attachDescriptor(const Descriptor *descriptorParam) {
                                 paths_.descriptorFile())});
     }
   } else {
-    if (descriptorParam == nullptr) {
+    if (descriptorParam == nullptr || isArchive()) {
       // Blad wolajacego, nie silnika: nie ma pliku .desc i nie podano deskryptora, wiec
       // nie ma z czego zbudowac magazynu. Osadzajacy proces chce to zobaczyc i zapytac.
       return fail(Errc::Config, "storage: no descriptor file and no descriptor provided: " + paths_.descriptorFile());
@@ -148,13 +155,15 @@ Result<> storage::attachStorage() {
   }
 
   // Wstrzyknięcie wariantu metadanych - dobór wariantu (inertny/cień indeksu/bazowy) realizuje fabryka.
-  metaData_ = makeMetaIndex(isDeclared(), accessor_->hasShadow(), descriptor, paths_.metaIndexFile());
+  metaData_ = makeMetaIndex(isDeclared(), accessor_->hasShadow(), descriptor, paths_.metaIndexFile(), isArchive());
   if (metaData_->initializationError()) return fail(*metaData_->initializationError());
 
   if (isDeclared()) return {};
 
   RDB_TRY_ASSIGN(recordsCount_, accessor_->count());
   detectStartupState();
+  // Rekord dopisany przy niezgodnym indeksie dostalby cudzy wzorzec NULL, a jego wlasny opisalby inny rekord (#707).
+  writeRefused_ = isArchive() || metaData_->totalRecords() != recordsCount_;
   return {};
 }
 
@@ -191,8 +200,8 @@ Result<> storage::initializeAccessor() {
   // Samo refFromCaller_ to za malo: SELECT planu tez ma deskryptor od wolajacego, ale jego plik
   // danych sklada silnik z katalogu magazynu i nazwy strumienia.
   const bool followFinalLink = refFromCaller_ && !descriptorRef(descriptor).empty();
-  RDB_TRY_ASSIGN(accessor_, makeAccessor(storageType_, paths_.storageFile(), descriptor, isOneShot_, percounter_,
-                                         followFinalLink, memory_));
+  RDB_TRY_ASSIGN(accessor_, makeAccessor(storageType_, paths_.liveFile(), descriptor, isOneShot_, percounter_, followFinalLink,
+                                         memory_, paths_.archive()));
   return {};
 }
 
@@ -223,6 +232,7 @@ Result<> storage::resetForUnitTest() {
   recordsCount_ = 0;
 
   if (metaData_) (*metaData_).reset();
+  writeRefused_ = false;
 
   RDB_TRY_ASSIGN(const size_t onMedium, accessor_->count());
   if (recordsCount_ != onMedium) {
@@ -252,7 +262,7 @@ bool storage::descriptorFileExist() const {
   return std::filesystem::exists(paths_.descriptorFile(), ec);
 }
 
-void storage::setDisposable(bool value) { isDisposable_ = value; }
+void storage::setDisposable(bool value) { isDisposable_ = value && !isArchive(); }
 
 void storage::releaseOnHold() { isHold_ = false; }
 
@@ -272,6 +282,21 @@ Result<> storage::notPrepared() const {
   return {};
 }
 
+std::string storage::indexWarning() const {
+  if (!metaData_ || isDeclared() || isMemoryBackedStorage() || metaData_->totalRecords() == recordsCount_) return {};
+  return fmt::format("'{}' holds {} record(s), but its index '{}' describes {}; NULL markers may be missing or misplaced{}",
+                     paths_.storageFile(), recordsCount_, paths_.metaIndexFile(), metaData_->totalRecords(),
+                     isArchive() ? "" : ", and writes are refused until purge");
+}
+
+Error storage::writeRefusal() const {
+  if (isArchive())
+    return {Errc::Config, fmt::format("storage: '{}' is a rotation archive, which is read-only", paths_.storageFile())};
+  return {Errc::Config,
+          fmt::format("storage: '{}' holds {} record(s), but its index '{}' describes {}; purge the storage to write again",
+                      paths_.storageFile(), recordsCount_, paths_.metaIndexFile(), metaData_->totalRecords())};
+}
+
 void storage::fire() {
   buffer_.fire(*storagePayload_);
   recordsCount_++;
@@ -279,6 +304,7 @@ void storage::fire() {
 
 Result<> storage::purge() {
   RDB_TRY(requirePrepared());
+  if (isArchive()) return fail(writeRefusal());
 
   // Nieudany purge zostawia dane na nosniku; bez zatrzymania recordsCount_ = 0 rozjechalby sie z count().
   if (const auto result = accessor_->write(nullptr, 0); result != 0) {
@@ -290,6 +316,7 @@ Result<> storage::purge() {
   recordsCount_ = 0;
 
   (*metaData_).reset();  // czyści indeks oraz liczniki maszyny gap
+  writeRefused_ = false;
   return {};
 }
 
@@ -468,6 +495,8 @@ void storage::setCapacity(const int capacity) {
 
 Result<WriteStatus> storage::write(const size_t recordIndex) {
   RDB_TRY(requirePrepared());
+  if (writeRefused_) [[unlikely]]
+    return fail(writeRefusal());
   const auto nullInfo = storagePayload_->getNullBitset();
 
   // Maszyna detekcji gap żyje w metaData: rekord all-null poza fazą nullfill jest pochłaniany
@@ -548,8 +577,9 @@ void storage::detectStartupState() {
 
   // Pusty magazyn nie moze czytac indeksu osieroconego przez starsza wersje silnika.
   // Numeru tamtej sesji nie znamy; archiwizacja odbywa sie teraz przy zamknieciu.
+  // Tylko przy starcie planu: do #707 samo `open` w xtrdb kasowalo indeks strumienia VOLATILE.
   if (recordsCount_ == 0 && !metaData_->isEmpty()) {
-    (*metaData_).reset();
+    if (refFromCaller_) (*metaData_).reset();
     return;
   }
 

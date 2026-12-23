@@ -7,6 +7,7 @@
 #include "faccposix.hpp"
 #include "faccposixshd.hpp"
 #include "retention.hpp"
+#include "storageRotation.hpp"
 
 /// @brief Klasa groupFile udostępnia magazyn rekordów podzielony na segmenty zgodnie z polityką retencji.
 ///
@@ -27,7 +28,8 @@
 /// - [fagrp.group-file.12~1] przy tworzeniu obiektu odtwarzać stan grupy na podstawie istniejących plików segmentów, wybierając
 ///   spójny końcowy fragment sekwencji ograniczony dodatnim limitem retention_.segments i rekonstruując removedSegments_,
 /// - [fagrp.group-file.13~1] przy odtwarzaniu stanu pozostawiać bez zmian pliki segmentów pominięte przy wyborze tego fragmentu,
-/// - [fagrp.group-file.14~1] zwracać przez firstRetained() indeks pierwszego rekordu najstarszego zachowanego segmentu.
+/// - [fagrp.group-file.14~1] zwracać przez firstRetained() indeks pierwszego rekordu najstarszego zachowanego segmentu,
+/// - [fagrp.group-file.15~1] dla numeru archiwum innego niż kLiveFile odtwarzać grupę z segmentów `<nazwa>_segment_<n>.old<archive>` tylko do odczytu; brak takich segmentów zgłaszać przez initializationError() bez tworzenia plików, a każdy zapis i purge odrzucać z EROFS.
 ///
 /// @note Klasa zarządza segmentacją i retencją, ale nie interpretuje zawartości rekordów ani semantyki null.
 /// @note Pozycje wskazujące rekordy należące do już usuniętych segmentów są traktowane jako niedostępne do odczytu i aktualizacji.
@@ -51,6 +53,7 @@ class groupFile : public FileInterface {
   size_t removedSegments_ = 0;
 
   int percounter_;
+  int archive_;
   // Tylko bez retencji: segment `<nazwa>_segment_N` to nazwa zlozona przez silnik, nie REF wolajacego (#374).
   bool followFinalLink_;
   std::string initializationError_;
@@ -58,7 +61,7 @@ class groupFile : public FileInterface {
 
  public:
   groupFile(std::string_view fileName, const Descriptor &descriptor, const retention_t &retention, int percounter,
-            bool followFinalLink = false);
+            bool followFinalLink = false, int archive = kLiveFile);
   ~groupFile() override;
 
   using FileInterface::read;

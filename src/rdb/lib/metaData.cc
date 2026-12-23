@@ -77,12 +77,15 @@ std::pair<std::optional<size_t>, size_t> metaData::locateRecord(size_t recordInd
 
 // ── Construction / destruction ───────────────────────────────────────
 
-metaData::metaData(const Descriptor &descriptor, std::string metaFilePath)
+metaData::metaData(const Descriptor &descriptor, std::string metaFilePath, const bool readOnly)
     : store_(std::move(metaFilePath), sizeof(uint8_t) + (2 * sizeof(size_t)) + packedByteCount(descriptor.size())),
       descriptorRef_(std::make_shared<Descriptor>(descriptor)) {
   createNullBitsetTemplate();
   loadIndex();
-  if (!store_.empty() && !store_.fileExists()) store_.saveHeader();
+  if (readOnly)
+    store_.abandon();
+  else if (!store_.empty() && !store_.fileExists())
+    store_.saveHeader();
 }
 
 metaData::~metaData() {

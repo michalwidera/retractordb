@@ -12,15 +12,12 @@
 #include <fmt/format.h>
 
 #include "rdb/storageFile.hpp"
-#include "rdb/storageRotation.hpp"
 
 namespace rdb {
 
 namespace {
 constexpr mode_t kDefaultFileMode = 0644;
 }
-
-std::string posixBinaryFileWithShadow::shadowName() const { return filename_ + ".shadow"; }
 
 /// @brief Wyszukuje rekord w pliku cienia na podstawie pozycji.
 /// Shadow file przechowuje pary (size_t position, uint8_t data[recordSize_]).
@@ -49,10 +46,12 @@ ssize_t posixBinaryFileWithShadow::shadowFind(uint8_t *ptrData, size_t position)
 }
 
 posixBinaryFileWithShadow::posixBinaryFileWithShadow(const std::string_view fileName, const Descriptor &descriptor,
-                                                     int percounter, const bool followFinalLink)
-    : filename_(std::string(fileName)),
+                                                     int percounter, const bool followFinalLink, const int archive)
+    : filename_(storedName(std::string(fileName), archive)),
+      shadowName_(storedName(std::string(fileName) + ".shadow", archive)),
       recordSize_(static_cast<ssize_t>(descriptor.getSizeInBytes())),
-      percounter_(percounter) {
+      percounter_(archive >= 0 ? -1 : percounter),
+      archive_(archive) {
   // Uzasadnienie jak w posixBinaryFile: status zamiast asercji.
   if (recordSize_ == 0) {
     initializationError_ = "posixBinaryFileWithShadow: record size must be > 0 for '" + filename_ + "'";
@@ -67,12 +66,13 @@ posixBinaryFileWithShadow::posixBinaryFileWithShadow(const std::string_view file
   }
 
   fs_ec.clear();
-  const bool shadowFileExisted = std::filesystem::exists(shadowName(), fs_ec);
+  const bool shadowFileExisted = std::filesystem::exists(shadowName_, fs_ec);
   if (fs_ec) {
-    SPDLOG_WARN("Failed to check if {} exists: {}", shadowName(), fs_ec.message());
+    SPDLOG_WARN("Failed to check if {} exists: {}", shadowName_, fs_ec.message());
   }
 
-  fd = openStorageFile(filename_, O_RDWR | O_CREAT, kDefaultFileMode, followFinalLink);
+  const int flags = archive_ >= 0 ? O_RDONLY : O_RDWR | O_CREAT;
+  fd              = openStorageFile(filename_, flags, kDefaultFileMode, followFinalLink);
   if (fd < 0) {
     const int openErrno  = errno;  // przed skladaniem napisu - uzasadnienie w faccposix.cc
     initializationError_ = "cannot open output file '" + filename_ + "': " + strerror(openErrno);
@@ -81,15 +81,18 @@ posixBinaryFileWithShadow::posixBinaryFileWithShadow(const std::string_view file
     return;
   }
 
-  fd_shadow = openStorageFile(shadowName(), O_RDWR | O_CREAT, kDefaultFileMode);
+  fd_shadow = openStorageFile(shadowName_, flags, kDefaultFileMode);
+  // Magazyn bez aktualizacji nie zostawia archiwum cienia: strumien DIRECT nie ma go nigdy.
+  if (archive_ >= 0 && fd_shadow < 0 && errno == ENOENT) return;
   if (fd_shadow < 0) {
     const int openErrno  = errno;
-    initializationError_ = "cannot open output file '" + shadowName() + "': " + strerror(openErrno);
+    initializationError_ = "cannot open output file '" + shadowName_ + "': " + strerror(openErrno);
     initializationErrno_ = openErrno;
     percounter_          = -1;
-    if (!mainFileExisted) std::filesystem::remove(filename_, fs_ec);
+    if (!mainFileExisted && archive_ < 0) std::filesystem::remove(filename_, fs_ec);
     return;
   }
+  if (archive_ >= 0) return;  // archiwum zostaje, jakie jest: czytane sa tylko pelne rekordy i wpisy
 
   if (mainFileExisted) {
     const off_t mainSize = ::lseek(fd, 0, SEEK_END);
@@ -112,14 +115,14 @@ posixBinaryFileWithShadow::posixBinaryFileWithShadow(const std::string_view file
     const ssize_t entrySize = static_cast<ssize_t>(sizeof(size_t)) + recordSize_;
     const off_t shadowSize  = ::lseek(fd_shadow, 0, SEEK_END);
     if (shadowSize < 0) {
-      SPDLOG_ERROR("::lseek shadow {} failed during state restore: {}", shadowName(), strerror(errno));
+      SPDLOG_ERROR("::lseek shadow {} failed during state restore: {}", shadowName_, strerror(errno));
     } else {
       const off_t alignedShadowSize = (shadowSize / entrySize) * entrySize;
       if (alignedShadowSize != shadowSize) {
-        SPDLOG_WARN("{} has {} trailing bytes; truncating to {} to restore consistent shadow entries", shadowName(),
+        SPDLOG_WARN("{} has {} trailing bytes; truncating to {} to restore consistent shadow entries", shadowName_,
                     shadowSize - alignedShadowSize, alignedShadowSize);
         if (::ftruncate(fd_shadow, alignedShadowSize) != 0) {
-          SPDLOG_ERROR("::ftruncate shadow {} to {} failed during state restore: {}", shadowName(), alignedShadowSize,
+          SPDLOG_ERROR("::ftruncate shadow {} to {} failed during state restore: {}", shadowName_, alignedShadowSize,
                        strerror(errno));
           writeBlocked_ = true;
         }
@@ -130,17 +133,17 @@ posixBinaryFileWithShadow::posixBinaryFileWithShadow(const std::string_view file
 
 posixBinaryFileWithShadow::~posixBinaryFileWithShadow() {
   if (fd_shadow >= 0) {
-    if (::fsync(fd_shadow) != 0) {
-      SPDLOG_ERROR("::fsync shadow {} failed before close: {}", shadowName(), strerror(errno));
+    if (archive_ < 0 && ::fsync(fd_shadow) != 0) {
+      SPDLOG_ERROR("::fsync shadow {} failed before close: {}", shadowName_, strerror(errno));
     }
     if (::close(fd_shadow) != 0) {
-      SPDLOG_ERROR("::close shadow {} failed: {}", shadowName(), strerror(errno));
+      SPDLOG_ERROR("::close shadow {} failed: {}", shadowName_, strerror(errno));
     }
     fd_shadow = -1;
   }
 
   if (fd >= 0) {
-    if (::fsync(fd) != 0) {
+    if (archive_ < 0 && ::fsync(fd) != 0) {
       SPDLOG_ERROR("::fsync {} failed before close: {}", filename_, strerror(errno));
     }
     if (::close(fd) != 0) {
@@ -150,7 +153,7 @@ posixBinaryFileWithShadow::~posixBinaryFileWithShadow() {
   }
 
   if (percounter_ >= 0) {
-    for (const auto &file : {filename_, shadowName()}) {
+    for (const auto &file : {filename_, shadowName_}) {
       const std::string rotated_filename = file + ".old" + std::to_string(percounter_);
       (void)rotateStorageFile(file, rotated_filename);
     }
@@ -159,13 +162,13 @@ posixBinaryFileWithShadow::~posixBinaryFileWithShadow() {
 
 // Plik porzucony celowo nie jest archiwum i nie wymaga fsync() - uzasadnienie przy posixBinaryFile::discard.
 void posixBinaryFileWithShadow::discard() {
-  if (fd_shadow >= 0 && ::close(fd_shadow) != 0) SPDLOG_ERROR("::close shadow {} failed: {}", shadowName(), strerror(errno));
+  if (fd_shadow >= 0 && ::close(fd_shadow) != 0) SPDLOG_ERROR("::close shadow {} failed: {}", shadowName_, strerror(errno));
   if (fd >= 0 && ::close(fd) != 0) SPDLOG_ERROR("::close {} failed: {}", filename_, strerror(errno));
   fd_shadow = -1;
   fd        = -1;
   std::error_code ec;  // uzasadnienie przy posixBinaryFile::discard
   std::filesystem::remove(filename_, ec);
-  std::filesystem::remove(shadowName(), ec);
+  std::filesystem::remove(shadowName_, ec);
   percounter_ = -1;
 }
 
@@ -173,12 +176,13 @@ auto posixBinaryFileWithShadow::name() -> std::string & { return filename_; }
 
 // Uzasadnienie przy posixBinaryFile::undoAppend. Tu oba pliki tylko rosna: glowny o rekord, cien o wpis.
 ssize_t posixBinaryFileWithShadow::undoAppend(const int file, const off_t length, const ssize_t error) {
-  if (!restoreStorageLength(file, length, file == fd ? filename_ : shadowName())) writeBlocked_ = true;
+  if (!restoreStorageLength(file, length, file == fd ? filename_ : shadowName_)) writeBlocked_ = true;
   return error;
 }
 
 ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vector<bool> & /*nullBitset*/,
                                          const size_t position) {
+  if (archive_ >= 0 && fd >= 0) return EROFS;
   if (fd < 0 || fd_shadow < 0) return EBADF;
 
   if (ptrData == nullptr && position == 0) {
@@ -236,7 +240,7 @@ ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vect
   ssize_t wr = ::write(fd_shadow, &position, sizeof(size_t));
   if (wr != sizeof(size_t)) {
     const int error = wr < 0 ? errno : EIO;
-    SPDLOG_ERROR("::write shadow position {} failed: {}", shadowName(), strerror(error));
+    SPDLOG_ERROR("::write shadow position {} failed: {}", shadowName_, strerror(error));
     return undoAppend(fd_shadow, result, error);
   }
 
@@ -248,7 +252,7 @@ ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vect
   while (sizesh > 0) {
     ssize_t write_result = ::write(fd_shadow, ptr, sizesh);
     if (write_result == 0) {
-      SPDLOG_ERROR("::write shadow {} made no progress", shadowName());
+      SPDLOG_ERROR("::write shadow {} made no progress", shadowName_);
       return undoAppend(fd_shadow, result, EIO);
     }
     if (write_result > 0) {
@@ -259,11 +263,11 @@ ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vect
     }
     if (errno != EINTR) {
       const int error = errno;
-      SPDLOG_ERROR("::write shadow {} failed: {}", shadowName(), strerror(error));
+      SPDLOG_ERROR("::write shadow {} failed: {}", shadowName_, strerror(error));
       return undoAppend(fd_shadow, result, error);
     }
     if (++retries > maxRetries) {
-      SPDLOG_ERROR("::write shadow {} failed after {} EINTR retries", shadowName(), maxRetries);
+      SPDLOG_ERROR("::write shadow {} failed after {} EINTR retries", shadowName_, maxRetries);
       return undoAppend(fd_shadow, result, EINTR);
     }
   }
@@ -272,10 +276,10 @@ ssize_t posixBinaryFileWithShadow::write(const uint8_t *ptrData, const std::vect
 
 ssize_t posixBinaryFileWithShadow::read(uint8_t *ptrData, std::vector<bool> &nullBitset, const size_t position) {
   nullBitset.clear();
-  if (fd < 0 || fd_shadow < 0) return EBADF;
+  if (fd < 0 || (fd_shadow < 0 && archive_ < 0)) return EBADF;
 
   // Najpierw szukaj w pliku cienia
-  if (shadowFind(ptrData, position) == EXIT_SUCCESS) return EXIT_SUCCESS;
+  if (fd_shadow >= 0 && shadowFind(ptrData, position) == EXIT_SUCCESS) return EXIT_SUCCESS;
 
   // Fallback - odczyt z głównego pliku
   constexpr int maxRetries = 5;
@@ -310,10 +314,11 @@ Result<size_t> posixBinaryFileWithShadow::count() {
 }
 
 ssize_t posixBinaryFileWithShadow::merge() {
+  if (archive_ >= 0) return EROFS;
   struct stat shadow_stat;
   if (fstat(fd_shadow, &shadow_stat) != 0) {
     const int error = errno;
-    SPDLOG_ERROR("::fstat shadow {} failed: {}", shadowName(), strerror(error));
+    SPDLOG_ERROR("::fstat shadow {} failed: {}", shadowName_, strerror(error));
     return error;
   }
 
@@ -344,7 +349,7 @@ ssize_t posixBinaryFileWithShadow::merge() {
   auto result = ::ftruncate(fd_shadow, 0);
   if (result != 0) {
     const int error = errno;
-    SPDLOG_ERROR("::ftruncate shadow {} failed: {}", shadowName(), strerror(error));
+    SPDLOG_ERROR("::ftruncate shadow {} failed: {}", shadowName_, strerror(error));
     return error;
   }
   return EXIT_SUCCESS;

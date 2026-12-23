@@ -25,7 +25,8 @@ namespace rdb {
 /// - [metashadow.meta-shadow.4~1] przy udanym I/O zapisywać nadpisania do pliku i odtwarzać je przez load(), które zastępuje stan w pamięci,
 /// - [metashadow.meta-shadow.5~1] umożliwiać scalenie nadpisań (w kolejności zapisu) do głównego indeksu przez wywołującego oraz odrzucenie
 ///   ich bez scalania, mirrorując odpowiednio merge() i usunięcie pliku .shadow danych,
-/// - [metashadow.meta-shadow.6~1] udostępniać konwencję nazewnictwa pliku cienia (<metaFilePath>.shadow) jako metodę statyczną, aby inne
+/// - [metashadow.meta-shadow.6~2] udostępniać konwencję nazewnictwa pliku cienia (<metaFilePath>.shadow, a dla archiwum
+///   <nazwa>.meta.old<N> - <nazwa>.meta.shadow.old<N>, jak nadaje ją rotacja) jako metodę statyczną, aby inne
 ///   warstwy (np. storageShadow, storage) mogły się do niej odwołać bez duplikowania sufiksu,
 /// - [metashadow.meta-shadow.7~1] zwalniać własną pamięć przy niszczeniu obiektu.
 ///   Nietestowalne: brak publicznego pomiaru zwalnianej pamięci; cykle życia metaShadow sprawdza ut_metaShadow_usage-valgrind.

@@ -7,6 +7,7 @@
 
 #include "descriptor.hpp"
 #include "error.hpp"
+#include "storageRotation.hpp"
 
 namespace rdb {
 
@@ -17,7 +18,8 @@ namespace rdb {
 /// - [storagepaths.storage-paths.1~1] przy konstrukcji walidować niepuste qryID i fileName; ścieżka deskryptora to qryID + ".desc",
 /// - [storagepaths.storage-paths.2~1] jeśli podano katalog storageParam - sprawdzić, że istnieje, i osadzić w nim ścieżki deskryptora oraz danych;
 ///   każda z tych kontroli kończy się błędem Errc::Config zwróconym z make(), a nie końcem procesu,
-/// - [storagepaths.storage-paths.3~1] utrzymywać w jednym miejscu niezmiennik metaIndexFile() == storageFile() + ".meta" przy każdej zmianie ścieżki danych,
+/// - [storagepaths.storage-paths.3~2] utrzymywać w jednym miejscu, przy każdej zmianie ścieżki danych, parę nazw danych i indeksu: `<nazwa>` i `<nazwa>.meta`,
+///   a dla numeru archiwum innego niż kLiveFile `<nazwa>.old<N>` i `<nazwa>.meta.old<N>`; liveFile() zwraca zawsze `<nazwa>`,
 /// - [storagepaths.storage-paths.4~1] realizować relokację pliku danych wg pola REF deskryptora (relocateFromRef()) - deskryptor może wskazać
 ///   inne położenie pliku danych; brak ścieżki danych po relokacji wraca jako Errc::Config,
 /// - [storagepaths.storage-paths.5~1] przy relokacji ustalać, czy REF wyprowadza plik danych poza katalogi dozwolone przez operatora
@@ -33,11 +35,15 @@ class StoragePaths {
   /// Errc::Config dla pustego identyfikatora albo storageParam, ktory nie istnieje lub nie jest katalogiem.
   /// Odmowa oznacza, ze obiekt nie powstaje, wiec removeAllFiles() nie moze zadzialac na zle
   /// skonfigurowanej sciezce - odrzucona konstrukcja niczego nie kasuje.
+  /// @param archive numer archiwum rotacji; fileName podaje wtedy nazwe sprzed rotacji.
   [[nodiscard]] static Result<StoragePaths> make(std::string_view qryID, std::string_view fileName,
-                                                 std::string_view storageParam);
+                                                 std::string_view storageParam, int archive = kLiveFile);
 
   [[nodiscard]] const std::string &descriptorFile() const { return descriptorFile_; }
   [[nodiscard]] const std::string &storageFile() const { return storageFile_; }
+  /// Nazwa danych sprzed rotacji - z niej akcesor sklada nazwy cienia i segmentow.
+  [[nodiscard]] const std::string &liveFile() const { return liveFile_; }
+  [[nodiscard]] int archive() const { return archive_; }
   [[nodiscard]] const std::string &metaIndexFile() const { return metaIndexFile_; }
 
   /// @brief Dodatkowe katalogi, do których REF może przenieść plik danych (`storage.ref_dirs`).
@@ -57,12 +63,14 @@ class StoragePaths {
 
  private:
   StoragePaths() = default;               ///< wylacznie przez make() - obiekt istnieje tylko z poprawna konfiguracja
-  void setStorageFile(std::string file);  ///< utrzymuje niezmiennik metaIndexFile_ == storageFile_ + ".meta"
+  void setStorageFile(std::string file);  ///< sklada wszystkie nazwy z nazwy sprzed rotacji
 
   std::string storageDir_;  ///< katalog z :STORAGE bez końcowego ukośnika; pusty = katalog roboczy procesu
   std::vector<std::string> refDirs_;
   bool refLeavesAllowedDirs_ = false;
   std::string descriptorFile_;
+  int archive_ = kLiveFile;
+  std::string liveFile_;
   std::string storageFile_;
   std::string metaIndexFile_;
 };

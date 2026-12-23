@@ -9,8 +9,11 @@
 
 #include <sys/stat.h>  // S_IF*
 
+#include <cerrno>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <vector>
 
 #include "rdb/accessorFactory.hpp"
 #include "rdb/descriptor.hpp"
@@ -171,4 +174,53 @@ TEST(AccessorFactoryTest, unsupported_type_message_names_the_accepted_values) {
   const std::string &message = made.error().message();
   EXPECT_NE(message.find("NONSENSE"), std::string::npos) << message;
   EXPECT_NE(message.find("TEXTSOURCE"), std::string::npos) << message;
+}
+
+// ---------------------------------------------------------------------------
+// Archiwum rotacji: typ z cieniem i bez, zawsze tylko do odczytu. MEMORY i zrodla deklarowane nie rotuja.
+// ---------------------------------------------------------------------------
+TEST(AccessorFactoryTest, archive_of_every_rotated_type_is_read_only) {
+  // covers: accessorfactory.make-accessor.5~1, accessorfactory.make-meta-index.3~1, metadata.meta-data.23~1
+  // covers: storageshadow.storage-shadow.11~1
+  auto desc = testDescriptor();
+  std::ofstream("af_archive.old2", std::ios::binary) << std::string(desc.getSizeInBytes(), 'x');
+  for (const std::string type : {"DEFAULT", "DIRECT", "POSIX", "POSIXSHD", "GENERIC"}) {
+    SCOPED_TRACE(type);
+    auto accessor = rdbtest::ok(rdb::makeAccessor(type, "af_archive", desc, false, -1, false, nullptr, 2));
+    ASSERT_EQ(accessor->initializationError(), "");
+    EXPECT_EQ(accessor->hasShadow(), type == "DEFAULT" || type == "POSIXSHD");
+    EXPECT_EQ(rdbtest::ok(accessor->count()), 1U);
+    EXPECT_EQ(accessor->write(nullptr, 0), EROFS);
+  }
+  for (const std::string type : {"MEMORY", "BINFILE", "DEVICE", "TEXTSOURCE"})
+    EXPECT_RDB_ERROR(rdb::makeAccessor(type, "af_archive", desc, false, -1, false, nullptr, 2), rdb::Errc::Config);
+  EXPECT_FALSE(std::filesystem::exists("af_archive"));
+  EXPECT_FALSE(std::filesystem::exists("af_archive.shadow.old2"));
+  std::filesystem::remove("af_archive.old2");
+
+  // Indeks archiwum: brak pliku to zero rekordow, a nie nowy plik; istniejacy zostaje bez zmian.
+  const std::vector<bool> nulls(desc.size(), true);
+  for (const bool hasShadow : {false, true}) {
+    SCOPED_TRACE(hasShadow);
+    EXPECT_TRUE(rdb::makeMetaIndex(false, hasShadow, desc, "af_archive.meta.old2", true)->isEmpty());
+    EXPECT_FALSE(std::filesystem::exists("af_archive.meta.old2"));
+
+    auto live = rdb::makeMetaIndex(false, hasShadow, desc, "af_archive.meta");
+    live->onRecordAppended(std::vector<bool>(desc.size(), false));
+    live->flushCurrentEntry();
+    ASSERT_RDB_OK(live->onRecordModified(0, nulls));
+    ASSERT_RDB_OK(live->rotate(2, false));
+    live.reset();
+    const auto bytes = std::filesystem::file_size("af_archive.meta.old2");
+    {
+      auto archived = rdb::makeMetaIndex(false, hasShadow, desc, "af_archive.meta.old2", true);
+      EXPECT_EQ(archived->totalRecords(), 1U);
+      EXPECT_EQ(archived->nullBitsetFor(0), nulls);
+      archived->onRecordAppended(nulls);  // odlaczony od pliku: zmiana zostaje w pamieci
+    }
+    EXPECT_EQ(std::filesystem::file_size("af_archive.meta.old2"), bytes);
+    EXPECT_FALSE(std::filesystem::exists("af_archive.meta"));
+    std::filesystem::remove("af_archive.meta.old2");
+    std::filesystem::remove("af_archive.meta.shadow.old2");
+  }
 }

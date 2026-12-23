@@ -74,7 +74,10 @@ Result<metaShadow::ShadowOverride> metaShadow::ShadowOverride::deserialize(std::
 // ── Construction ──────────────────────────────────────────────────────
 
 std::string metaShadow::shadowFilePathFor(std::string_view metaFilePath) {
-  return metaFilePath.empty() ? std::string{} : std::string(metaFilePath) + ".shadow";
+  if (metaFilePath.empty()) return {};
+  // Zywy indeks konczy sie na `.meta`, wiec przyrostek `.old<N>` zawsze oznacza archiwum.
+  const auto archived = parseArchiveName(metaFilePath);
+  return archived ? archiveName(archived->file + ".shadow", archived->number) : std::string(metaFilePath) + ".shadow";
 }
 
 metaShadow::metaShadow(const Descriptor &descriptor, const std::string &metaFilePath)

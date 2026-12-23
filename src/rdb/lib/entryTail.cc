@@ -33,7 +33,7 @@ void EntryTail::fellBehind(const size_t intactEntries, const std::string &path) 
     SPDLOG_ERROR("'{}' misses its latest entry after a failed write: {} - the next write will complete it", path,
                  strerror(errno));
   changedFrom(intactEntries);
-  state_  = State::Behind;
+  state_ = State::Behind;
 }
 
 void EntryTail::catchUp(const std::string &path, const size_t total, const EntryBytes &entryBytes) {

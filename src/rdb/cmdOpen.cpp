@@ -7,6 +7,7 @@
 
 #include "rdb/descriptor.hpp"
 #include "rdb/error.hpp"
+#include "rdb/storageRotation.hpp"
 
 std::pair<std::string, std::vector<std::string>> OpenCmd::usage() const {
   return {"open file [schema]",
@@ -18,9 +19,10 @@ bool OpenCmd::execute(CommandContext &ctx) {
     std::print("{}unrecognized or missing file:{}\n{}", ctx.colors.RED, ctx.file, ctx.colors.RESET);
     return false;
   }
-  const auto oldPos = ctx.file.find(".old");
-  const auto base   = (oldPos != std::string::npos) ? ctx.file.substr(0, oldPos) : ctx.file;
-  auto created      = rdb::storage::create(base, ctx.file, ctx.storageParam, ctx.storagePolicy);
+  const auto archived = rdb::parseArchiveName(ctx.file);
+  auto created =
+      archived ? rdb::storage::openArchive(archived->file, archived->file, archived->number, ctx.storageParam, ctx.storagePolicy)
+               : rdb::storage::create(ctx.file, ctx.file, ctx.storageParam, ctx.storagePolicy);
   if (!created) {
     std::print("{}open: {}\n{}", ctx.colors.RED, created.error().message(), ctx.colors.RESET);
     ctx.dacc.reset();
@@ -30,7 +32,8 @@ bool OpenCmd::execute(CommandContext &ctx) {
   rdb::Result<> opened;
   ctx.dacc->allowRefDirs(ctx.refDirs);
 
-  if (ctx.dacc->descriptorFileExist()) {
+  // Archiwum bez .desc odrzuca attachDescriptor(): schemat z klamer musialby zapisac nowy plik.
+  if (archived || ctx.dacc->descriptorFileExist()) {
     // attachDescriptor() nie konczy procesu i nie rzuca: odmowe (brak albo uszkodzenie .desc,
     // nieudane otwarcie magazynu) zwraca bledem. xtrdb jest powloka interaktywna: odmowa ma
     // zostac zgloszona i zostawic operatora przy prompcie, a nie wyrzucic go z narzedzia.
@@ -78,6 +81,7 @@ bool OpenCmd::execute(CommandContext &ctx) {
     ctx.dacc.reset();
     return false;
   }
+  if (const std::string warning = ctx.dacc->indexWarning(); !warning.empty()) std::println(std::cerr, "warning: {}", warning);
   ctx.payloadStatus = clean;
   ctx.dacc->setDisposable(false);
   if (ctx.dacc->isDeclared()) ctx.dacc->setCapacity(1);

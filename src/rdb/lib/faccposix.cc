@@ -12,7 +12,6 @@
 #include <fmt/format.h>
 
 #include "rdb/storageFile.hpp"
-#include "rdb/storageRotation.hpp"
 
 namespace rdb {
 
@@ -23,10 +22,12 @@ constexpr mode_t kDefaultFileMode = 0644;
 posixBinaryFile::posixBinaryFile(const std::string_view fileName,  //
                                  const Descriptor &descriptor,     //
                                  int percounter,                   //
-                                 const bool followFinalLink)       //
-    : filename_(std::string(fileName)),
+                                 const bool followFinalLink,       //
+                                 const int archive)                //
+    : filename_(storedName(std::string(fileName), archive)),
       recordSize_(static_cast<ssize_t>(descriptor.getSizeInBytes())),
-      percounter_(percounter) {
+      percounter_(archive >= 0 ? -1 : percounter),
+      archive_(archive) {
   // Deskryptor zerowej szerokosci odrzuca storage::attachDescriptor (Errc::Config) - akcesor
   // zbudowany wprost dostaje ten sam status co przy nieudanym otwarciu, zamiast asercji.
   if (recordSize_ == 0) {
@@ -41,7 +42,7 @@ posixBinaryFile::posixBinaryFile(const std::string_view fileName,  //
     SPDLOG_WARN("Failed to check if {} exists: {}", filename_, fs_ec.message());
   }
 
-  fd = openStorageFile(filename_, O_RDWR | O_CREAT, kDefaultFileMode, followFinalLink);
+  fd = openStorageFile(filename_, archive_ >= 0 ? O_RDONLY : O_RDWR | O_CREAT, kDefaultFileMode, followFinalLink);
   if (fd < 0) {
     const int openErrno  = errno;  // przed skladaniem napisu - alokacja moze ruszyc errno
     initializationError_ = "cannot open output file '" + filename_ + "': " + strerror(openErrno);
@@ -50,7 +51,7 @@ posixBinaryFile::posixBinaryFile(const std::string_view fileName,  //
     return;
   }
 
-  if (fileExisted) {
+  if (fileExisted && archive_ < 0) {
     const off_t fileSize = ::lseek(fd, 0, SEEK_END);
     if (fileSize < 0) {
       SPDLOG_ERROR("::lseek {} failed during state restore: {}", filename_, strerror(errno));
@@ -70,7 +71,7 @@ posixBinaryFile::posixBinaryFile(const std::string_view fileName,  //
 
 posixBinaryFile::~posixBinaryFile() {
   if (fd >= 0) {
-    if (::fsync(fd) != 0) {
+    if (archive_ < 0 && ::fsync(fd) != 0) {
       SPDLOG_ERROR("::fsync {} failed before close: {}", filename_, strerror(errno));
     }
     if (::close(fd) != 0) {
@@ -126,6 +127,7 @@ ssize_t posixBinaryFile::undoAppend(const off_t length, const ssize_t error) {
 
 ssize_t posixBinaryFile::write(const uint8_t *ptrData, const std::vector<bool> & /*nullBitset*/, const size_t position) {
   if (fd < 0) return EBADF;
+  if (archive_ >= 0) return EROFS;
 
   if (ptrData == nullptr && position == 0) {
     // Purge oproznia plik W MIEJSCU. Dawniej kasowal go po nazwie, a deskryptor zostawal

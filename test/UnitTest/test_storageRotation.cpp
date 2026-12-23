@@ -435,3 +435,22 @@ INSTANTIATE_TEST_SUITE_P(AllBackends, RotationPathsTest,
                                                               Failure::Close)));
 
 }  // namespace
+
+TEST(archiveNames, only_a_name_given_by_the_rotation_is_an_archive) {
+  // covers: storagerotation.stored-name.1~1, storagerotation.parse-archive-name.1~1
+  EXPECT_EQ(rdb::storedName("g", 0), "g.old0");
+  EXPECT_EQ(rdb::storedName("g", rdb::kLiveFile), "g");
+
+  for (const auto &[name, file, number] : std::vector<std::tuple<std::string, std::string, int>>{
+           {"g.old0", "g", 0}, {"dir/g.meta.old12", "dir/g.meta", 12}, {"g.old1.old2", "g.old1", 2}}) {
+    SCOPED_TRACE(name);
+    const auto archived = rdb::parseArchiveName(name);
+    ASSERT_TRUE(archived.has_value());
+    EXPECT_EQ(archived->file, file);
+    EXPECT_EQ(archived->number, number);
+    EXPECT_EQ(rdb::archiveName(archived->file, archived->number), name);
+  }
+  for (const auto *name : {"g", "g.old", "x.older", "g.old1.meta", "g.old-1", "g.old+1", "g.old007", "g.old1x", ".old1",
+                           "g.old99999999999999999999", ""})
+    EXPECT_FALSE(rdb::parseArchiveName(name).has_value()) << name;
+}

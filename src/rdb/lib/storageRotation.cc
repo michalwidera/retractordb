@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -72,6 +73,21 @@ bool rotateStorageFile(const std::string &source, const std::string &archive) {
 }
 
 std::string archiveName(const std::string &file, const int number) { return std::format("{}.old{}", file, number); }
+
+std::string storedName(const std::string &file, const int number) { return number < 0 ? file : archiveName(file, number); }
+
+std::optional<ArchivedFile> parseArchiveName(const std::string_view name) {
+  constexpr std::string_view kMarker = ".old";
+  const auto at                      = name.rfind(kMarker);
+  if (at == std::string_view::npos || at == 0) return std::nullopt;
+  const std::string_view digits = name.substr(at + kMarker.size());
+  int number                    = kLiveFile;
+  const auto [end, error]       = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+  if (error != std::errc{} || end != digits.data() + digits.size() || number < 0) return std::nullopt;
+  ArchivedFile archived{.file = std::string(name.substr(0, at)), .number = number};
+  if (archiveName(archived.file, number) != name) return std::nullopt;  // np. `.old007` - takiej nazwy rotacja nie nadaje
+  return archived;
+}
 
 Result<> archiveStorageFiles(const std::vector<std::string> &files, const int number) {
   std::set<std::filesystem::path> directories;

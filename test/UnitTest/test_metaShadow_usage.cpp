@@ -301,3 +301,9 @@ TEST(MetaShadowStaticTest, shadowFilePathFor_dopisuje_sufiks) {
   EXPECT_EQ(rdb::metaShadow::shadowFilePathFor("foo.meta"), "foo.meta.shadow");
   EXPECT_EQ(rdb::metaShadow::shadowFilePathFor(""), "");
 }
+
+TEST(MetaShadowStaticTest, cien_archiwum_nosi_nazwe_nadana_przez_rotacje) {
+  // covers: metashadow.meta-shadow.6~2
+  EXPECT_EQ(rdb::metaShadow::shadowFilePathFor("foo.meta.old12"), "foo.meta.shadow.old12");
+  EXPECT_EQ(rdb::metaShadow::shadowFilePathFor("foo.old1.meta"), "foo.old1.meta.shadow");
+}

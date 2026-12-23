@@ -238,7 +238,10 @@ int main(int argc, char *argv[]) {
       continue;
     }
     if (cmd == "quitdrop" || cmd == "qd") {
-      if (dacc) dacc->setDisposable(true);
+      if (dacc && dacc->isArchive())
+        std::print("{}{}: a rotation archive is read-only, nothing removed\n{}", colors.RED, cmd, colors.RESET);
+      else if (dacc)
+        dacc->setDisposable(true);
       break;
     }
     if (cmd == "echo") {

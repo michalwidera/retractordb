@@ -4,6 +4,7 @@
 
 #include "descriptor.hpp"
 #include "fainterface.hpp"
+#include "storageRotation.hpp"
 
 namespace rdb {
 
@@ -28,7 +29,8 @@ namespace rdb {
 /// - [faccposixshd.posix-binary-file-with-shadow.14~1] przy tworzeniu obiektu odtwarzać stan z istniejącego pliku głównego i istniejącego pliku cienia, przycinając niepełne końcówki wpisów,
 /// - [faccposixshd.posix-binary-file-with-shadow.15~1] zwalniać deskryptory plików przy niszczeniu obiektu i podejmować próbę utrwalenia zapisanych danych przez fsync,
 /// - [faccposixshd.posix-binary-file-with-shadow.16~1] po nieudanym dopisaniu albo nieudanym zapisie wpisu cienia przywracać długość danego pliku sprzed zapisu i zwracać kod błędu zapisu; udany zapis nie wykonuje w tym celu żadnych wywołań systemowych,
-/// - [faccposixshd.posix-binary-file-with-shadow.17~1] gdy urwanego końca jednego z plików nie da się usunąć (po nieudanym zapisie albo przy tworzeniu obiektu), odrzucać dopisania i aktualizacje z EIO aż do udanego purge; odczyt działa dalej.
+/// - [faccposixshd.posix-binary-file-with-shadow.17~1] gdy urwanego końca jednego z plików nie da się usunąć (po nieudanym zapisie albo przy tworzeniu obiektu), odrzucać dopisania i aktualizacje z EIO aż do udanego purge; odczyt działa dalej,
+/// - [faccposixshd.posix-binary-file-with-shadow.18~1] dla numeru archiwum innego niż kLiveFile czytać pliki `<nazwa>.old<archive>` i `<nazwa>.shadow.old<archive>` bez tworzenia, przycinania i rotacji; brak cienia oznacza brak aktualizacji, brak pliku głównego zgłaszać przez initializationError(), a każdy zapis, purge i merge odrzucać z EROFS.
 ///
 /// @note Klasa nie utrzymuje osobnego indeksu zmian; wyszukiwanie aktualizacji w pliku cienia odbywa się przez przeszukiwanie wpisów od końca.
 /// @note Zwykłe operacje update nie modyfikują głównego pliku danych; fizyczne scalenie zmian następuje dopiero po wywołaniu merge().
@@ -36,6 +38,7 @@ namespace rdb {
 
 class posixBinaryFileWithShadow : public FileInterface {
   std::string filename_;
+  std::string shadowName_;
   const ssize_t recordSize_;
   /**
    * @brief Posix File Descriptor for main file
@@ -48,18 +51,19 @@ class posixBinaryFileWithShadow : public FileInterface {
    */
   int fd_shadow{-1};
   int percounter_;
+  int archive_;
   std::string initializationError_;
   int initializationErrno_{0};
   bool writeBlocked_{false};  ///< w jednym z plikow zostal urwany wpis, ktorego nie dalo sie usunac
 
-  [[nodiscard]] std::string shadowName() const;
   ssize_t shadowFind(uint8_t *ptrData, size_t position) const;
   ssize_t undoAppend(int file, off_t length, ssize_t error);
 
  public:
   /// @param followFinalLink plik danych spod REF wolajacego moze byc dowiazaniem; cien `.shadow` nigdy (#374)
+  /// @param archive numer archiwum rotacji do odczytu; fileName podaje wtedy nazwe sprzed rotacji
   posixBinaryFileWithShadow(std::string_view fileName, const Descriptor &descriptor, int percounter = -1,
-                            bool followFinalLink = false);
+                            bool followFinalLink = false, int archive = kLiveFile);
   ~posixBinaryFileWithShadow() override;
 
   // Kopia zamknelaby te same deskryptory dwa razy; akcesor zyje wylacznie w unique_ptr (R-01, #274).

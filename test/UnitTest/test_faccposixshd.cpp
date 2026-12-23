@@ -3,6 +3,7 @@
 
 #include <sys/stat.h>
 
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
@@ -1057,6 +1058,64 @@ TEST_F(ShadowFileTest, discard_closes_without_fsync) {
     ASSERT_EQ(file.write(&data), EXIT_SUCCESS);
   }
   EXPECT_EQ(g_fsync_calls, 2);  // plik glowny i cien
+}
+
+// Archiwum rotacji (#707): aktualizacje z archiwum cienia wygrywaja, brak cienia to brak aktualizacji, a pliki - takze
+// urwane - zostaja bez zmian.
+TEST_F(ShadowFileTest, archive_is_read_with_its_shadow_and_never_changed) {
+  // covers: faccposixshd.posix-binary-file-with-shadow.18~1
+  const std::string path = sandboxPath("shd_archive");
+  const auto desc4       = makeDesc(4);
+  std::array<uint8_t, 4> record{'n', 'e', 'w', '!'};
+  {
+    rdb::posixBinaryFileWithShadow file(path, desc4, 3);
+    for (const char *text : {"aaaa", "bbbb"})
+      ASSERT_EQ(file.write(reinterpret_cast<const uint8_t *>(text)), EXIT_SUCCESS);
+    ASSERT_EQ(file.write(record.data(), 4), EXIT_SUCCESS);
+  }
+  const std::string shadow = path + ".shadow.old3";
+  ASSERT_TRUE(std::filesystem::exists(shadow));
+  std::ofstream(path + ".old3", std::ios::binary | std::ios::app) << "c";
+  std::ofstream(shadow, std::ios::binary | std::ios::app) << "c";
+  const auto shadowBytes = std::filesystem::file_size(shadow);
+
+  const auto expectRecord = [&](rdb::posixBinaryFileWithShadow &file, const size_t position, const std::string &text) {
+    ASSERT_EQ(file.read(record.data(), position), EXIT_SUCCESS);
+    EXPECT_EQ(std::string(record.begin(), record.end()), text);
+  };
+  {
+    rdb::posixBinaryFileWithShadow file(path, desc4, 7, false, 3);
+    ASSERT_EQ(file.initializationError(), "");
+    EXPECT_EQ(rdbtest::ok(file.count()), 2U);
+    expectRecord(file, 0, "aaaa");
+    expectRecord(file, 4, "new!");
+    EXPECT_EQ(file.write(record.data()), EROFS);
+    EXPECT_EQ(file.write(record.data(), 0), EROFS);
+    EXPECT_EQ(file.write(nullptr, 0), EROFS);
+    EXPECT_EQ(file.merge(), EROFS);
+  }
+  EXPECT_EQ(std::filesystem::file_size(path + ".old3"), 9U);
+  EXPECT_EQ(std::filesystem::file_size(shadow), shadowBytes);
+
+  std::filesystem::remove(shadow);
+  {
+    rdb::posixBinaryFileWithShadow file(path, desc4, -1, false, 3);
+    ASSERT_EQ(file.initializationError(), "");
+    expectRecord(file, 4, "bbbb");
+    EXPECT_EQ(file.write(record.data()), EROFS);
+  }
+  const rdb::posixBinaryFileWithShadow missing(path, desc4, -1, false, 4);
+  EXPECT_EQ(missing.initializationErrno(), ENOENT);
+
+  // Cien jest, ale nie wolno go otworzyc (dowiazanie, #374): to blad, a nie "brak aktualizacji".
+  std::filesystem::create_symlink(path + ".old3", shadow);
+  EXPECT_EQ(rdb::posixBinaryFileWithShadow(path, desc4, -1, false, 3).initializationErrno(), ELOOP);
+  std::filesystem::remove(shadow);
+
+  std::vector<std::string> left;
+  for (const auto &entry : std::filesystem::directory_iterator(std::filesystem::path(path).parent_path()))
+    left.push_back(entry.path().filename().string());
+  EXPECT_EQ(left, std::vector<std::string>{"shd_archive.old3"});
 }
 
 // NOLINTEND(modernize-avoid-c-arrays)
