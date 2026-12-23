@@ -66,7 +66,7 @@ struct PlanSource {
 /// Funkcja dropStaleAdHocArtifacts powinna:
 /// - [plansource.drop-stale-ad-hoc-artifacts.1~1] dla węzłów wynikowych z listy nazw stosować regułę startu planu: bez otwartego licznika sesji kasować pełną rodzinę plików, a z licznikiem przenosić pliki węzłów plikowych do archiwum; pozostałych węzłów, dyrektyw i deklaracji nie dotykać.
 /// - [plansource.drop-stale-ad-hoc-artifacts.2~1] wybierać numer archiwum jak dropStalePlanArtifacts, licząc przerwaną sesję od numeru bieżącej, który pozostaje bez zmian.
-/// - [plansource.drop-stale-ad-hoc-artifacts.3~1] zanim zmieni jakikolwiek plik, odmawiać, gdy któryś z nich należy do węzła spoza listy (magazyn, `.desc`, źródło deklaracji) albo jest plikiem licznika, podając strumień, plik i jego właściciela.
+/// - [plansource.drop-stale-ad-hoc-artifacts.3~2] zanim zmieni jakikolwiek plik, odmawiać według reguły checkFileOwners dla węzłów z listy, z plikiem otwartego licznika sesji w miejscu dyrektywy `:ROTATION`; dla pustej listy nie robić nic.
 ///
 /// @param storageDir katalog magazynu dzialajacego planu - dyrektyw `:STORAGE` i `:ROTATION` w drzewie juz nie ma
 /// @param session licznik biezacej sesji albo nullptr, gdy plan nie ma `:ROTATION`
@@ -133,8 +133,25 @@ struct PlanSource {
 /// - [plansource.check-storage-directory.4~1] dla ścieżki, która nie jest katalogiem (także ENOTDIR ze stat), zwracać odmowę klasy Plan, a dla innego błędu stat odmowę klasy Environment, w obu przypadkach z errno.
 [[nodiscard]] rdb::Refusal checkStorageDirectory(const qTree &plan, std::string_view defaultStorageDir);
 
+/// Funkcja checkFileOwners powinna:
+/// - [plansource.check-file-owners.1~1] odrzucać z klasą Plan plan, w którym plik zapisywany przez jeden węzeł należy też do innego: jest jego plikiem albo źródłem jego deklaracji, podając strumień, plik i właściciela.
+/// - [plansource.check-file-owners.2~1] za pliki zapisywane uważać `<id>.desc` każdego węzła, a dla węzła wynikowego, także pośredniego i MEMORY, całą rodzinę kasowaną przez start: plik danych (nazwa z `FILE` albo id) z cieniem `.shadow`, `.meta` z cieniem i segmenty retencji z cieniami, niezależnie od RETENTION w planie.
+/// - [plansource.check-file-owners.3~1] odrzucać zapis do pliku licznika z dyrektywy `:ROTATION`.
+/// - [plansource.check-file-owners.4~1] porównywać ścieżki rozwiązane względem katalogu roboczego i dowiązań, bez rozróżniania wielkości liter; w ścieżce wyniku nie rozwiązywać ostatniego członu.
+/// - [plansource.check-file-owners.5~1] przyjmować źródło wspólne dla kilku deklaracji, także gdy leży w katalogu magazynu.
+/// - [plansource.check-file-owners.6~1] przy niepustej liście nazw badać tylko pliki zapisywane przez węzły z listy, porównując je ze wszystkimi węzłami planu.
+/// - [plansource.check-file-owners.7~1] nie zmieniać ani nie otwierać żadnego pliku.
+///
+/// @note #708: magistrala porownuje pliki tylko miedzy instancjami. Do 0.1.16 dwa wyniki w jednym pliku konczyly
+///       proces bledem krytycznym przy pierwszym zapisie, a wynik wskazujacy zrodlo - przez `FILE` albo sama
+///       nazwe strumienia - kasowal plik uzytkownika w dropStalePlanArtifacts. Segmenty licza sie zawsze, bo
+///       start kasuje je takze po poprzednim planie: strumienie `x` i `x_segment_0` nie moga stac obok siebie.
+///       Ad-hoc moze zadeklarowac zrodlo, ktore dzialajacy plan wlasnie pisze - niczego to nie kasuje.
+[[nodiscard]] rdb::Refusal checkFileOwners(const qTree &plan, std::string_view defaultStorageDir,
+                                           const std::vector<std::string> &streamNames = {});
+
 /// Funkcja checkPlanStorage powinna:
-/// - [plansource.check-plan-storage.1~1] wykonywać kolejno checkStorageDirectory, checkKeptStores, checkDescriptorFiles, checkDeclaredSources i checkOutputFilesOpenable z tymi samymi argumentami i zwracać pierwszą niepustą odmowę.
+/// - [plansource.check-plan-storage.1~2] wykonywać kolejno checkStorageDirectory, checkFileOwners, checkKeptStores, checkDescriptorFiles, checkDeclaredSources i checkOutputFilesOpenable z tymi samymi argumentami i zwracać pierwszą niepustą odmowę.
 /// - [plansource.check-plan-storage.2~1] nie sprawdzać licznika rotacji, który wołający sprawdza osobno przez checkRotationCounter.
 ///
 /// @note Wspolny preflight czterech drog (#473), przed kasowaniem plikow, importem i rezerwacja. Pusta lista
@@ -221,8 +238,9 @@ struct CounterCheck {
 ///       `FILE`, wiec dwa plany o rozlacznych nazwach moga wskazywac jeden magazyn. Deklaracje sa zrodlami
 ///       TYLKO DO ODCZYTU (wiele serwerow czytajacych jeden plik jest poprawne - it_multiserver_uniqueness),
 ///       a `rdb::memoryFile` nie dotyka systemu plikow. Powtorzenie nie wnosi nic, bo roszczenie porownuje
-///       wylacznie instancje. ZNANY LIMIT: REF (rdb::StoragePaths::relocateFromRef) z planu nie widac, a
-///       czytanie deskryptorow przy roszczeniu byloby operacja dyskowa w sciezce atomowej i krotkiej.
+///       wylacznie instancje; dwa strumienie jednego planu przy jednym pliku odrzuca checkFileOwners.
+///       ZNANY LIMIT: REF (rdb::StoragePaths::relocateFromRef) z planu nie widac, a czytanie deskryptorow
+///       przy roszczeniu byloby operacja dyskowa w sciezce atomowej i krotkiej.
 [[nodiscard]] std::vector<std::string> planStorePaths(const qTree &plan, std::string_view defaultStorageDir);
 
 /// Funkcja checkOutputFilesOpenable powinna:

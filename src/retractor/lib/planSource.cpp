@@ -5,12 +5,15 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <iterator>
+#include <map>
+#include <optional>
 #include <sstream>
 #include <system_error>
 #include <tuple>
@@ -41,16 +44,23 @@ void dropArtifactFile(const std::filesystem::path &artifact_filename) {
 /// z klauzuli `STORAGE`.
 bool isMemoryStream(const query &q) { return ((q.policy.second != 0) ? q.policy.first : q.storage_policy) == "MEMORY"; }
 
-/// Segment retencji `<nazwa>_segment_N` pliku danych `<nazwa>` albo cien takiego segmentu.
-bool isSegmentOf(std::string_view file, const std::string_view data) {
+/// Plik danych, ktorego segmentem retencji `<nazwa>_segment_N` albo cieniem segmentu jest @p file. Nullopt,
+/// a nie pusty napis, gdy to nie segment: `FILE 'katalog/'` ma pusta nazwe danych i pasowalby do kazdego pliku.
+std::optional<std::string_view> segmentedFile(std::string_view file) {
   constexpr std::string_view kSegment = "_segment_";
   constexpr std::string_view kShadow  = ".shadow";
-  if (!file.starts_with(data)) return false;
-  file.remove_prefix(data.size());
-  if (!file.starts_with(kSegment)) return false;
-  file.remove_prefix(kSegment.size());
   if (file.ends_with(kShadow)) file.remove_suffix(kShadow.size());
-  return !file.empty() && std::ranges::all_of(file, [](unsigned char c) { return std::isdigit(c) != 0; });
+  const auto at = file.rfind(kSegment);
+  if (at == std::string_view::npos) return std::nullopt;
+  const std::string_view number = file.substr(at + kSegment.size());
+  if (number.empty() || !std::ranges::all_of(number, [](unsigned char c) { return std::isdigit(c) != 0; })) return std::nullopt;
+  return file.substr(0, at);
+}
+
+/// Pliki, ktore rosna przy pliku danych @p data, bez segmentow retencji.
+std::array<std::string, 4> storeFamily(const std::string &data) {
+  const std::string meta = data + ".meta";
+  return {data, data + ".shadow", meta, rdb::storageShadow::metaShadowFilePath(meta)};
 }
 
 /// Istniejace pliki magazynu wezla: wszystko, co rosnie przy pliku danych `<nazwa>` (FILE albo id -
@@ -61,10 +71,8 @@ bool isSegmentOf(std::string_view file, const std::string_view data) {
 /// `RETENTION c s`), a pliki posrednich wezlow rosly miedzy restartami.
 std::vector<std::string> storeFiles(const std::filesystem::path &dir, const query &q) {
   const std::filesystem::path data = dir / (q.filename.empty() ? q.id : q.filename);
-  const std::string meta           = data.string() + ".meta";
   std::vector<std::string> retVal;
-  for (const std::string &file :
-       {data.string(), data.string() + ".shadow", meta, rdb::storageShadow::metaShadowFilePath(meta)}) {
+  for (const std::string &file : storeFamily(data.string())) {
     std::error_code ignored;  // blad stat() to "pliku nie widac", jak w dropArtifactFile()
     if (std::filesystem::exists(file, ignored)) retVal.push_back(file);
   }
@@ -75,19 +83,83 @@ std::vector<std::string> storeFiles(const std::filesystem::path &dir, const quer
   // katalogu wyjatkiem, a tu ma on tylko zakonczyc sprzatanie.
   std::error_code ec;
   for (std::filesystem::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec))
-    if (isSegmentOf(it->path().filename().string(), name)) retVal.push_back(it->path().string());
+    if (segmentedFile(it->path().filename().string()) == name) retVal.push_back(it->path().string());
   return retVal;
 }
 
-/// Czy plik (sciezka z absolutePathOf) nalezy do wezla: do jego deskryptora, zrodla albo magazynu.
-/// Porownuje same nazwy, bez przegladania katalogu - patrz dropStaleAdHocArtifacts.
-bool ownsFile(const std::filesystem::path &dir, const query &q, const std::string &file) {
-  if (file == absolutePathOf((dir / (q.id + ".desc")).string())) return true;
-  if (q.isDeclaration() && file == absolutePathOf(q.filename)) return true;
-  const std::string data = absolutePathOf((dir / (q.isDeclaration() || q.filename.empty() ? q.id : q.filename)).string());
-  const std::string meta = data + ".meta";
-  return file == data || file == data + ".shadow" || file == meta || file == rdb::storageShadow::metaShadowFilePath(meta) ||
-         isSegmentOf(file, data);
+/// Kolizja plikow w planie: plik, ktory napisze wezel z listy (pusta = caly plan), ma juz innego
+/// wlasciciela - wezel, zrodlo deklaracji albo licznik rotacji. Pusty napis, gdy kolizji nie ma. Wezel
+/// wynikowy odpowiada za cala rodzine z segmentami, bo cala kasuje clearStore(), takze gdy plan nie ma
+/// RETENTION. Zrodlo jest tylko czytane, wiec dwie deklaracje moga je dzielic.
+std::string fileConflict(const qTree &plan, const std::filesystem::path &dir, const std::vector<std::string> &streamNames,
+                         const std::string &counterFile) {
+  // Bez wielkosci liter, jak rdzen pliku DO DUMP: na systemie plikow nieczulym na nia (domyslnie macOS)
+  // to jeden plik, a poprawnosc planu nie moze zalezec od hosta.
+  const auto keyOf = [](std::string path) {
+    std::ranges::transform(path, path.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return path;
+  };
+  std::map<std::string, std::string> owners;    // plik -> wlasciciel w postaci do komunikatu
+  std::map<std::string, std::string> stores;    // plik danych -> wlasciciel, do ktorego naleza tez segmenty
+  std::map<std::string, std::string> segments;  // plik danych -> wlasciciel pliku o nazwie jego segmentu
+  const auto own = [&](const std::string &key, const std::string &owner) {
+    owners.emplace(key, owner);
+    if (const auto data = segmentedFile(key)) segments.emplace(*data, owner);
+  };
+  const auto ownerOf = [&](const std::string &key) -> const std::string * {
+    if (const auto it = owners.find(key); it != owners.end()) return &it->second;
+    if (const auto data = segmentedFile(key))
+      if (const auto it = stores.find(std::string(*data)); it != stores.end()) return &it->second;
+    return nullptr;
+  };
+
+  const std::filesystem::path base = absolutePathOf(dir.empty() ? "." : dir.string());
+  // Katalog rozwiazany, ostatni czlon nie: sprzatanie usuwa dowiazanie, a nie plik, na ktory ono wskazuje.
+  const auto dataFile = [&](const query &q) {
+    if (q.filename.empty()) return (base / q.id).string();
+    const std::filesystem::path file = dir / q.filename;
+    const std::string parent         = file.parent_path().string();
+    return (std::filesystem::path(absolutePathOf(parent.empty() ? "." : parent)) / file.filename()).string();
+  };
+  // Pary (nazwa do komunikatu, klucz porownania) plikow, ktore wezel zapisuje.
+  const auto written = [&](const query &q) {
+    std::vector<std::pair<std::string, std::string>> files;
+    files.emplace_back((dir / (q.id + ".desc")).string(), keyOf((base / (q.id + ".desc")).string()));
+    if (q.isDeclaration()) return files;
+    const auto shown = storeFamily((dir / (q.filename.empty() ? q.id : q.filename)).string());
+    const auto keys  = storeFamily(keyOf(dataFile(q)));
+    for (std::size_t i = 0; i < shown.size(); ++i)
+      files.emplace_back(shown[i], keys[i]);
+    return files;
+  };
+  const auto listed = [&](const query &q) { return streamNames.empty() || std::ranges::contains(streamNames, q.id); };
+
+  if (!counterFile.empty()) own(keyOf(absolutePathOf(counterFile)), "the rotation counter");
+  for (const auto &q : plan) {
+    if (q.isCompilerDirective()) continue;
+    const std::string owner = std::format("in use by stream '{}'", q.id);
+    if (q.isDeclaration()) own(keyOf(absolutePathOf(q.filename)), owner);
+    if (listed(q)) continue;
+    for (const auto &[shown, key] : written(q))
+      own(key, owner);
+    if (!q.isDeclaration()) stores.emplace(keyOf(dataFile(q)), owner);
+  }
+
+  for (const auto &q : plan) {
+    if (q.isCompilerDirective() || !listed(q)) continue;
+    const std::string owner = std::format("in use by stream '{}'", q.id);
+    for (const auto &[shown, key] : written(q)) {
+      if (const std::string *other = ownerOf(key)) return std::format("stream '{}': file '{}' is {}", q.id, shown, *other);
+      own(key, owner);
+    }
+    if (q.isDeclaration()) continue;
+    const std::string data = keyOf(dataFile(q));
+    if (const auto it = segments.find(data); it != segments.end())
+      return std::format("stream '{}': a retention segment of file '{}' is {}", q.id,
+                         (dir / (q.filename.empty() ? q.id : q.filename)).string(), it->second);
+    stores.emplace(data, owner);
+  }
+  return {};
 }
 
 /// Numer przerwanej sesji, dopoki nie nalezy do zadnego archiwum tych plikow; inaczej numer zarezerwowany
@@ -253,32 +325,19 @@ rdb::Result<> dropStalePlanArtifacts(const qTree &plan) {
 
 rdb::Result<> dropStaleAdHocArtifacts(const qTree &plan, const std::string_view storageDir,
                                       const std::vector<std::string> &streamNames, const PersistentCounter *session) {
+  if (streamNames.empty()) return {};  // dla fileConflict pusta lista znaczy caly plan
   const std::filesystem::path dir = storageDir;
-  std::vector<const query *> added;
-  std::vector<const query *> running;
-  for (const auto &q : plan)
-    if (!q.isCompilerDirective()) (std::ranges::contains(streamNames, q.id) ? added : running).push_back(&q);
-  std::erase_if(added, [](const query *q) { return q->isDeclaration(); });
-
   // Magistrala porownuje pliki tylko MIEDZY instancjami, wiec `FILE` moze wskazac plik, na ktorym wlasnie
   // pracuje ten plan. Bez tej odmowy sprzatanie skasowaloby dane zywego strumienia albo jego zrodlo.
-  for (const query *q : added) {
-    std::vector<std::string> files = storeFiles(dir, *q);
-    files.push_back((dir / (q->id + ".desc")).string());
-    for (const auto &name : files) {
-      const std::string file = absolutePathOf(name);
-      const auto owner       = std::ranges::find_if(running, [&](const query *other) { return ownsFile(dir, *other, file); });
-      if (owner != running.end())
-        return rdb::fail(rdb::Errc::Config,
-                         std::format("stream '{}': file '{}' is in use by stream '{}'", q->id, name, (*owner)->id));
-      if (session != nullptr && file == absolutePathOf(session->filename()))
-        return rdb::fail(rdb::Errc::Config, std::format("stream '{}': file '{}' is the rotation counter", q->id, name));
-    }
-  }
+  // checkPlanStorage() sprawdza to wczesniej, ale na kopii planu bez dyrektyw, wiec bez licznika sesji.
+  if (std::string conflict = fileConflict(plan, dir, streamNames, session == nullptr ? std::string{} : session->filename());
+      !conflict.empty())
+    return rdb::fail(rdb::Errc::Config, std::move(conflict));
 
   std::vector<std::string> toArchive;
-  for (const query *q : added)
-    clearStore(dir, *q, session != nullptr, toArchive);
+  for (const auto &q : plan)
+    if (!q.isCompilerDirective() && !q.isDeclaration() && std::ranges::contains(streamNames, q.id))
+      clearStore(dir, q, session != nullptr, toArchive);
   if (session == nullptr) return {};
   return archiveStores(toArchive, session->getCount() - 1, session->filename());
 }
@@ -530,9 +589,9 @@ std::vector<std::string> planStorePaths(const qTree &plan, const std::string_vie
     const std::string storageName = q.filename.empty() ? q.id : q.filename;
     std::string path              = absolutePathOf((std::filesystem::path(storageDir) / storageName).string());
 
-    // Powtorzenie znaczy, ze plan sam w sobie kieruje dwa strumienie do jednego pliku. Roszczenie
-    // tego nie rozstrzyga -- porownanie idzie wylacznie miedzy instancjami -- wiec duplikat zajalby
-    // wpis w slocie i niczego nie wniosl.
+    // Plan, ktory sam kieruje dwa strumienie do jednego pliku, odrzuca checkFileOwners(). Roszczenie
+    // przy starcie liczy sie po tej kontroli, ale odsiew przed dostarczeniem planu do uslugi - przed nia,
+    // a duplikat zajalby wpis w slocie i niczego nie wniosl: porownanie idzie tylko miedzy instancjami.
     if (std::ranges::find(retVal, path) == retVal.end()) retVal.push_back(std::move(path));
   }
   return retVal;
@@ -565,9 +624,16 @@ rdb::Refusal checkStorageDirectory(const qTree &plan, const std::string_view def
   return {};
 }
 
+rdb::Refusal checkFileOwners(const qTree &plan, const std::string_view defaultStorageDir,
+                             const std::vector<std::string> &streamNames) {
+  return {.cls     = rdb::ErrorClass::Plan,
+          .message = fileConflict(plan, planStorageDir(plan, defaultStorageDir), streamNames, planCounterPath(plan))};
+}
+
 rdb::Refusal checkPlanStorage(qTree &plan, const std::string_view defaultStorageDir,
                               const std::vector<std::string> &streamNames) {
   if (const auto error = checkStorageDirectory(plan, defaultStorageDir); !error.message.empty()) return error;
+  if (const auto error = checkFileOwners(plan, defaultStorageDir, streamNames); !error.message.empty()) return error;
   if (const auto error = checkKeptStores(plan, defaultStorageDir, streamNames); !error.message.empty()) return error;
   if (const auto error = checkDescriptorFiles(plan, defaultStorageDir, streamNames); !error.message.empty()) return error;
   if (const auto error = checkDeclaredSources(plan, streamNames); !error.message.empty()) return error;

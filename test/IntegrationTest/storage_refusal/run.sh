@@ -69,7 +69,7 @@ if [ "$mode" != start ]; then
   fi
 fi
 
-for kind in missing_directory not_directory output_parent output_directory output_link descriptor_syntax descriptor_schema descriptor_type descriptor_ref text_field source_kind select_syntax select_schema select_type; do
+for kind in missing_directory not_directory output_parent output_directory output_link output_shared output_source descriptor_syntax descriptor_schema descriptor_type descriptor_ref text_field source_kind select_syntax select_schema select_type; do
   decl="late_${kind}"
   out="out_${kind}"
   dir=store
@@ -77,6 +77,8 @@ for kind in missing_directory not_directory output_parent output_directory outpu
   source=data.txt
   extra="STORAGE DIRECT"
   rotation=""
+  second=""
+  taken=""
   expected=""
   rm -rf nosuchdir
   rm -f restart_called
@@ -108,6 +110,24 @@ for kind in missing_directory not_directory output_parent output_directory outpu
       rm -f store/linked_output
       ln -s ../foreign.txt store/linked_output
       expected="output file"
+      ;;
+    output_shared)
+      # Dwa wezly jednego planu przy jednym pliku. Ad-hoc trafia w plik zrodla src: base.rql nie ma
+      # wyniku, bo jego zapis zmienialby migawke dysku.
+      taken=shared
+      if [ "$mode" = adhoc ]; then taken=src.desc
+      else
+        rotation="ROTATION 'counter.txt'"
+        second="SELECT a STREAM first_${kind} FROM $decl FILE '$taken' STORAGE DIRECT"
+      fi
+      extra="FILE '$taken' STORAGE DIRECT"
+      expected="is in use by stream"
+      ;;
+    output_source)
+      # Sprzatanie przed startem kasuje pliki wyniku, wiec bez odmowy zniklby plik uzytkownika.
+      taken=../data.txt
+      extra="FILE '$taken' STORAGE DIRECT"
+      expected="is in use by stream"
       ;;
     descriptor_syntax)
       printf '{ INTEGER }' >"store/$decl.desc"
@@ -149,6 +169,7 @@ for kind in missing_directory not_directory output_parent output_directory outpu
   esac
   printf '%s\n' "$rotation" "STORAGE '$dir'" \
     "DECLARE a $field STREAM $decl, 1/8 TEXTFILE '$source'" \
+    "$second" \
     "SELECT a STREAM $out FROM $decl $extra" >candidate.rql
   if [[ "$kind" = descriptor_* || "$kind" = text_field || "$kind" = source_kind ]]; then
     adhoc="DECLARE a $field STREAM $decl, 1/8 TEXTFILE '$source'"
@@ -203,7 +224,8 @@ for kind in missing_directory not_directory output_parent output_directory outpu
     if grep -q FATAL server.err; then cat server.err; exit 1; fi
   fi
 
-  # Naprawa przyczyny - identyczny tekst zapytania musi teraz przejsc.
+  # Naprawa przyczyny - identyczny tekst zapytania musi teraz przejsc. Kolizja plikow lezy w samym
+  # planie, wiec tam naprawa to wlasna nazwa pliku.
   case "$kind" in
     missing_directory|not_directory)
       if [ "$mode" = adhoc ]; then rm -f store; mv store_saved store
@@ -211,6 +233,9 @@ for kind in missing_directory not_directory output_parent output_directory outpu
     output_parent) mkdir -p store/missing_parent ;;
     output_directory) rmdir store/wrong_kind ;;
     output_link) rm store/linked_output ;;
+    output_shared|output_source)
+      sed -i.bak "/ STREAM $out /s#FILE '$taken'#FILE 'own_${kind}'#" candidate.rql
+      adhoc="SELECT a STREAM $out FROM src FILE 'own_${kind}' STORAGE DIRECT" ;;
     descriptor_*|text_field) rm "store/$decl.desc" ;;
     source_kind) rm source_fifo; printf '1\n' >source_fifo ;;
     select_*) rm "store/$out.desc" ;;

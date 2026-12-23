@@ -630,7 +630,7 @@ TEST(PlanSource, failed_archiving_is_an_error_and_keeps_the_files) {
 /// strumienia, jego indeks albo segment, zrodlo deklaracji, licznik sesji. Sprzatanie skasowaloby go pod
 /// zywym strumieniem, wiec ma odmowic, zanim zmieni cokolwiek.
 TEST(PlanSource, ad_hoc_cleanup_refuses_files_of_the_running_plan) {
-  // covers: plansource.drop-stale-ad-hoc-artifacts.3~1
+  // covers: plansource.drop-stale-ad-hoc-artifacts.3~2
   namespace fs       = std::filesystem;
   const fs::path dir = "ad_hoc_owned";
   const auto refused = [&dir](const std::string &file, const std::string &reason) {
@@ -671,6 +671,16 @@ TEST(PlanSource, ad_hoc_cleanup_refuses_files_of_the_running_plan) {
   refused("ring", "is in use by stream 'ring'");
   refused("vol", "is in use by stream 'vol'");
   refused("counter", "is the rotation counter");
+
+  // Pusta lista to brak nowych strumieni, a nie caly plan: zadnej odmowy i zadnego sprzatania.
+  qTree running;
+  ASSERT_EQ(parsePlanText(running,
+                          "DECLARE a INTEGER STREAM src, 1 TEXTFILE 'ad_hoc_owned/data.txt'\n"
+                          "SELECT a STREAM live FROM src FILE '../data.txt'\n")
+                .status,
+            "OK");
+  EXPECT_RDB_OK(dropStaleAdHocArtifacts(running, (dir / "store").string(), {}, nullptr));
+  EXPECT_EQ(contentOf(dir / "data.txt"), "live");
   fs::remove_all(dir);
 }
 
@@ -1053,7 +1063,7 @@ TEST(PlanSource, device_timeout_warnings_use_the_effective_timeout) {
 // K2 katalogu dotyczy takze MEMORY, ktore nadal zapisuje .desc. Pusty plan pozostaje idle.
 TEST(PlanSource, storage_directory_refusal_precedes_all_storage_operations) {
   // covers: plansource.check-storage-directory.1~1, plansource.check-storage-directory.2~1
-  // covers: plansource.check-storage-directory.3~1, plansource.check-storage-directory.4~1, plansource.check-plan-storage.1~1
+  // covers: plansource.check-storage-directory.3~1, plansource.check-storage-directory.4~1, plansource.check-plan-storage.1~2
   namespace fs       = std::filesystem;
   const fs::path dir = "preflight_directory";
   fs::remove_all(dir);
@@ -1126,7 +1136,7 @@ TEST(PlanSource, output_preflight_distinguishes_plan_and_environment_without_cre
 // Ad-hoc nie usuwa .desc wynikow: bez ROTATION oraz dla MEMORY musza przejsc kontrole.
 TEST(PlanSource, adhoc_checks_retained_select_descriptors_and_only_the_new_streams) {
   // covers: plansource.check-descriptor-files.1~1, plansource.check-descriptor-files.3~1, plansource.check-descriptor-files.5~1
-  // covers: plansource.check-plan-storage.1~1
+  // covers: plansource.check-plan-storage.1~2
   namespace fs       = std::filesystem;
   const fs::path dir = "preflight_adhoc_descriptor";
   fs::remove_all(dir);
@@ -1515,7 +1525,7 @@ TEST(PlanSource, storage_directory_check_edges) {
 // checkPlanStorage zwraca odmowe pierwszej kontroli w porzadku: zachowane magazyny, deskryptory,
 // zrodla, pliki wyjscia. Kazdy krok usuwa jedna przyczyne. Licznika rotacji nie czyta.
 TEST(PlanSource, plan_storage_check_order_and_counter_left_to_the_caller) {
-  // covers: plansource.check-plan-storage.1~1, plansource.check-plan-storage.2~1
+  // covers: plansource.check-plan-storage.1~2, plansource.check-plan-storage.2~1
   namespace fs       = std::filesystem;
   const fs::path dir = "storage_order";
   fs::remove_all(dir);
@@ -1549,6 +1559,113 @@ TEST(PlanSource, plan_storage_check_order_and_counter_left_to_the_caller) {
   fs::create_directory(dir / "missing");
   EXPECT_EQ(checkPlanStorage(plan, {}).message, "");
 
+  fs::remove_all(dir);
+}
+
+/// `FILE` zakonczony ukosnikiem nie ma nazwy pliku. Strumien MEMORY przechodzi kontrole plikow wyjscia, wiec
+/// taki plan dochodzi do sprzatania, a ono nie moze uznac calej zawartosci katalogu za segmenty strumienia.
+TEST(PlanSource, cleanup_of_a_file_clause_without_a_name_keeps_the_directory_contents) {
+  // covers: plansource.drop-stale-plan-artifacts.3~1
+  namespace fs       = std::filesystem;
+  const fs::path dir = "nameless_file";
+  fs::remove_all(dir);
+  fs::create_directories(dir / "sub");
+  std::ofstream(dir / "sub/foreign.txt") << "7";
+  qTree plan;
+  ASSERT_EQ(parsePlanText(plan,
+                          "STORAGE 'nameless_file'\n"
+                          "DECLARE a INTEGER STREAM src, 1 TEXTFILE 'data.txt'\n"
+                          "SELECT a STREAM y FROM src FILE 'sub/' STORAGE memory\n")
+                .status,
+            "OK");
+  ASSERT_RDB_OK(dropStalePlanArtifacts(plan));
+  EXPECT_EQ(contentOf(dir / "sub/foreign.txt"), "7");
+  fs::remove_all(dir);
+}
+
+/// Dwa wezly planu przy jednym pliku. Do 0.1.16 start przyjmowal taki plan: dwa wyniki w jednym magazynie
+/// konczyly proces bledem krytycznym przy pierwszym zapisie, a wynik wskazujacy zrodlo - przez `FILE` albo
+/// sama nazwe strumienia - kasowal plik uzytkownika w sprzataniu przed startem. Kolizja dotyczy calej
+/// rodziny plikow, bo cala rodzine kasuje start.
+TEST(PlanSource, plan_with_two_owners_of_one_file_is_refused_before_any_change) {
+  // covers: plansource.check-file-owners.1~1, plansource.check-file-owners.2~1, plansource.check-file-owners.3~1
+  // covers: plansource.check-file-owners.4~1, plansource.check-file-owners.5~1, plansource.check-file-owners.6~1
+  // covers: plansource.check-file-owners.7~1, plansource.check-plan-storage.1~2
+  namespace fs       = std::filesystem;
+  const fs::path dir = "file_owners";
+  const auto check   = [&dir](const std::string &queries, const std::vector<std::string> &names = {}) {
+    fs::remove_all(dir);
+    fs::create_directories(dir / "store/sub");
+    const std::vector<std::string> kept{"data.txt",        "counter",         "store/live", "store/live.meta",
+                                        "store/live.desc", "store/input.txt", "store/out"};
+    for (const auto &name : kept)
+      std::ofstream(dir / name) << "7";
+    fs::create_symlink("store/out", dir / "link.txt");
+    fs::create_symlink("../data.txt", dir / "store/alias");
+    qTree plan;
+    const std::string source = "DECLARE a INTEGER STREAM src, 1 TEXTFILE 'file_owners/data.txt'\n";
+    EXPECT_EQ(parsePlanText(plan, "STORAGE 'file_owners/store'\n" + source + queries).status, "OK");
+    EXPECT_EQ(compiler(plan).compile(), "OK");
+    const auto refusal = checkPlanStorage(plan, {}, names);
+    for (const auto &name : kept)
+      EXPECT_EQ(contentOf(dir / name), "7") << name;
+    return refusal;
+  };
+  const auto refused = [&check](const std::string &queries, const std::string &reason,
+                                const std::vector<std::string> &names = {}) {
+    SCOPED_TRACE(queries);
+    const auto refusal = check(queries, names);
+    EXPECT_EQ(refusal.cls, rdb::ErrorClass::Plan);
+    EXPECT_TRUE(refusal.message.contains(reason)) << "odmowa: '" << refusal.message << "'";
+  };
+  const auto accepted = [&check](const std::string &queries, const std::vector<std::string> &names = {}) {
+    SCOPED_TRACE(queries);
+    EXPECT_EQ(check(queries, names).message, "");
+  };
+  const std::string live = "SELECT a STREAM live FROM src\n";
+
+  // Wynik i wynik: ta sama nazwa, nazwa innego strumienia, inny zapis sciezki, reszta rodziny.
+  refused("SELECT a STREAM x FROM src FILE 'same'\nSELECT a+1 STREAM y FROM src FILE 'same'\n", "is in use by stream");
+  refused(live + "SELECT a+1 STREAM y FROM src FILE 'live'\n", "is in use by stream");
+  refused(live + "SELECT a+1 STREAM y FROM src FILE 'sub/../live'\n", "is in use by stream");
+  refused(live + "SELECT a+1 STREAM y FROM src FILE 'live.meta'\n", "is in use by stream");
+  refused(live + "SELECT a+1 STREAM y FROM src FILE 'live.desc'\n", "is in use by stream");
+  refused("SELECT a STREAM x FROM src RETENTION 10 2\nSELECT a+1 STREAM y FROM src FILE 'x_segment_0'\n", "is in use by stream");
+  refused("SELECT a STREAM x_segment_0 FROM src\nSELECT a+1 STREAM x FROM src\n", "is in use by stream");
+  refused("SELECT a STREAM y FROM src FILE 'y.desc'\n", "is in use by stream 'y'");
+  // Na systemie plikow nieczulym na wielkosc liter (domyslnie macOS) to jeden plik - jak przy DO DUMP.
+  refused(live + "SELECT a+1 STREAM Live FROM src\n", "is in use by stream");
+  // MEMORY nie ma danych na dysku, ale .meta i klucz w Memory Store biora sie z tej samej nazwy.
+  refused("SELECT a STREAM x FROM src FILE 'same' STORAGE memory\nSELECT a+1 STREAM y FROM src FILE 'same' STORAGE memory\n",
+          "is in use by stream");
+  refused("SELECT a STREAM x FROM src FILE 'same' STORAGE memory\nSELECT a+1 STREAM y FROM src FILE 'same'\n",
+          "is in use by stream");
+
+  // Wynik i zrodlo albo deskryptor deklaracji, takze bez klauzuli FILE i przez dowiazanie.
+  refused("SELECT a STREAM y FROM src FILE '../data.txt'\n", "is in use by stream 'src'");
+  refused("SELECT a STREAM y FROM src FILE 'src.desc'\n", "is in use by stream 'src'");
+  refused("DECLARE b INTEGER STREAM in, 1 TEXTFILE 'file_owners/store/out'\nSELECT b STREAM out FROM in\n",
+          "is in use by stream 'in'");
+  refused("DECLARE b INTEGER STREAM in, 1 TEXTFILE 'file_owners/link.txt'\nSELECT b STREAM out FROM in\n",
+          "is in use by stream 'in'");
+
+  refused("DECLARE b INTEGER STREAM in, 1 TEXTFILE 'file_owners/store/out_segment_3'\nSELECT b STREAM out FROM in\n",
+          "is in use by stream 'in'");
+
+  refused("ROTATION 'file_owners/counter'\nSELECT a STREAM y FROM src FILE '../counter'\n", "is the rotation counter");
+
+  // Lista nazw (ad hoc): liczy sie plik nowego wyniku. Nowa deklaracja moze czytac plik, ktory plan pisze.
+  refused(live + "SELECT a+1 STREAM ah FROM src FILE 'live'\n", "is in use by stream 'live'", {"ah"});
+  accepted(live + "DECLARE b INTEGER STREAM ah, 1 BINFILE 'file_owners/store/live'\n", {"ah"});
+
+  // Bez kolizji: jedno zrodlo dwoch deklaracji, zrodlo w katalogu magazynu, nazwa deklaracji jako FILE.
+  accepted(
+      "DECLARE b INTEGER STREAM in, 1 TEXTFILE 'file_owners/data.txt'\nSELECT a STREAM x FROM src\nSELECT b STREAM y FROM in\n");
+  accepted("DECLARE b INTEGER STREAM in, 1 TEXTFILE 'file_owners/store/input.txt'\nSELECT b STREAM y FROM in\n");
+  accepted("SELECT a STREAM y FROM src FILE 'src'\n");
+  accepted(live + "SELECT a+1 STREAM y FROM src FILE 'sub/live'\n");
+  // Sprzatanie usunie samo dowiazanie, nie zrodlo, na ktore ono wskazuje.
+  accepted("SELECT a STREAM y FROM src FILE 'alias' STORAGE memory\n");
   fs::remove_all(dir);
 }
 
