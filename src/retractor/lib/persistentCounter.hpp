@@ -27,6 +27,7 @@
 ///   Kontrola strukturalna: plik tymczasowy jest w katalogu celu, a podmianę wykonuje filesystem::rename; test nie symuluje utraty zasilania. Kolejność z rename i awaria rename są pomijane, gdy sonda renameInterposed() wykaże, że biblioteka standardowa omija podmianę rename (Darwin); na Linuksie taki wynik sondy jest błędem testu.
 /// - [persistentcounter.persistent-counter.6~1] po nieudanym zapisie lub rename usuwać plik tymczasowy, a porażkę fsync katalogu po udanym rename zgłaszać w logu bez odmowy.
 /// - [persistentcounter.persistent-counter.7~1] przez getCount zwracać numer bieżącej sesji N.
+/// - [persistentcounter.persistent-counter.8~1] przez filename zwracać ścieżkę podaną w create.
 class PersistentCounter {
  public:
   /// Odczyt pliku licznika bez rezerwacji numeru. Rozdziela przyczyne: brak pliku jest stanem
@@ -44,6 +45,7 @@ class PersistentCounter {
   /// Wczytuje numer biezacej sesji i rezerwuje nastepny. Odmowa jak w opisie wyzej.
   [[nodiscard]] static rdb::Result<std::unique_ptr<PersistentCounter>> create(std::string initFilename);
   [[nodiscard]] int getCount() const;
+  [[nodiscard]] const std::string &filename() const;
 
  private:
   explicit PersistentCounter(std::string initFilename);

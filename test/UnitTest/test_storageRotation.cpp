@@ -307,6 +307,49 @@ TEST_F(StorageRotationTest, inaccessible_metadata_path_is_logged_without_throwin
   EXPECT_NE(log.text().find(std::strerror(ELOOP)), std::string::npos);
 }
 
+// Rodzina plikow jednego strumienia: kazda nazwa zmieniona, a katalog utrwalony raz, po ostatniej zmianie.
+TEST_F(StorageRotationTest, file_set_is_archived_with_one_directory_sync) {
+  // covers: storagerotation.archive-name.1~1, storagerotation.archive-storage-files.1~1
+  const std::vector<std::string> files{(root / "s").string(), (root / "s.meta").string(), (root / "s_segment_0").string()};
+  for (const auto &file : files)
+    std::ofstream(file) << file;
+
+  recording        = true;
+  const auto moved = rdb::archiveStorageFiles(files, 12);
+  recording        = false;
+
+  ASSERT_RDB_OK(moved);
+  for (const auto &file : files) {
+    EXPECT_FALSE(std::filesystem::exists(file)) << file;
+    EXPECT_TRUE(std::filesystem::exists(file + ".old12")) << file;
+    EXPECT_EQ(rdb::archiveName(file, 12), file + ".old12");
+  }
+  ASSERT_GE(calls.size(), 4U);
+  EXPECT_EQ(std::ranges::count(calls, "rename", &std::pair<std::string, std::string>::first), 3);
+  EXPECT_EQ(std::ranges::count(calls, "fsync", &std::pair<std::string, std::string>::first), 1);
+  EXPECT_TRUE(std::ranges::all_of(calls.begin(), calls.begin() + 3, [](const auto &call) { return call.first == "rename"; }));
+}
+
+// Dane w archiwum bez indeksu na miejscu (albo odwrotnie) to stan gorszy niz brak archiwum.
+TEST_F(StorageRotationTest, failed_file_set_restores_names_already_changed) {
+  // covers: storagerotation.archive-storage-files.2~1
+  const std::vector<std::string> files{(root / "s").string(), (root / "s.shadow").string(), (root / "s.meta").string()};
+  for (const auto &file : files)
+    std::ofstream(file) << file;
+
+  recording        = true;
+  failure          = Failure::Rename;
+  failurePath      = files.back();
+  const auto moved = rdb::archiveStorageFiles(files, 3);
+  recording        = false;
+
+  EXPECT_RDB_ERROR(moved, rdb::Errc::IO, "cannot archive '" + files.back() + ".old3'");
+  for (const auto &file : files) {
+    EXPECT_TRUE(std::filesystem::exists(file)) << file;
+    EXPECT_FALSE(std::filesystem::exists(file + ".old3")) << file;
+  }
+}
+
 TEST_F(StorageRotationTest, real_rename_failure_keeps_original_file) {
   const auto path    = source();
   const auto archive = path + ".old7";

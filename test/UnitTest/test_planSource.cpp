@@ -24,6 +24,7 @@
 #include "logCapture.hpp"
 #include "rdbResult.hpp"
 #include "retractor/lib/compiler.hpp"
+#include "retractor/lib/persistentCounter.hpp"
 #include "retractor/lib/planSource.hpp"
 #include "retractor/lib/qTree.hpp"
 #include "retractor/lib/RQLParser.hpp"
@@ -372,15 +373,16 @@ TEST(PlanSource, aliased_streams_claim_one_store_once) {
   EXPECT_EQ(planStorePaths(plan, {}), (std::vector<std::string>{absolutePathOf("shared")}));
 }
 
-/// :ROTATION zachowuje historie strumieni plikowych, wiec ich artefakty zostaja. Strumien MEMORY
+/// :ROTATION zachowuje historie strumieni plikowych, wiec ich pliki ida do archiwum. Strumien MEMORY
 /// danych na dysku nie ma, a jego .desc i .meta to konfiguracja POPRZEDNIEGO przebiegu: magazyn bierze
 /// TYPE i RETMEMORY z wczytanego .desc, nie z planu, wiec .desc sprzed 108a5e94 przywracal przy
 /// rotacji pierscien bez granicy. Obie drogi do MEMORY (VOLATILE i STORAGE memory) musza dac to samo.
 TEST(PlanSource, rotation_drops_only_the_configuration_of_memory_streams) {
-  // covers: plansource.drop-stale-plan-artifacts.4~1
+  // covers: plansource.drop-stale-plan-artifacts.4~2
   namespace fs       = std::filesystem;
   const fs::path dir = "rotation_store";
   fs::remove_all(dir);
+  fs::remove("rotation_counter.txt");
   fs::create_directory(dir);
 
   qTree plan;
@@ -398,14 +400,16 @@ TEST(PlanSource, rotation_drops_only_the_configuration_of_memory_streams) {
   for (const std::string file : {"vol.desc", "vol.meta", "mem.desc", "mem.meta", "disk", "disk.desc", "disk.meta"})
     std::ofstream(dir / file) << "stale";
 
-  dropStalePlanArtifacts(plan);
+  ASSERT_RDB_OK(dropStalePlanArtifacts(plan));
 
-  for (const std::string file : {"vol.desc", "vol.meta", "mem.desc", "mem.meta"})
+  for (const std::string file :
+       {"vol.desc", "vol.meta", "vol.meta.old0", "mem.desc", "mem.meta", "mem.meta.old0", "disk", "disk.meta", "disk.desc.old0"})
     EXPECT_FALSE(fs::exists(dir / file)) << file;
-  for (const std::string file : {"disk", "disk.desc", "disk.meta"})
+  for (const std::string file : {"disk.old0", "disk.desc", "disk.meta.old0"})
     EXPECT_TRUE(fs::exists(dir / file)) << file;
 
   fs::remove_all(dir);
+  fs::remove("rotation_counter.txt");
 }
 
 /// Sprawdzenie `.desc` deklaracji przy starcie nie rzuca (#511). stat() na dowiazaniu do samego
@@ -434,7 +438,7 @@ TEST(PlanSource, unreadable_declaration_descriptor_does_not_throw) {
   ASSERT_FALSE(fs::exists(dir / "src.desc", ec));
   ASSERT_EQ(ec, std::errc::too_many_symbolic_link_levels) << "kontrola dodatnia: wpis ma dawac ELOOP";
 
-  EXPECT_NO_THROW(dropStalePlanArtifacts(plan));
+  EXPECT_NO_THROW(ASSERT_RDB_OK(dropStalePlanArtifacts(plan)));
   EXPECT_TRUE(fs::is_symlink(dir / "src.desc"));
 
   fs::remove_all(dir);
@@ -502,7 +506,7 @@ TEST(PlanSource, start_drops_whole_file_families_of_every_plan_node) {
   for (const auto &file : strangers)
     std::ofstream(dir / file) << "keep";
 
-  dropStalePlanArtifacts(plan);
+  ASSERT_RDB_OK(dropStalePlanArtifacts(plan));
 
   for (const auto &file : familyFiles(intermediate))
     EXPECT_FALSE(fs::exists(dir / file)) << file;
@@ -512,30 +516,196 @@ TEST(PlanSource, start_drops_whole_file_families_of_every_plan_node) {
   fs::remove_all(dir);
 }
 
-/// Mirror: przy :ROTATION cala rodzina wezla plikowego zostaje, takze posredniego.
-TEST(PlanSource, rotation_keeps_whole_file_families) {
-  // covers: plansource.drop-stale-plan-artifacts.4~1
-  namespace fs       = std::filesystem;
-  const fs::path dir = "family_store";
-  fs::remove_all(dir);
-  fs::create_directory(dir);
+namespace {
 
+std::string contentOf(const std::filesystem::path &file) {
+  std::ifstream input(file, std::ios::binary);
+  return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+/// Katalog magazynu i skompilowany plan kFamilyPlan, opcjonalnie pod :ROTATION z licznikiem w tym katalogu.
+struct FamilyStore {
+  std::filesystem::path dir     = "family_store";
+  std::filesystem::path counter = dir / "counter";
   qTree plan;
-  ASSERT_EQ(parsePlanText(plan, "ROTATION 'family_counter.txt'\n" + kFamilyPlan).status, "OK");
-  compiler cm(plan);
-  ASSERT_EQ(cm.compile(), "OK");
-  const std::string intermediate = intermediateOf(plan);
-  ASSERT_FALSE(intermediate.empty());
+  std::vector<std::string> files;
 
-  for (const auto &file : familyFiles(intermediate))
-    std::ofstream(dir / file) << "kept";
+  explicit FamilyStore(const bool rotation) {
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directory(dir);
+    EXPECT_EQ(parsePlanText(plan, (rotation ? "ROTATION '" + counter.string() + "'\n" : "") + kFamilyPlan).status, "OK");
+    EXPECT_EQ(compiler(plan).compile(), "OK");
+    files = familyFiles(intermediateOf(plan));
+  }
+  ~FamilyStore() { std::filesystem::remove_all(dir); }
 
-  dropStalePlanArtifacts(plan);
+  void leave(const std::string &content) const {
+    for (const auto &file : files)
+      std::ofstream(dir / file) << content;
+  }
 
-  for (const auto &file : familyFiles(intermediate))
-    EXPECT_TRUE(fs::exists(dir / file)) << file;
+  /// Cala rodzina jest w archiwum o tym numerze i nie ma jej pod nazwami roboczymi; deskryptor zostaje.
+  void expectArchived(const int number, const std::string &content) const {
+    for (const auto &file : files) {
+      const bool descriptor = file.ends_with(".desc");
+      EXPECT_EQ(std::filesystem::exists(dir / file), descriptor) << file;
+      if (!descriptor) {
+        EXPECT_EQ(contentOf(dir / (file + ".old" + std::to_string(number))), content) << file;
+      }
+    }
+  }
+};
 
+}  // namespace
+
+/// Pod :ROTATION cala rodzina wezla plikowego, takze posredniego, idzie do archiwum. Do 0.1.16 zostawala
+/// na miejscu, nowa sesja dopisywala do niej, a strumien siegajacy w historie dostawal NULL (#707).
+/// Pominiecie jednego pliku zostawiloby indeks niezgodny z danymi. Przerwana sesja miala numer o jeden
+/// mniejszy od zapisanego, wiec licznik sie nie rusza.
+TEST(PlanSource, rotation_archives_whole_file_families_under_the_interrupted_session) {
+  // covers: plansource.drop-stale-plan-artifacts.4~2, plansource.drop-stale-plan-artifacts.6~1
+  const FamilyStore store(true);
+  std::ofstream(store.counter) << "5";
+  store.leave("session 4");
+
+  ASSERT_RDB_OK(dropStalePlanArtifacts(store.plan));
+  store.expectArchived(4, "session 4");
+  EXPECT_EQ(contentOf(store.counter), "5");
+
+  // Zwykly start po czystym zamknieciu: nie ma czego przenosic, wiec numery nie uciekaja.
+  ASSERT_RDB_OK(dropStalePlanArtifacts(store.plan));
+  EXPECT_EQ(contentOf(store.counter), "5");
+}
+
+/// Numer przerwanej sesji nie istnieje (pierwszy start z :ROTATION) albo nalezy juz do archiwum: pliki
+/// dostaja numer zarezerwowany na nowo, a wczesniejsze archiwa zostaja. Zajety jest takze numer, ktory
+/// licznik dopiero wyda, gdy operator skasowal jego plik.
+TEST(PlanSource, rotation_never_archives_over_an_existing_archive) {
+  // covers: plansource.drop-stale-plan-artifacts.6~1
+  const FamilyStore store(true);
+  store.leave("before rotation");
+  ASSERT_RDB_OK(dropStalePlanArtifacts(store.plan));
+  store.expectArchived(0, "before rotation");
+  EXPECT_EQ(contentOf(store.counter), "1") << "numer 0 jest zajety, sesja dostanie nastepny";
+
+  store.leave("second");
+  ASSERT_RDB_OK(dropStalePlanArtifacts(store.plan));
+  store.expectArchived(1, "second");
+  EXPECT_EQ(contentOf(store.dir / "seg.old0"), "before rotation");
+  EXPECT_EQ(contentOf(store.counter), "2");
+
+  std::filesystem::remove(store.counter);
+  store.leave("third");
+  ASSERT_RDB_OK(dropStalePlanArtifacts(store.plan));
+  store.expectArchived(2, "third");
+  EXPECT_EQ(contentOf(store.dir / "seg.old0"), "before rotation");
+  EXPECT_EQ(contentOf(store.dir / "seg.old1"), "second");
+}
+
+/// Licznik, ktorego nie da sie odczytac, i katalog bez prawa zapisu zatrzymuja start: pliki zostaja pod
+/// dawnymi nazwami, zamiast trafic pod numer zgadniety albo w polowie do archiwum.
+TEST(PlanSource, failed_archiving_is_an_error_and_keeps_the_files) {
+  // covers: plansource.drop-stale-plan-artifacts.7~1
+  if (::geteuid() == 0) GTEST_SKIP() << "root ignores directory permissions";
+  namespace fs = std::filesystem;
+  const FamilyStore store(true);
+  const auto expectUntouched = [&store] {
+    for (const auto &file : store.files)
+      EXPECT_EQ(contentOf(store.dir / file), "kept") << file;
+  };
+  store.leave("kept");
+
+  std::ofstream(store.counter) << "broken";
+  EXPECT_RDB_ERROR(dropStalePlanArtifacts(store.plan), rdb::Errc::IO, "counter");
+  expectUntouched();
+
+  std::ofstream(store.counter) << "3";
+  fs::permissions(store.dir, fs::perms::owner_read | fs::perms::owner_exec);
+  EXPECT_RDB_ERROR(dropStalePlanArtifacts(store.plan), rdb::Errc::IO, "cannot archive");
+  fs::permissions(store.dir, fs::perms::owner_all);
+  expectUntouched();
+}
+
+/// `FILE` zapytania ad hoc moze wskazac plik, na ktorym dzialajacy plan wlasnie pracuje: magazyn innego
+/// strumienia, jego indeks albo segment, zrodlo deklaracji, licznik sesji. Sprzatanie skasowaloby go pod
+/// zywym strumieniem, wiec ma odmowic, zanim zmieni cokolwiek.
+TEST(PlanSource, ad_hoc_cleanup_refuses_files_of_the_running_plan) {
+  // covers: plansource.drop-stale-ad-hoc-artifacts.3~1
+  namespace fs       = std::filesystem;
+  const fs::path dir = "ad_hoc_owned";
+  const auto refused = [&dir](const std::string &file, const std::string &reason) {
+    SCOPED_TRACE(file);
+    fs::remove_all(dir);
+    fs::create_directories(dir / "store");
+    qTree plan;
+    ASSERT_EQ(parsePlanText(plan,
+                            "DECLARE a INTEGER STREAM src, 1 TEXTFILE 'ad_hoc_owned/data.txt'\n"
+                            "SELECT a STREAM live FROM src\n"
+                            "SELECT a STREAM ring FROM src RETENTION 10 2\n"
+                            "SELECT a STREAM vol FROM src STORAGE memory\n"
+                            "SELECT a STREAM ah FROM src FILE '" +
+                                file + "'\n")
+                  .status,
+              "OK");
+    ASSERT_EQ(compiler(plan).compile(), "OK");
+    const std::vector<std::string> kept{"data.txt",        "store/live",           "store/live.meta", "store/live.desc",
+                                        "store/src.desc",  "store/ring_segment_0", "store/vol.meta",  "store/ah.desc",
+                                        "store/stale_old", "store/stale_old.meta"};
+    for (const auto &name : kept)
+      std::ofstream(dir / name) << "live";
+    std::ofstream(dir / "store/counter") << "4";
+    const auto session = rdbtest::ok(PersistentCounter::create((dir / "store/counter").string()));
+
+    for (const PersistentCounter *counter : std::initializer_list<const PersistentCounter *>{nullptr, session.get()}) {
+      if (counter == nullptr && file == "counter") continue;
+      EXPECT_RDB_ERROR(dropStaleAdHocArtifacts(plan, (dir / "store").string(), {"ah"}, counter), rdb::Errc::Config, reason);
+      for (const auto &name : kept)
+        EXPECT_EQ(contentOf(dir / name), "live") << name;
+    }
+  };
+  refused("live", "is in use by stream 'live'");
+  refused("../store/live", "is in use by stream 'live'");
+  refused("live.meta", "is in use by stream 'live'");
+  refused("src.desc", "is in use by stream 'src'");
+  refused("../data.txt", "is in use by stream 'src'");
+  refused("ring", "is in use by stream 'ring'");
+  refused("vol", "is in use by stream 'vol'");
+  refused("counter", "is the rotation counter");
   fs::remove_all(dir);
+}
+
+/// Strumien ad hoc nie nalezy do planu, wiec start jego plikow nie sprzata. Bez licznika sesji znikaja
+/// jak przy starcie planu, z licznikiem ida do archiwum przerwanej sesji, a numer biezacej sie nie
+/// zmienia. Wezly spoza listy to strumienie, ktore plan wlasnie pisze - nie wolno ich dotknac.
+TEST(PlanSource, ad_hoc_cleanup_follows_the_start_rule_for_the_listed_nodes_only) {
+  // covers: plansource.drop-stale-ad-hoc-artifacts.1~1, plansource.drop-stale-ad-hoc-artifacts.2~1
+  const FamilyStore store(false);
+  const auto exists = [&store](const std::string &file) { return std::filesystem::exists(store.dir / file); };
+
+  store.leave("stale");
+  std::ofstream(store.dir / "src.desc") << "declaration";
+  ASSERT_RDB_OK(dropStaleAdHocArtifacts(store.plan, store.dir.string(), {"seg", "src"}, nullptr));
+  for (const auto &file : store.files)
+    EXPECT_EQ(exists(file), !file.starts_with("seg")) << file;
+  EXPECT_TRUE(exists("src.desc"));
+
+  std::ofstream(store.counter) << "7";
+  const auto session = rdbtest::ok(PersistentCounter::create(store.counter.string()));
+  store.leave("session 6");
+  ASSERT_RDB_OK(dropStaleAdHocArtifacts(store.plan, store.dir.string(), {"seg"}, session.get()));
+  EXPECT_EQ(contentOf(store.dir / "seg.old6"), "session 6");
+  EXPECT_TRUE(exists("seg.desc"));
+  EXPECT_FALSE(exists("seg"));
+  EXPECT_TRUE(exists("named.dat"));
+  EXPECT_EQ(contentOf(store.counter), "8");
+
+  // Numer 6 zajety: osobny numer za biezaca sesja, ktora zostaje przy swoim.
+  std::ofstream(store.dir / "seg") << "unknown session";
+  ASSERT_RDB_OK(dropStaleAdHocArtifacts(store.plan, store.dir.string(), {"seg"}, session.get()));
+  EXPECT_EQ(contentOf(store.dir / "seg.old6"), "session 6");
+  EXPECT_EQ(contentOf(store.dir / "seg.old8"), "unknown session");
+  EXPECT_EQ(session->getCount(), 7);
+  EXPECT_EQ(contentOf(store.counter), "9");
 }
 
 /// P5: pliki, ktore :ROTATION zachowa, musza miec konfiguracje z planu. TYPE i RETENTION z zachowanego
@@ -729,7 +899,7 @@ TEST(PlanSource, declared_descriptor_must_match_the_source_kind_and_path) {
   keep("rec.bin", "DEVICE");
   qTree legacy = plan("FILE 'rec.bin'");
   EXPECT_EQ(checkDescriptorFiles(legacy, {}).message, "");
-  dropStalePlanArtifacts(legacy);
+  ASSERT_RDB_OK(dropStalePlanArtifacts(legacy));
   EXPECT_FALSE(fs::exists(descFile));
 
   // Ten sam dawny zapis, ale plan czyta plik jako tekst - to juz inne zrodlo.
@@ -739,7 +909,7 @@ TEST(PlanSource, declared_descriptor_must_match_the_source_kind_and_path) {
             "stream 'src': " + descFile.string() +
                 " was written for TYPE DEVICE and the plan declares TYPE TEXTSOURCE; remove " + descFile.string() +
                 " to start the stream afresh");
-  dropStalePlanArtifacts(text);
+  ASSERT_RDB_OK(dropStalePlanArtifacts(text));
   EXPECT_TRUE(fs::exists(descFile)) << "start nie kasuje .desc, ktory nie jest dawnym zapisem BINFILE";
 
   // Dawny TYPE DEVICE dla innej sciezki nie jest dawnym zapisem tego strumienia.
@@ -759,7 +929,7 @@ TEST(PlanSource, declared_descriptor_must_match_the_source_kind_and_path) {
   keep("/dev/urandom", "DEVICE");
   qTree device = plan("FILE '/dev/urandom'");
   EXPECT_EQ(checkDescriptorFiles(device, {}).message, "");
-  dropStalePlanArtifacts(device);
+  ASSERT_RDB_OK(dropStalePlanArtifacts(device));
   EXPECT_TRUE(fs::exists(descFile));
 
   fs::remove_all(dir);
@@ -1083,7 +1253,7 @@ TEST(PlanSource, start_drops_generator_instances_in_the_working_directory) {
       std::ofstream(id + suffix) << "stale";
   std::ofstream("gen_src.desc") << "{\n INTEGER }\n";
 
-  dropStalePlanArtifacts(plan);
+  ASSERT_RDB_OK(dropStalePlanArtifacts(plan));
 
   for (const auto &id : instances)
     for (const std::string suffix : {"", ".desc", ".meta"})
@@ -1119,7 +1289,7 @@ TEST(PlanSource, cleanup_errors_leave_files_but_do_not_stop_the_start) {
   fs::permissions(dir / "locked", fs::perms::owner_read | fs::perms::owner_exec);
   fs::permissions(dir / "blind", fs::perms::owner_write | fs::perms::owner_exec);
 
-  dropStalePlanArtifacts(plan);
+  ASSERT_RDB_OK(dropStalePlanArtifacts(plan));
 
   fs::permissions(dir / "locked", fs::perms::owner_all);
   fs::permissions(dir / "blind", fs::perms::owner_all);

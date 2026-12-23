@@ -22,6 +22,7 @@
 #include "dataModel.hpp"
 #include "executorsmState.hpp"
 #include "fatalError.hpp"  // wylacznie hak RDB_FAULT_FATAL_IN_ADHOC
+#include "persistentCounter.hpp"
 #include "planSource.hpp"
 #include "rdb/error.hpp"
 #include "rdb/rationalFormat.hpp"
@@ -387,7 +388,9 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
             throw std::runtime_error("RDB_FAULT_ADHOC_REGISTER: wstrzykniety wyjatek rejestracji ad-hoc w modelu");
           addFailedId = "RDB_FAULT_ADHOC_REGISTER: wstrzyknieta awaria rejestracji ad-hoc w modelu";
         } else {
-          addFailedId = pProc->addQueriesToModel(mergedIds);
+          // Dopiero tu: kazda odmowa powyzej musi zostawic zastane pliki strumienia bez zmian (#707).
+          const auto cleared = dropStaleAdHocArtifacts(*coreInstancePtr, activeStorageDir, mergedIds, pCounterPtr.get());
+          addFailedId        = cleared ? pProc->addQueriesToModel(mergedIds) : cleared.error().message();
         }
       }
     } catch (...) {

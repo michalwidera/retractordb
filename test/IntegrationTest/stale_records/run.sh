@@ -1,0 +1,197 @@
+#!/bin/bash
+# Rekordy zastane na dysku nie moga zmienic wyniku nowej sesji (#707, etap 1).
+#
+# Magazyn przy otwarciu przejmuje liczbe rekordow z pliku, a model dodaje do niej baze indeksu liczona
+# dla strumienia pustego. Do 0.1.16 indeks nowego rekordu wychodzil wiec za duzy o liczbe zastanych
+# rekordow, silnik szukal w zrodle rekordow, ktorych jeszcze nie ma, i strumien dostawal same NULL.
+#
+# Scenariusze (argument):
+#   rotation_killed  sesja ROTATION zabita SIGKILL zostawia pliki robocze; nastepna je archiwizuje
+#   rotation_added   plan dzialal bez ROTATION, potem dostal te dyrektywe; numer .old<N-1> wolny i zajety
+#   adhoc_restart    to samo zapytanie ad hoc po restarcie, w tym odmowa, ktora nie rusza plikow
+#   adhoc_reset      to samo zapytanie ad hoc po `xqry --reset`, bez restartu
+#   adhoc_rotation   jak adhoc_restart, ale pod ROTATION: stare pliki ida do archiwum
+#
+# Kazda sesja czyta inny zakres wartosci, wiec check.py rozpoznaje sesje po samych danych.
+set -e
+. "$(dirname "$0")/../serverlib.sh"
+
+ADHOC='SELECT src[0] STREAM ah FROM src>2'
+
+rm -rf temp saved && mkdir temp saved
+
+# mv, nie zapis w miejscu: plan, ktory czyta stary plik, ma dalej widziec stary i-wezel.
+source_values() { seq "$1" "$2" > d.new && mv d.new d.txt; }
+
+fail() {
+  echo "$*"
+  ls -la temp
+  exit 1
+}
+
+# wait_records <plik> <rekordy INTEGER>
+wait_records() {
+  local i=0
+  while [ "$i" -lt 400 ]; do
+    if [ -f "$1" ] && [ "$(file_size "$1")" -ge $(($2 * 4)) ]; then return 0; fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+  fail "$1 nie ma $2 rekordow po 20 s"
+}
+
+server_kill() {
+  kill -KILL "$_server_pid"
+  wait "$_server_pid" 2>/dev/null || true
+  _server_pid=""
+}
+
+adhoc() { xqry -a "$ADHOC" > adhoc.txt 2>&1 || fail "zapytanie ad hoc odrzucone: $(cat adhoc.txt)"; }
+
+# Rekordy NOWEJ sesji: xqry widzi tylko to, co silnik wyda od tej chwili.
+adhoc_rows() { xqry -s ah -m "$1" > rows.txt || fail "strumien ah nie oddal $1 rekordow"; }
+
+# Po rotacji w katalogu zostaja deskryptory, archiwa i licznik - zadnego pliku roboczego.
+only_archives() {
+  local left
+  left=$(find temp -type f | grep -vE '(\.desc|\.old[0-9]+|/counter)$' || true)
+  [ -z "$left" ] || fail "zostaly pliki robocze: $left"
+}
+
+# Archiwum sesji, ktora skonczyla sie przed chwila: licznik trzyma juz numer nastepnej.
+last_session() { echo $(($(cat temp/counter) - 1)); }
+
+offline() { xretractor "$1" -m 40 -f < /dev/null > server.txt 2>&1 || fail "przebieg $1: $(cat server.txt)"; }
+
+case "$1" in
+  rotation_killed)
+    source_values 100 199
+    server_start rotation.rql -k
+    wait_records temp/s 20
+    server_kill
+    for file in o s; do cp "temp/$file" "saved/$file"; done
+
+    source_values 1000 1999
+    offline rotation.rql
+    for file in s o; do
+      python3 check.py "temp/$file.old1" "temp/$file.meta.old1" 1000 1999 30
+      python3 check.py "temp/$file.old0" "temp/$file.meta.old0" 100 199 20
+      cmp "temp/$file.old0" "saved/$file"
+    done
+    only_archives
+    ;;
+
+  rotation_added)
+    source_values 100 199
+    offline plain.rql
+    for file in temp/*; do cp "$file" saved/; done
+
+    # Licznika jeszcze nie ma (N = 0): zastane pliki biora numer 0, sesja nastepny.
+    source_values 1000 1999
+    offline rotation.rql
+    # Najpierw wartosci, niezaleznie od numeru, potem numeracja.
+    for file in s o; do
+      python3 check.py "temp/$file.old$(last_session)" "temp/$file.meta.old$(last_session)" 1000 1999 30
+    done
+    [ "$(last_session)" -eq 1 ] || fail "sesja ma numer $(last_session), oczekiwano 1"
+    for file in s o; do
+      python3 check.py "temp/$file.old0" "temp/$file.meta.old0" 100 199 30
+    done
+    # Cala rodzina, takze cienie i segmenty retencji: kazdy plik roboczy sprzed zmiany ma archiwum .old0.
+    for file in saved/*; do
+      name=$(basename "$file")
+      case "$name" in *.desc) continue ;; esac
+      cmp "$file" "temp/$name.old0" || fail "$name nie trafil do archiwum .old0 bez zmian"
+    done
+    only_archives
+
+    # Numer N-1 = 1 nalezy juz do poprzedniej sesji ROTATION: zastane pliki nie moga jej nadpisac.
+    cp temp/s.old1 saved/s.old1
+    source_values 2000 2999
+    offline plain.rql
+    source_values 3000 3999
+    offline rotation.rql
+    cmp temp/s.old1 saved/s.old1
+    python3 check.py temp/s.old2 temp/s.meta.old2 2000 2999 30
+    python3 check.py temp/s.old3 temp/s.meta.old3 3000 3999 30
+    only_archives
+    ;;
+
+  adhoc_restart)
+    source_values 100 199
+    server_start plain.rql
+    adhoc
+    wait_records temp/ah 20
+    xqry -k
+    server_wait_exit
+    python3 check.py temp/ah temp/ah.meta 100 199 20
+    for file in temp/ah*; do cp "$file" saved/; done
+
+    source_values 1000 1999
+    export RDB_FAULT_ADHOC_REGISTER=1
+    server_start plain.rql
+    unset RDB_FAULT_ADHOC_REGISTER
+    # Odmowa po imporcie do planu: zastane pliki maja zostac bajt w bajt.
+    if xqry -a "$ADHOC" > refused.txt 2>&1; then fail "hak RDB_FAULT_ADHOC_REGISTER nie zadzialal"; fi
+    for file in saved/ah*; do cmp "$file" "temp/$(basename "$file")" || fail "odmowa zmienila pliki strumienia ah"; done
+    # `FILE` wskazuje magazyn dzialajacego strumienia albo jego zrodlo: odmowa, a oba pliki zostaja.
+    for file in o ../d.txt; do
+      if xqry -a "SELECT src[0] STREAM taken FROM src FILE '$file'" > taken.txt 2>&1; then fail "przyjety FILE '$file'"; fi
+      grep -q "is in use by stream" taken.txt || fail "inna odmowa dla FILE '$file': $(cat taken.txt)"
+    done
+    [ "$(wc -l < d.txt)" -eq 1000 ] || fail "zapytanie ad hoc zmienilo plik zrodla"
+    adhoc
+    adhoc_rows 20
+    xqry -k
+    server_wait_exit
+    python3 check.py temp/ah temp/ah.meta 1000 1999 20
+    python3 check.py temp/o temp/o.meta 1000 1999 20
+    ;;
+
+  adhoc_reset)
+    source_values 100 199
+    server_start plain.rql
+    adhoc
+    wait_records temp/ah 20
+
+    source_values 1000 1999
+    xqry --reset plain.rql
+    # Wymiana planu jest asynchroniczna: nazwa ah schodzi z magistrali dopiero przy aktywacji nowego.
+    i=0
+    while bus_own | grep -qE '\| ah *$'; do
+      [ "$i" -lt 200 ] || fail "strumien ah nie zszedl z planu po --reset"
+      sleep 0.05
+      i=$((i + 1))
+    done
+    adhoc
+    adhoc_rows 20
+    xqry -k
+    server_wait_exit
+    python3 check.py temp/ah temp/ah.meta 1000 1999 20
+    ;;
+
+  adhoc_rotation)
+    source_values 100 199
+    server_start rotation.rql
+    adhoc
+    wait_records temp/ah 20
+    server_kill
+    cp temp/ah saved/ah
+
+    source_values 1000 1999
+    server_start rotation.rql
+    adhoc
+    adhoc_rows 20
+    xqry -k
+    server_wait_exit
+    python3 check.py temp/ah.old1 temp/ah.meta.old1 1000 1999 20
+    python3 check.py temp/ah.old0 temp/ah.meta.old0 100 199 20
+    cmp temp/ah.old0 saved/ah
+    only_archives
+    ;;
+
+  *)
+    echo "nieznany scenariusz: $1"
+    exit 2
+    ;;
+esac

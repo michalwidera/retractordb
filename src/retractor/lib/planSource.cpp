@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <sstream>
 #include <system_error>
 #include <tuple>
@@ -19,6 +20,7 @@
 #include "persistentCounter.hpp"
 #include "rdb/accessorFactory.hpp"
 #include "rdb/descriptorIO.hpp"
+#include "rdb/storageRotation.hpp"
 #include "rdb/storageShadow.hpp"
 #include "RQLParser.hpp"
 
@@ -39,35 +41,90 @@ void dropArtifactFile(const std::filesystem::path &artifact_filename) {
 /// z klauzuli `STORAGE`.
 bool isMemoryStream(const query &q) { return ((q.policy.second != 0) ? q.policy.first : q.storage_policy) == "MEMORY"; }
 
-/// Pelna rodzina plikow wezla na dysku: deskryptor `<id>.desc` oraz wszystko, co rosnie przy pliku
-/// danych `<nazwa>` (FILE albo id - regula streamInstance): sam plik z cieniem, indeks .meta z cieniem
-/// i segmenty retencji `<nazwa>_segment_N` z cieniami (nazwy jak w fagrp.cc i faccposixshd.cc).
-/// Do 2026-09-27 znikaly tylko `<id>`, `<id>.desc` i `<id>.meta`: stare segmenty wracaly do groupFile
-/// pod swieze metadane (FatalError "record count mismatch" przy drugim starcie strumienia z
+/// Segment retencji `<nazwa>_segment_N` pliku danych `<nazwa>` albo cien takiego segmentu.
+bool isSegmentOf(std::string_view file, const std::string_view data) {
+  constexpr std::string_view kSegment = "_segment_";
+  constexpr std::string_view kShadow  = ".shadow";
+  if (!file.starts_with(data)) return false;
+  file.remove_prefix(data.size());
+  if (!file.starts_with(kSegment)) return false;
+  file.remove_prefix(kSegment.size());
+  if (file.ends_with(kShadow)) file.remove_suffix(kShadow.size());
+  return !file.empty() && std::ranges::all_of(file, [](unsigned char c) { return std::isdigit(c) != 0; });
+}
+
+/// Istniejace pliki magazynu wezla: wszystko, co rosnie przy pliku danych `<nazwa>` (FILE albo id -
+/// regula streamInstance): sam plik z cieniem, indeks .meta z cieniem i segmenty retencji
+/// `<nazwa>_segment_N` z cieniami (nazwy jak w fagrp.cc i faccposixshd.cc). Bez deskryptora.
+/// Do 2026-09-27 start kasowal tylko `<id>`, `<id>.desc` i `<id>.meta`: stare segmenty wracaly do
+/// groupFile pod swieze metadane (FatalError "record count mismatch" przy drugim starcie strumienia z
 /// `RETENTION c s`), a pliki posrednich wezlow rosly miedzy restartami.
-void dropArtifactFamily(const std::filesystem::path &dir, const query &q) {
+std::vector<std::string> storeFiles(const std::filesystem::path &dir, const query &q) {
   const std::filesystem::path data = dir / (q.filename.empty() ? q.id : q.filename);
   const std::string meta           = data.string() + ".meta";
-  for (const std::filesystem::path &file :
-       {dir / (q.id + ".desc"), data, std::filesystem::path(data.string() + ".shadow"), std::filesystem::path(meta),
-        std::filesystem::path(rdb::storageShadow::metaShadowFilePath(meta))})
-    dropArtifactFile(file);
+  std::vector<std::string> retVal;
+  for (const std::string &file :
+       {data.string(), data.string() + ".shadow", meta, rdb::storageShadow::metaShadowFilePath(meta)}) {
+    std::error_code ignored;  // blad stat() to "pliku nie widac", jak w dropArtifactFile()
+    if (std::filesystem::exists(file, ignored)) retVal.push_back(file);
+  }
 
-  const std::string prefix           = data.filename().string() + "_segment_";
+  const std::string name             = data.filename().string();
   const std::filesystem::path parent = data.parent_path().empty() ? std::filesystem::path(".") : data.parent_path();
   // Petla z increment(ec), nie range-for: operator++ iteratora katalogu zglasza blad odczytu
   // katalogu wyjatkiem, a tu ma on tylko zakonczyc sprzatanie.
   std::error_code ec;
-  for (std::filesystem::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec)) {
-    const auto &entry      = *it;
-    const std::string name = entry.path().filename().string();
-    std::string_view rest  = name;
-    if (!rest.starts_with(prefix)) continue;
-    rest.remove_prefix(prefix.size());
-    if (rest.ends_with(".shadow")) rest.remove_suffix(std::string_view(".shadow").size());
-    if (!rest.empty() && std::ranges::all_of(rest, [](unsigned char c) { return std::isdigit(c) != 0; }))
-      dropArtifactFile(entry.path());
+  for (std::filesystem::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec))
+    if (isSegmentOf(it->path().filename().string(), name)) retVal.push_back(it->path().string());
+  return retVal;
+}
+
+/// Czy plik (sciezka z absolutePathOf) nalezy do wezla: do jego deskryptora, zrodla albo magazynu.
+/// Porownuje same nazwy, bez przegladania katalogu - patrz dropStaleAdHocArtifacts.
+bool ownsFile(const std::filesystem::path &dir, const query &q, const std::string &file) {
+  if (file == absolutePathOf((dir / (q.id + ".desc")).string())) return true;
+  if (q.isDeclaration() && file == absolutePathOf(q.filename)) return true;
+  const std::string data = absolutePathOf((dir / (q.isDeclaration() || q.filename.empty() ? q.id : q.filename)).string());
+  const std::string meta = data + ".meta";
+  return file == data || file == data + ".shadow" || file == meta || file == rdb::storageShadow::metaShadowFilePath(meta) ||
+         isSegmentOf(file, data);
+}
+
+/// Numer przerwanej sesji, dopoki nie nalezy do zadnego archiwum tych plikow; inaczej numer zarezerwowany
+/// na nowo, az do wolnego. Sesja, ktorej plikow nie zarchiwizowano, nie zostawila `.old` o swoim numerze,
+/// wiec zajety numer znaczy, ze pliki powstaly pozniej - w planie bez :ROTATION.
+rdb::Result<> archiveStores(const std::vector<std::string> &files, const int previousSession, const std::string &counterFile) {
+  if (files.empty()) return {};
+  const auto taken = [&files](const int number) {
+    return std::ranges::any_of(files, [number](const std::string &file) {
+      std::error_code ignored;  // blad stat() nie zajmuje numeru - petla nie mialaby konca; przyczyne zglosi rename()
+      return std::filesystem::exists(rdb::archiveName(file, number), ignored);
+    });
+  };
+  int number = previousSession;
+  while (number < 0 || taken(number)) {
+    RDB_TRY_ASSIGN(const auto reserved, PersistentCounter::create(counterFile));
+    number = reserved->getCount();
   }
+  RDB_TRY(rdb::archiveStorageFiles(files, number));
+  SPDLOG_INFO("Archived {} file(s) of an unfinished session as .old{}", files.size(), number);
+  return {};
+}
+
+/// Pliki poprzedniego przebiegu dla jednego wezla wynikowego. Pod :ROTATION magazyn plikowy idzie na
+/// liste do archiwum, a jego .desc zostaje - zgodnosc z planem sprawdza wczesniej checkKeptStores().
+/// Strumien MEMORY danych na dysku nie ma, a jego .desc i .meta to konfiguracja POPRZEDNIEGO przebiegu:
+/// magazyn bierze TYPE i RETMEMORY z wczytanego .desc, nie z planu. Do 2026-09-27 rotacja nie kasowala
+/// niczego, wiec .desc zapisany przed 108a5e94 (bez RETMEMORY) przywracal pierscien bez granicy.
+void clearStore(const std::filesystem::path &dir, const query &q, const bool rotation, std::vector<std::string> &toArchive) {
+  std::vector<std::string> files = storeFiles(dir, q);
+  if (rotation && !isMemoryStream(q)) {
+    std::ranges::move(files, std::back_inserter(toArchive));
+    return;
+  }
+  dropArtifactFile(dir / (q.id + ".desc"));
+  for (const auto &file : files)
+    dropArtifactFile(file);
 }
 
 /// Wartosc pierwszego pola konfiguracyjnego danego rodzaju (TYPE, REF); pusta, gdy go nie ma.
@@ -157,17 +214,17 @@ PlanSource parsePlanText(qTree &plan, const std::string &text, std::string_view 
   return retVal;
 }
 
-void dropStalePlanArtifacts(const qTree &plan) {
-  // :ROTATION zachowuje historie wezlow plikowych, wiec ich artefakty zostaja - ich zgodnosc z planem
-  // sprawdza wczesniej checkKeptStores(). Strumien MEMORY danych na dysku nie ma, a jego .desc i .meta
-  // to konfiguracja POPRZEDNIEGO przebiegu: magazyn bierze TYPE i RETMEMORY z wczytanego .desc, nie
-  // z planu. Do 2026-09-27 rotacja nie kasowala niczego, wiec .desc zapisany przed 108a5e94 (bez
-  // RETMEMORY) przywracal pierscien bez granicy.
+rdb::Result<> dropStalePlanArtifacts(const qTree &plan) {
+  // Model liczy baze indeksu logicznego dla strumienia pustego, wiec zaden magazyn wynikowy nie moze
+  // otworzyc sie z rekordami. Zwykle zamkniecie sesji :ROTATION samo oddaje pliki do archiwum; na
+  // miejscu zostaja po sesji zabitej albo po planie, ktory tej dyrektywy jeszcze nie mial (#707).
   //
   // Wezly bierzemy z planu, nie z linii zapisu: tylko plan zna instancje generatora (`cell$0`..)
   // i wezly posrednie, ktore kompilator wydzielil z wyrazen - ich pliki do 2026-09-27 zostawaly.
-  const bool rotation             = std::ranges::any_of(plan, [](const auto &it) { return it.id == ":ROTATION"; });
+  const auto directive            = std::ranges::find_if(plan, [](const auto &it) { return it.id == ":ROTATION"; });
+  const bool rotation             = directive != plan.end();
   const std::filesystem::path dir = planStorageDir(plan, {});
+  std::vector<std::string> toArchive;
   for (const auto &q : plan) {
     if (q.isCompilerDirective()) continue;
     if (q.isDeclaration()) {
@@ -187,9 +244,43 @@ void dropStalePlanArtifacts(const qTree &plan) {
       }
       continue;
     }
-    if (rotation && !isMemoryStream(q)) continue;
-    dropArtifactFamily(dir, q);
+    clearStore(dir, q, rotation, toArchive);
   }
+  if (!rotation) return {};
+  // Pliku licznika, ktorego nie da sie odczytac, nie zgadujemy: create() ponizej zglosi przyczyne.
+  return archiveStores(toArchive, PersistentCounter::read(directive->filename).value - 1, directive->filename);
+}
+
+rdb::Result<> dropStaleAdHocArtifacts(const qTree &plan, const std::string_view storageDir,
+                                      const std::vector<std::string> &streamNames, const PersistentCounter *session) {
+  const std::filesystem::path dir = storageDir;
+  std::vector<const query *> added;
+  std::vector<const query *> running;
+  for (const auto &q : plan)
+    if (!q.isCompilerDirective()) (std::ranges::contains(streamNames, q.id) ? added : running).push_back(&q);
+  std::erase_if(added, [](const query *q) { return q->isDeclaration(); });
+
+  // Magistrala porownuje pliki tylko MIEDZY instancjami, wiec `FILE` moze wskazac plik, na ktorym wlasnie
+  // pracuje ten plan. Bez tej odmowy sprzatanie skasowaloby dane zywego strumienia albo jego zrodlo.
+  for (const query *q : added) {
+    std::vector<std::string> files = storeFiles(dir, *q);
+    files.push_back((dir / (q->id + ".desc")).string());
+    for (const auto &name : files) {
+      const std::string file = absolutePathOf(name);
+      const auto owner       = std::ranges::find_if(running, [&](const query *other) { return ownsFile(dir, *other, file); });
+      if (owner != running.end())
+        return rdb::fail(rdb::Errc::Config,
+                         std::format("stream '{}': file '{}' is in use by stream '{}'", q->id, name, (*owner)->id));
+      if (session != nullptr && file == absolutePathOf(session->filename()))
+        return rdb::fail(rdb::Errc::Config, std::format("stream '{}': file '{}' is the rotation counter", q->id, name));
+    }
+  }
+
+  std::vector<std::string> toArchive;
+  for (const query *q : added)
+    clearStore(dir, *q, session != nullptr, toArchive);
+  if (session == nullptr) return {};
+  return archiveStores(toArchive, session->getCount() - 1, session->filename());
 }
 
 rdb::Refusal checkKeptStores(qTree &plan, const std::string_view defaultStorageDir,

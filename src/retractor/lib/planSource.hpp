@@ -9,6 +9,8 @@
 #include "qTree.hpp"
 #include "rdb/error.hpp"
 
+class PersistentCounter;
+
 /// @brief Wczytanie zestawu RQL z TEKSTU i sprzatanie artefaktow poprzedniego planu.
 ///
 /// Obie czynnosci sa wspolne dla dwoch drog, ktorymi plan trafia do silnika: startu
@@ -45,15 +47,36 @@ struct PlanSource {
 /// - [plansource.drop-stale-plan-artifacts.1~1] pomijać dyrektywy kompilatora i brać katalog z dyrektywy `:STORAGE` planu, bez katalogu domyślnego (pusty = katalog roboczy).
 /// - [plansource.drop-stale-plan-artifacts.2~1] dla deklaracji kasować wyłącznie `<id>.desc` zapisany przed #346 z TYPE DEVICE, gdy plan deklaruje TYPE BINFILE, a REF i sloty się zgadzają; każdy inny `.desc` deklaracji, także przy błędzie jego sprawdzenia lub odczytu, zostawiać.
 /// - [plansource.drop-stale-plan-artifacts.3~1] dla pozostałych węzłów, także pośrednich i instancji generatora, kasować pełną rodzinę plików: `<id>.desc`, plik danych (nazwa z `FILE` albo id) z cieniem `.shadow`, `.meta` z cieniem oraz segmenty retencji `<nazwa>_segment_N` z cieniami.
-/// - [plansource.drop-stale-plan-artifacts.4~1] przy dyrektywie `:ROTATION` zostawiać pliki węzłów plikowych i kasować tylko rodziny strumieni MEMORY (`VOLATILE` albo `STORAGE memory`).
+/// - [plansource.drop-stale-plan-artifacts.4~2] przy dyrektywie `:ROTATION` przenosić pliki węzłów plikowych do archiwum, zostawiając ich `<id>.desc`, a rodziny strumieni MEMORY (`VOLATILE` albo `STORAGE memory`) kasować.
 /// - [plansource.drop-stale-plan-artifacts.5~1] błąd usunięcia pliku logować ostrzeżeniem i iść dalej, a błąd odczytu katalogu kończyć tylko szukanie segmentów.
 ///   Zakres testow: `PlanSource.cleanup_errors_leave_files_but_do_not_stop_the_start` (pominiety pod root; tresci ostrzezenia nie sprawdza, bo Release wycina SPDLOG_WARN).
+/// - [plansource.drop-stale-plan-artifacts.6~1] archiwizować pod numerem przerwanej sesji, o jeden mniejszym od zapisanego w pliku licznika, a gdy numeru 0 jeszcze nie rozdano albo archiwum któregoś z plików już go nosi - pod pierwszym wolnym numerem zarezerwowanym w liczniku; istniejącego archiwum nie nadpisywać.
+/// - [plansource.drop-stale-plan-artifacts.7~1] zwracać błąd licznika albo przemianowania, a pliki tej archiwizacji zostawiać wtedy pod dawnymi nazwami.
 ///
-/// @note Katalog domyslny konfiguracji dopisuje do planu wolajacy. Przy `:ROTATION` poprzednie przebiegi
-///       sa danymi, a `.desc` i `.meta` strumienia MEMORY to konfiguracja POPRZEDNIEGO przebiegu (magazyn
-///       bierze TYPE i RETMEMORY z pliku). Do 2026-09-27 znikaly tylko `<id>`, `<id>.desc` i `<id>.meta`:
-///       stare segmenty wracaly pod swieze metadane ("record count mismatch"), a pliki wezlow posrednich rosly.
-void dropStalePlanArtifacts(const qTree &plan);
+/// @note Katalog domyslny konfiguracji dopisuje do planu wolajacy. Wolac przed otwarciem licznika sesji:
+///       numer zarezerwowany dla zastanych plikow ma byc mniejszy od numeru nowej sesji. Do 0.1.16 przy
+///       `:ROTATION` pliki zostawaly na miejscu: nowa sesja dopisywala do nich, archiwum mieszalo dwie sesje,
+///       a strumien siegajacy w historie dostawal same NULL (#707). Numer przerwanej sesji jest dokladny, gdy
+///       pliki zostaly po ostatniej sesji; starszych, spoza jej planu, nie da sie przypisac.
+///       `.desc` strumienia MEMORY to konfiguracja POPRZEDNIEGO przebiegu (magazyn bierze TYPE i RETMEMORY z
+///       pliku). Do 2026-09-27 znikaly tylko `<id>`, `<id>.desc` i `<id>.meta`: stare segmenty wracaly pod
+///       swieze metadane ("record count mismatch"), a pliki wezlow posrednich rosly.
+[[nodiscard]] rdb::Result<> dropStalePlanArtifacts(const qTree &plan);
+
+/// Funkcja dropStaleAdHocArtifacts powinna:
+/// - [plansource.drop-stale-ad-hoc-artifacts.1~1] dla węzłów wynikowych z listy nazw stosować regułę startu planu: bez otwartego licznika sesji kasować pełną rodzinę plików, a z licznikiem przenosić pliki węzłów plikowych do archiwum; pozostałych węzłów, dyrektyw i deklaracji nie dotykać.
+/// - [plansource.drop-stale-ad-hoc-artifacts.2~1] wybierać numer archiwum jak dropStalePlanArtifacts, licząc przerwaną sesję od numeru bieżącej, który pozostaje bez zmian.
+/// - [plansource.drop-stale-ad-hoc-artifacts.3~1] zanim zmieni jakikolwiek plik, odmawiać, gdy któryś z nich należy do węzła spoza listy (magazyn, `.desc`, źródło deklaracji) albo jest plikiem licznika, podając strumień, plik i jego właściciela.
+///
+/// @param storageDir katalog magazynu dzialajacego planu - dyrektyw `:STORAGE` i `:ROTATION` w drzewie juz nie ma
+/// @param session licznik biezacej sesji albo nullptr, gdy plan nie ma `:ROTATION`
+///
+/// @note Wolac po ostatniej kontroli, ktora moze odrzucic zapytanie, i przed otwarciem magazynow: odmowa nie
+///       moze zmieniac plikow. Strumien ad hoc nie nalezy do planu, wiec start jego plikow nie sprzata, a to
+///       samo zapytanie po restarcie albo po `--reset` dopisywalo do nich i dostawalo same NULL (#707).
+[[nodiscard]] rdb::Result<> dropStaleAdHocArtifacts(const qTree &plan, std::string_view storageDir,
+                                                    const std::vector<std::string> &streamNames,
+                                                    const PersistentCounter *session);
 
 /// Funkcja checkKeptStores powinna:
 /// - [plansource.check-kept-stores.1~1] dla planu bez dyrektywy `:ROTATION` zwracać pustą odmowę.

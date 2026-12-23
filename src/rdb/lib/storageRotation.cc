@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
+#include <set>
 #include <system_error>
 
 #include <spdlog/spdlog.h>
@@ -67,6 +69,28 @@ bool rotateStorageFile(const std::string &source, const std::string &archive) {
     ok                   = ok && archiveOk;
   }
   return ok;
+}
+
+std::string archiveName(const std::string &file, const int number) { return std::format("{}.old{}", file, number); }
+
+Result<> archiveStorageFiles(const std::vector<std::string> &files, const int number) {
+  std::set<std::filesystem::path> directories;
+  for (std::size_t i = 0; i < files.size(); ++i) {
+    const std::string archive = archiveName(files[i], number);
+    if (::rename(files[i].c_str(), archive.c_str()) != 0) {
+      const int error = errno;
+      // Polowa rodziny pod nowa nazwa bylaby gorsza niz brak archiwum: indeks bez danych albo dane bez indeksu.
+      while (i-- > 0)
+        if (::rename(archiveName(files[i], number).c_str(), files[i].c_str()) != 0)
+          SPDLOG_ERROR("Cannot restore '{}' after a failed rotation: {}", files[i], std::strerror(errno));
+      return fail(Errc::IO, std::format("cannot archive '{}': {}", archive, std::strerror(error)), error);
+    }
+    const std::filesystem::path directory = std::filesystem::path(files[i]).parent_path();
+    directories.insert(directory.empty() ? std::filesystem::path(".") : directory);
+  }
+  for (const auto &directory : directories)
+    (void)syncDirectory(directory, directory.string(), archiveName("*", number));
+  return {};
 }
 
 }  // namespace rdb
