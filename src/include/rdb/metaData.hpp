@@ -62,6 +62,10 @@ namespace rdb {
 /// - [metadata.meta-data.20~1] stanowić polimorficzną bazę dla wariantów zachowania wstrzykiwanych do storage: metody onRecordModified(),
 ///   getNullBitset() i reset() są wirtualne, aby wariant magazynu z plikiem cienia danych (storageShadow,
 ///   storageShadow.hpp) mógł kierować aktualizacje do cienia indeksu bez rozgałęzień w kodzie storage.
+/// - [metadata.meta-data.21~1] po nieudanym zapisie pliku utrzymywać w pamięci komplet wzorców i ponawiać zapis przy następnych zmianach,
+///   przy zamknięciu i przed rotacją, tak aby po zwolnieniu miejsca plik zawierał wszystkie rekordy,
+/// - [metadata.meta-data.22~1] przez foldRecordsBefore() ograniczać indeks do rekordów zachowanych w magazynie; numeracja rekordów, łączna
+///   ich liczba i wzorce rekordów zachowanych pozostają bez zmian.
 /// @note appendEntry(), overwriteLast() i saveHeader() nie propagują błędów I/O; flushCurrentEntry()
 ///       aktualizuje stan w pamięci bez potwierdzenia zapisu, więc nie gwarantuje odtworzenia po awarii.
 /// @note Indeks przechowuje metadane o wartościach null niezależnie od binarnej zawartości rekordów w storage.
@@ -115,6 +119,12 @@ class metaData {
   /// is committed and a new entry is started with count = 1.
   /// @param nullBitset bit pattern indicating which fields are null
   void onRecordAppended(const std::vector<bool> &nullBitset);
+
+  /// @brief Liczba wpisow, od ktorej foldRecordsBefore() moze cokolwiek scalic - tani warunek na goracej sciezce zapisu.
+  [[nodiscard]] bool foldable() const { return store_.entryCount() >= MetaIndexStore::kMinFoldedEntries; }
+
+  /// @brief Scala wpisy rekordow sprzed @p firstRetained, ktorych magazyn juz nie trzyma (RETENTION, pierscien MEMORY).
+  void foldRecordsBefore(size_t firstRetained);
 
   // ── Query interface ────────────────────────────────────────────────
 
@@ -220,7 +230,8 @@ class metaData {
   /// Call before removing a disposable storage's meta file: without this, the destructor's
   /// implicit flushCurrentEntry() would recreate the just-deleted file (appendEntry() opens
   /// with ios::app, which creates a missing file).
-  void abandonFile();
+  /// @note Virtual: the shadow-aware variant (storageShadow) detaches the shadow index as well.
+  virtual void abandonFile();
   [[nodiscard]] virtual const std::optional<Error> &initializationError() const { return store_.initializationError(); }
 
  private:

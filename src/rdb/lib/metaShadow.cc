@@ -79,12 +79,14 @@ std::string metaShadow::shadowFilePathFor(std::string_view metaFilePath) {
 
 metaShadow::metaShadow(const Descriptor &descriptor, const std::string &metaFilePath)
     : shadowFilePath_(shadowFilePathFor(metaFilePath)),
-      entrySize_(sizeof(uint8_t) + (2 * sizeof(size_t)) + packedByteCount(descriptor.size())) {}
+      entrySize_(sizeof(uint8_t) + (2 * sizeof(size_t)) + packedByteCount(descriptor.size())),
+      tail_({}, entrySize_) {}
 
 // ── Persistence ───────────────────────────────────────────────────────
 
 void metaShadow::load() {
   overrides_.clear();
+  tail_.matches(0);
   if (shadowFilePath_.empty()) return;
 
   // Bez podazania za dowiazaniem (#374), tak jak `.meta` obok.
@@ -112,6 +114,7 @@ void metaShadow::load() {
     overrides_.push_back(std::move(*entry));
     remaining = remaining.subspan(entrySize_);
   }
+  tail_.matches(overrides_.size(), !remaining.empty());
 }
 
 void metaShadow::appendOverride(size_t recordIndex, const std::vector<bool> &nullBitset) {
@@ -119,9 +122,20 @@ void metaShadow::appendOverride(size_t recordIndex, const std::vector<bool> &nul
   overrides_.push_back(ov);
 
   if (shadowFilePath_.empty()) return;
+  if (!tail_.inSync()) {
+    tail_.catchUp(shadowFilePath_, overrides_.size(), [this](const size_t entry) { return overrides_[entry].serialize(); });
+    return;
+  }
   const StorageFd out(shadowFilePath_, O_WRONLY | O_CREAT | O_APPEND);
-  if (!out.isOpen()) return;
-  (void)out.write(ov.serialize());
+  if (out.isOpen() && out.write(ov.serialize()))
+    tail_.appended();
+  else
+    tail_.fellBehind(tail_.intactEntries(), shadowFilePath_);
+}
+
+void metaShadow::settle() {
+  if (shadowFilePath_.empty()) return;
+  tail_.settle(shadowFilePath_, overrides_.size(), [this](const size_t entry) { return overrides_[entry].serialize(); });
 }
 
 std::optional<std::vector<bool>> metaShadow::lookup(size_t recordIndex) const {
@@ -133,6 +147,7 @@ std::optional<std::vector<bool>> metaShadow::lookup(size_t recordIndex) const {
 
 void metaShadow::discard() {
   overrides_.clear();
+  tail_.matches(0);
   if (shadowFilePath_.empty()) return;
   std::error_code ec;
   std::filesystem::remove(shadowFilePath_, ec);
@@ -140,6 +155,7 @@ void metaShadow::discard() {
 
 bool metaShadow::rotate(int percounter) {
   if (percounter < 0 || shadowFilePath_.empty()) return true;
+  settle();  // archiwum nie dostanie juz brakujacych wpisow
   std::error_code ec;
   const bool exists = std::filesystem::exists(shadowFilePath_, ec);
   if (ec) {
@@ -150,6 +166,7 @@ bool metaShadow::rotate(int percounter) {
   const std::string rotatedPath = std::format("{}.old{}", shadowFilePath_, percounter);
   if (!rotateStorageFile(shadowFilePath_, rotatedPath)) return false;
   overrides_.clear();
+  tail_.matches(0);
   return true;
 }
 

@@ -511,6 +511,8 @@ Result<WriteStatus> storage::write(const size_t recordIndex) {
 
     metaData_->onRecordAppended(nullInfo);
     metaData_->flushCurrentEntry();
+    // Bez tego indeks strumienia z retencja rosl bez konca, gdy uklad NULL sie zmienia (#707).
+    if (metaData_->foldable()) metaData_->foldRecordsBefore(accessor_->firstRetained());
   } else {
     result = accessor_->write(storagePayload_->span().data(), recordIndex * descriptor.getSizeInBytes());
     if (result != 0) {

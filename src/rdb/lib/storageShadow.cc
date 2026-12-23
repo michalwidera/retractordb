@@ -13,7 +13,14 @@ storageShadow::storageShadow(const Descriptor &descriptor, const std::string &me
     : metaData(descriptor, metaFilePath),
       shadow_(descriptor, metaFilePath) {
   shadow_.load();
-  if (storageShadow::initializationError()) abandonFile();
+  if (storageShadow::initializationError()) storageShadow::abandonFile();
+}
+
+storageShadow::~storageShadow() { shadow_.settle(); }
+
+void storageShadow::abandonFile() {
+  metaData::abandonFile();
+  shadow_.abandon();
 }
 
 Result<> storageShadow::onRecordModified(size_t recordIndex, const std::vector<bool> &nullBitset) {

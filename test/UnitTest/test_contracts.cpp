@@ -220,7 +220,7 @@ TEST(RequirementContracts, ipc_names_preserve_legacy_names_and_bound_the_instanc
 }
 
 TEST(RequirementContracts, meta_store_cache_mutations_refusal_and_abandon) {
-  // covers: metaindexstore.meta-index-store.1~1, metaindexstore.meta-index-store.2~1, metaindexstore.meta-index-store.3~1
+  // covers: metaindexstore.meta-index-store.1~1, metaindexstore.meta-index-store.2~2, metaindexstore.meta-index-store.3~1
   // covers: metaindexstore.meta-index-store.4~1, metaindexstore.meta-index-store.5~1
   namespace fs           = std::filesystem;
   const std::string file = "contracts_index.meta";
@@ -266,6 +266,7 @@ TEST(RequirementContracts, meta_store_cache_mutations_refusal_and_abandon) {
 
 TEST(RequirementContracts, writable_backends_clear_null_metadata_except_memory) {
   // covers: fainterface.file-interface.1~1, fainterface.file-interface.3~1, fainterface.file-interface.4~1
+  // covers: fainterface.file-interface.8~1
   rdb::Descriptor descriptor("a", 1, 1, rdb::BYTE);
   for (const char *type : {"GENERIC", "POSIX", "POSIXSHD", "DIRECT", "DEFAULT", "MEMORY"}) {
     SCOPED_TRACE(type);
@@ -278,6 +279,7 @@ TEST(RequirementContracts, writable_backends_clear_null_metadata_except_memory) 
     ASSERT_EQ(backend->read(&loaded, nulls, 0), EXIT_SUCCESS);
     EXPECT_EQ(loaded, value);
     EXPECT_EQ(nulls, std::string(type) == "MEMORY" ? std::vector<bool>{true} : std::vector<bool>{});
+    EXPECT_EQ(backend->firstRetained(), 0U);
     backend.reset();
     std::filesystem::remove(file);
     std::filesystem::remove(file + ".shadow");

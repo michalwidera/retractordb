@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "descriptor.hpp"
+#include "entryTail.hpp"
 #include "error.hpp"
 
 namespace rdb {
@@ -28,6 +29,9 @@ namespace rdb {
 ///   warstwy (np. storageShadow, storage) mogły się do niej odwołać bez duplikowania sufiksu,
 /// - [metashadow.meta-shadow.7~1] zwalniać własną pamięć przy niszczeniu obiektu.
 ///   Nietestowalne: brak publicznego pomiaru zwalnianej pamięci; cykle życia metaShadow sprawdza ut_metaShadow_usage-valgrind.
+/// - [metashadow.meta-shadow.8~1] po nieudanym zapisie uzupełniać plik przy następnym nadpisaniu, przy rotacji i w settle(), a niepełny
+///   ostatni wpis zastany przez load() usuwać przy pierwszym nadpisaniu (mechanizm: EntryTail, entryTail.hpp),
+/// - [metashadow.meta-shadow.9~1] udostępniać abandon() odłączające cień od pliku - dalsze operacje na pliku stają się no-opem.
 /// @note appendOverride() zmienia pamięć przed próbą I/O i nie propaguje błędów otwarcia ani zapisu;
 ///       obecność nadpisania w lookup() nie potwierdza, że można je odtworzyć po restarcie.
 /// @note Klasa nie zna pojęcia całkowitej liczby rekordów głównego indeksu ani nie waliduje zakresu
@@ -71,6 +75,12 @@ class metaShadow {
   /// @brief Discard all overrides and remove the shadow file.
   void discard();
 
+  /// @brief Ponawia nieudany zapis przed zamknieciem. No-op bez zaleglosci.
+  void settle();
+
+  /// @brief Odlacza cien od pliku, zanim wlasciciel magazynu ten plik usunie.
+  void abandon() { shadowFilePath_.clear(); }
+
   /// @brief Archiwizuje cien pod tym samym numerem co plik danych i glowny indeks.
   /// @return false po bledzie rotacji; szczegoly sa logowane na poziomie ERROR.
   [[nodiscard]] bool rotate(int percounter);
@@ -86,6 +96,7 @@ class metaShadow {
   std::string shadowFilePath_;             ///< path of the shadow index file (<metaFilePath>.shadow)
   const size_t entrySize_;                 ///< serialized size of one ShadowOverride on disk
   std::vector<ShadowOverride> overrides_;  ///< in-memory mirror of the shadow file, arrival order
+  EntryTail tail_;                         ///< zgodnosc pliku cienia z overrides_
 };  // class metaShadow
 
 }  // namespace rdb

@@ -216,6 +216,34 @@ TEST_F(GroupFileTest, test_fagrp_segment_rotation) {
   GTEST_ASSERT_EQ(mapOfFiles[sandboxPath("test_file_segment_2")].fileContents, std::vector<BYTE>({5, 6}));
 }
 
+TEST_F(GroupFileTest, first_retained_follows_the_oldest_segment) {
+  // covers: fagrp.group-file.14~1
+  const auto retention = rdb::retention_t{2, 3};
+  {
+    rdb::groupFile<rdb::posixBinaryFile> group(filename, makeDesc(recsize), retention, -1);
+    for (size_t written = 0; written < 20; ++written) {
+      const size_t oldest = group.firstRetained();
+      EXPECT_EQ(oldest, written <= 6 ? 0 : (((written - 1) / 3) - 1) * 3) << written;
+      BYTE record = 0;
+      if (written > 0) {
+        EXPECT_EQ(group.read(&record, oldest), EXIT_SUCCESS);
+        EXPECT_EQ(record, oldest);
+      }
+      if (oldest > 0) {
+        EXPECT_EQ(group.read(&record, oldest - 1), ERANGE);
+      }
+      record = static_cast<BYTE>(written);
+      ASSERT_EQ(group.write(&record), EXIT_SUCCESS);
+    }
+  }
+  EXPECT_EQ(rdb::groupFile<rdb::posixBinaryFile>(filename, makeDesc(recsize), retention, -1).firstRetained(), 15U);
+
+  rdb::groupFile<rdb::posixBinaryFile> unlimited("no_retention", makeDesc(recsize), {}, -1);
+  const BYTE record = 1;
+  ASSERT_EQ(unlimited.write(&record), EXIT_SUCCESS);
+  EXPECT_EQ(unlimited.firstRetained(), 0U);
+}
+
 // Verify rotation removes shadow file for evicted segment as well.
 TEST_F(GroupFileTest, test_fagrp_segment_rotation_removes_shadow) {
   // covers: faccposixshd.posix-binary-file-with-shadow.11~2

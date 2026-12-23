@@ -24,7 +24,9 @@ namespace rdb {
 ///   kończy się ENOENT, zwracać 0, a pozostałe błędy odczytu rozmiaru zwracać jako Errc::IO,
 /// - [fainterface.file-interface.7~1] raportować przez hasShadow(), czy magazyn utrzymuje plik cienia danych (.shadow) dla operacji update;
 ///   na tej podstawie storage dobiera wariant indeksu metadanych null (storageShadow zamiast metaData),
-///   niezależnie od tego, czy magazyn w ogóle posiada indeks metadanych.
+///   niezależnie od tego, czy magazyn w ogóle posiada indeks metadanych,
+/// - [fainterface.file-interface.8~1] podawać przez firstRetained() indeks najstarszego rekordu, który magazyn jeszcze trzyma, bez wywołań
+///   systemowych; magazyn bez retencji trzyma wszystkie rekordy i zwraca 0.
 ///
 /// Podstawowe operacje objęte kontraktem polimorficznym:
 /// 1. `read(data, nullBitset, position)` odczytuje rekord z magazynu i wypełnia `nullBitset`, jeśli implementacja wspiera metadane null.
@@ -134,6 +136,9 @@ struct FileInterface {
   /// @brief Whether this storage keeps a data shadow file (.shadow) for update operations.
   /// @return true when updates go to a shadow file (see posixBinaryFileWithShadow)
   [[nodiscard]] virtual bool hasShadow() const { return false; }
+
+  /// @brief Indeks najstarszego zachowanego rekordu; rekordy o mniejszym indeksie usunela retencja.
+  [[nodiscard]] virtual size_t firstRetained() const { return 0; }
 
   /// @brief Czy sekwencyjne źródło wyczerpało wejście i nie ma już czego czytać.
   ///

@@ -1,5 +1,5 @@
 """#696: odczyt indeksu i przerwanie po otwarciu nie mogą zgubić ostatniego segmentu."""
-# covers: metadata.meta-data.5~2, metaindexstore.meta-index-store.6~1
+# covers: metadata.meta-data.5~2, metaindexstore.meta-index-store.6~2
 import os
 from pathlib import Path
 import re

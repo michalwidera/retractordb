@@ -26,7 +26,8 @@
 /// - [fagrp.group-file.11~1] obsługiwać purge wywołane przez write(nullptr, ..., 0), resetując stan obiektu i odtwarzając pusty segment gotowy do dalszego zapisu,
 /// - [fagrp.group-file.12~1] przy tworzeniu obiektu odtwarzać stan grupy na podstawie istniejących plików segmentów, wybierając
 ///   spójny końcowy fragment sekwencji ograniczony dodatnim limitem retention_.segments i rekonstruując removedSegments_,
-/// - [fagrp.group-file.13~1] przy odtwarzaniu stanu pozostawiać bez zmian pliki segmentów pominięte przy wyborze tego fragmentu.
+/// - [fagrp.group-file.13~1] przy odtwarzaniu stanu pozostawiać bez zmian pliki segmentów pominięte przy wyborze tego fragmentu,
+/// - [fagrp.group-file.14~1] zwracać przez firstRetained() indeks pierwszego rekordu najstarszego zachowanego segmentu.
 ///
 /// @note Klasa zarządza segmentacją i retencją, ale nie interpretuje zawartości rekordów ani semantyki null.
 /// @note Pozycje wskazujące rekordy należące do już usuniętych segmentów są traktowane jako niedostępne do odczytu i aktualizacji.
@@ -75,6 +76,7 @@ class groupFile : public FileInterface {
   [[nodiscard]] const std::string &initializationError() const override { return initializationError_; }
   [[nodiscard]] int initializationErrno() const override { return initializationErrno_; }
   [[nodiscard]] bool hasShadow() const override { return !vec_.empty() && vec_.front()->hasShadow(); }
+  [[nodiscard]] size_t firstRetained() const override { return removedSegments_ * retention_.capacity; }
   // NOLINTEND(portability-template-virtual-member-function)
 };
 

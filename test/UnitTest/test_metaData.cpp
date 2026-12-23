@@ -2,9 +2,12 @@
 
 #include "logCapture.hpp"
 #include "rdb/descriptor.hpp"
+#include "rdb/entryTail.hpp"
 #include "rdb/metaData.hpp"
 #include "rdbResult.hpp"
+#include "syscallWrap.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -16,6 +19,37 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+// Dysk, na ktorym zostalo g_disk_room bajtow: zapis miesci sie w calosci, w czesci albo konczy sie ENOSPC (#700).
+// Wartosc ujemna wylacza ograniczenie.
+static thread_local ssize_t g_disk_room = -1;
+
+static size_t takeDiskRoom(const size_t count) {
+  const size_t granted = std::min(count, static_cast<size_t>(g_disk_room));
+  g_disk_room -= static_cast<ssize_t>(granted);
+  if (granted == 0) errno = ENOSPC;
+  return granted;
+}
+
+extern "C" {
+ssize_t __real_write(int fd, const void *buf, size_t count);
+ssize_t __real_pwrite(int fd, const void *buf, size_t count, off_t offset);
+
+ssize_t __wrap_write(int fd, const void *buf, size_t count) {
+  if (g_disk_room < 0) return __real_write(fd, buf, count);
+  const size_t granted = takeDiskRoom(count);
+  return granted == 0 ? -1 : __real_write(fd, buf, granted);
+}
+
+ssize_t __wrap_pwrite(int fd, const void *buf, size_t count, off_t offset) {
+  if (g_disk_room < 0) return __real_pwrite(fd, buf, count, offset);
+  const size_t granted = takeDiskRoom(count);
+  return granted == 0 ? -1 : __real_pwrite(fd, buf, granted, offset);
+}
+}
+
+RDB_WRAP_SYSCALL(ssize_t, write, (int fd, const void *buf, size_t count), (fd, buf, count));
+RDB_WRAP_SYSCALL(ssize_t, pwrite, (int fd, const void *buf, size_t count, off_t offset), (fd, buf, count, offset));
 
 struct MetaTestFixture : public ::testing::Test {
   const std::string metaFile = "test_metaData.meta";
@@ -438,7 +472,8 @@ struct TornMetaFixture : public ::testing::Test {
 };
 
 TEST_F(TornMetaFixture, otwarcie_czyta_pelne_wpisy_i_nie_zmienia_pliku) {
-  // covers: metadata.meta-data.5~2, metaindexstore.meta-index-store.6~1
+  // covers: entrytail.entry-tail.4~1
+  // covers: metadata.meta-data.5~2, metaindexstore.meta-index-store.6~2
   for (const bool endsWithGap : {false, true}) {
     const std::string intact = intactIndex(endsWithGap);
     ASSERT_EQ(intact.size(), kHeader + ((endsWithGap ? 3 : 2) * kEntry));
@@ -461,7 +496,8 @@ TEST_F(TornMetaFixture, otwarcie_czyta_pelne_wpisy_i_nie_zmienia_pliku) {
 }
 
 TEST_F(TornMetaFixture, pierwszy_zapis_usuwa_koncowke) {
-  // covers: metadata.meta-data.2~1, metadata.meta-data.16~1, metaindexstore.meta-index-store.6~1
+  // covers: entrytail.entry-tail.2~1, storagefile.storage-fd.9~1
+  // covers: metadata.meta-data.2~1, metadata.meta-data.16~1, metaindexstore.meta-index-store.6~2
   using Operation = void (*)(rdb::metaData &);
   const std::vector<std::pair<const char *, Operation>> operations{
       {"ten sam wzorzec", [](rdb::metaData &m) { m.onRecordAppended({false}); }},
@@ -488,10 +524,12 @@ TEST_F(TornMetaFixture, pierwszy_zapis_usuwa_koncowke) {
         SCOPED_TRACE(testing::Message() << name << ", przerwa na koncu: " << endsWithGap << ", koncowka: " << length << " B");
         put(controlFile, intact);
         put(tornFile, intact + tornEntry(length));
+        const LogCapture log;
         for (const auto &file : {controlFile, tornFile}) {
           rdb::metaData meta(descriptor, file);
           operation(meta);
         }
+        EXPECT_FALSE(log.text().contains("failed write")) << "usuniecie zastanej resztki to nie blad zapisu";
         ASSERT_EQ(bytes(tornFile), bytes(controlFile));
         EXPECT_NE(bytes(tornFile), intact) << "operacja musi zmienic indeks, inaczej niczego nie sprawdza";
       }
@@ -500,7 +538,7 @@ TEST_F(TornMetaFixture, pierwszy_zapis_usuwa_koncowke) {
 }
 
 TEST_F(TornMetaFixture, niepelny_naglowek_wraca_przy_pierwszym_zapisie) {
-  // covers: metaindexstore.meta-index-store.6~1
+  // covers: metaindexstore.meta-index-store.6~2
   {
     rdb::metaData meta(descriptor, controlFile);
     meta.onRecordAppended({true});
@@ -519,14 +557,13 @@ TEST_F(TornMetaFixture, niepelny_naglowek_wraca_przy_pierwszym_zapisie) {
   }
 }
 
-// Podmiana pliku tez moze sie nie udac (dysk nadal pelny). Indeks w pamieci liczy wtedy dalej, plik zostaje
+// Usuniecie resztki tez moze sie nie udac (dysk nadal pelny). Indeks w pamieci liczy wtedy dalej, plik zostaje
 // bez zmian, a nastepny zapis odtwarza komplet razem z wpisami z nieudanych prob.
-TEST_F(TornMetaFixture, nieudana_podmiana_jest_ponawiana_z_kompletem_wpisow) {
-  // covers: metaindexstore.meta-index-store.6~1
+TEST_F(TornMetaFixture, nieudane_usuniecie_koncowki_jest_ponawiane_z_kompletem_wpisow) {
+  // covers: metaindexstore.meta-index-store.6~2, metaindexstore.meta-index-store.7~1
   const std::string intact = intactIndex(false);
   const std::string torn   = intact + tornEntry(3);
   put(tornFile, torn);
-  std::filesystem::create_directory(tornFile + ".tmp");
 
   const auto append = [](rdb::metaData &meta, const bool isNull) {
     meta.onRecordAppended({isNull});
@@ -534,13 +571,14 @@ TEST_F(TornMetaFixture, nieudana_podmiana_jest_ponawiana_z_kompletem_wpisow) {
   };
   {
     rdb::metaData meta(descriptor, tornFile);
+    g_disk_room = 0;
     append(meta, false);  // nadpisanie ostatniego wpisu
     append(meta, true);   // nowy wpis
+    g_disk_room = -1;
     EXPECT_EQ(bytes(tornFile), torn);
     EXPECT_EQ(meta.totalRecords(), 5U);
     EXPECT_EQ(meta.nullBitsetFor(3), std::vector<bool>{false});
     EXPECT_EQ(meta.nullBitsetFor(4), std::vector<bool>{true});
-    std::filesystem::remove(tornFile + ".tmp");
     append(meta, false);
   }
   {
@@ -549,6 +587,291 @@ TEST_F(TornMetaFixture, nieudana_podmiana_jest_ponawiana_z_kompletem_wpisow) {
       append(control, isNull);
   }
   EXPECT_EQ(bytes(tornFile), bytes(controlFile));
+}
+
+// ── Pelny dysk w trakcie sesji (#700) ──────────────────────────────
+//
+// Dzialajacy silnik dochodzi do tego stanu: dane mieszcza sie w ostatniej stronie pliku, a wpis `.meta`
+// przekracza granice strony. Wzorcem jest indeks po tych samych operacjach na dysku z wolnym miejscem.
+
+struct FullDiskMetaFixture : public TornMetaFixture {
+  using Operation = void (*)(rdb::metaData &);
+
+  void SetUp() override {
+    TornMetaFixture::SetUp();
+    g_disk_room = -1;
+  }
+  void TearDown() override {
+    g_disk_room = -1;
+    TornMetaFixture::TearDown();
+  }
+  static void append(rdb::metaData &meta, const bool isNull) {
+    meta.onRecordAppended({isNull});
+    meta.flushCurrentEntry();
+  }
+  // Zapisy, ktorym zabraklo miejsca: nowy wpis, nadpisanie ostatniego, przerwa, purge i kilka naraz.
+  static std::vector<std::pair<const char *, Operation>> failingOperations() {
+    return {
+        {"nowy wpis", [](rdb::metaData &m) { append(m, true); }},
+        {"nadpisanie ostatniego", [](rdb::metaData &m) { append(m, false); }},
+        {"przerwa", [](rdb::metaData &m) { m.onTransmissionGap(4); }},
+        {"purge", [](rdb::metaData &m) { m.reset(); }},
+        {"kilka zapisow",
+         [](rdb::metaData &m) {
+           for (const bool isNull : {true, false, false, true})
+             append(m, isNull);
+         }},
+    };
+  }
+  static size_t occurrences(const std::string &text, const std::string &phrase) {
+    size_t found = 0;
+    for (size_t at = text.find(phrase); at != std::string::npos; at = text.find(phrase, at + phrase.size()))
+      ++found;
+    return found;
+  }
+  static void begin(rdb::metaData &meta) {
+    for (const bool isNull : {true, true, false})
+      append(meta, isNull);
+  }
+};
+
+TEST_F(FullDiskMetaFixture, nastepny_zapis_uzupelnia_plik) {
+  // covers: metadata.meta-data.21~1, metaindexstore.meta-index-store.7~1, entrytail.entry-tail.1~1, entrytail.entry-tail.2~1
+  for (const auto &[name, failing] : failingOperations()) {
+    for (size_t room = 0; room < kEntry; ++room) {
+      SCOPED_TRACE(testing::Message() << name << ", wolne bajty: " << room);
+      clean();
+      for (const auto &file : {controlFile, tornFile}) {
+        rdb::metaData meta(descriptor, file);
+        begin(meta);
+        if (file == tornFile) g_disk_room = static_cast<ssize_t>(room);
+        failing(meta);
+        g_disk_room = -1;
+        append(meta, false);
+        append(meta, true);
+        if (file == tornFile) {
+          EXPECT_EQ(bytes(tornFile), bytes(controlFile)) << "plik ma byc kompletny przed zamknieciem";
+        }
+      }
+      rdb::metaData reopened(descriptor, tornFile);
+      ASSERT_FALSE(reopened.initializationError());
+      EXPECT_EQ(reopened.totalRecords(), rdb::metaData(descriptor, controlFile).totalRecords());
+    }
+  }
+}
+
+TEST_F(FullDiskMetaFixture, zamkniecie_ponawia_nieudany_zapis) {
+  // covers: metadata.meta-data.21~1, metaindexstore.meta-index-store.7~1, entrytail.entry-tail.4~1
+  for (const auto &[name, failing] : failingOperations()) {
+    for (size_t room = 0; room < kEntry; ++room) {
+      SCOPED_TRACE(testing::Message() << name << ", wolne bajty: " << room);
+      clean();
+      for (const auto &file : {controlFile, tornFile}) {
+        rdb::metaData meta(descriptor, file);
+        begin(meta);
+        if (file == tornFile) g_disk_room = static_cast<ssize_t>(room);
+        failing(meta);
+        g_disk_room = -1;
+      }
+      EXPECT_EQ(bytes(tornFile), bytes(controlFile));
+    }
+  }
+}
+
+// Dysk pelny do konca: na nosniku zostaja pelne wpisy sprzed bledu i najwyzej jedna resztka, ktora umie
+// pominac otwarcie (#696).
+TEST_F(FullDiskMetaFixture, dysk_pelny_do_zamkniecia_zostawia_czytelny_poczatek) {
+  {
+    rdb::metaData meta(descriptor, tornFile);
+    begin(meta);
+    g_disk_room = 5;
+    for (const bool isNull : {true, false, true})
+      append(meta, isNull);
+    EXPECT_EQ(meta.totalRecords(), 6U);
+    EXPECT_EQ(meta.nullBitsetFor(3), std::vector<bool>{true});
+    EXPECT_EQ(meta.nullBitsetFor(4), std::vector<bool>{false});
+  }
+  g_disk_room = -1;
+  rdb::metaData reopened(descriptor, tornFile);
+  ASSERT_FALSE(reopened.initializationError());
+  EXPECT_EQ(reopened.totalRecords(), 3U);
+  EXPECT_EQ(reopened.nullBitsetFor(1), std::vector<bool>{true});
+  EXPECT_EQ(reopened.nullBitsetFor(2), std::vector<bool>{false});
+}
+
+// Wpis, ktorego nie dalo sie nawet otworzyc do zapisu (np. brak deskryptorow), wypadal z pamieci, choc licznik
+// rekordow rosl: odczyt konczyl proces, a nastepny rekord nadpisywal cudzy wpis.
+TEST_F(FullDiskMetaFixture, nieudane_otwarcie_pliku_nie_gubi_wpisu) {
+  // covers: metaindexstore.meta-index-store.2~2, metaindexstore.meta-index-store.7~1
+  const std::string aside = tornFile + ".tmp";
+  for (const auto &file : {controlFile, tornFile}) {
+    rdb::metaData meta(descriptor, file);
+    begin(meta);
+    if (file == tornFile) {
+      std::filesystem::rename(tornFile, aside);
+      std::filesystem::create_directory(tornFile);
+    }
+    append(meta, true);
+    append(meta, true);
+    if (file == tornFile) {
+      std::filesystem::remove(tornFile);
+      std::filesystem::rename(aside, tornFile);
+    }
+    ASSERT_EQ(meta.segments().size(), 3U);
+    EXPECT_EQ(meta.nullBitsetFor(3), std::vector<bool>{true});
+    append(meta, false);
+  }
+  EXPECT_EQ(bytes(tornFile), bytes(controlFile));
+}
+
+TEST_F(FullDiskMetaFixture, rotacja_uzupelnia_archiwum) {
+  // covers: metadata.meta-data.21~1
+  const std::string archive = tornFile + ".old3";
+  {
+    rdb::metaData meta(descriptor, tornFile);
+    begin(meta);
+    g_disk_room = 5;
+    append(meta, true);
+    g_disk_room = -1;
+    ASSERT_RDB_OK(meta.rotate(3));
+  }
+  EXPECT_EQ(rdb::metaData(descriptor, archive).totalRecords(), 4U);
+  std::filesystem::remove(archive);
+}
+
+// Dlugi pelny dysk: kazda proba kosztuje najwyzej jedna porcje, a postep przerwanej proby zostaje w pliku.
+TEST_F(FullDiskMetaFixture, zaleglosci_sa_zapisywane_porcjami) {
+  // covers: entrytail.entry-tail.3~1, entrytail.entry-tail.5~1
+  constexpr size_t kEntries = 1000;
+  const std::string path    = tornFile;
+  rdb::EntryTail tail(std::vector<std::byte>(kHeader), kEntry);
+  size_t serialized  = 0;
+  const auto entryAt = [&](const size_t index) {
+    ++serialized;
+    return rdb::IndexRecord{.nullBitset = {index % 2 == 1}, .recordCount = index + 1}.serialize();
+  };
+  LogCapture log;
+  g_disk_room = 0;
+  errno       = ENOSPC;
+  tail.fellBehind(0, path);
+  tail.catchUp(path, kEntries, entryAt);
+  EXPECT_FALSE(tail.inSync());
+  EXPECT_EQ(serialized, 0U) << "bez miejsca na naglowek nie ma co serializowac";
+
+  g_disk_room = static_cast<ssize_t>(kHeader + (300 * kEntry) + 7);
+  tail.catchUp(path, kEntries, entryAt);
+  EXPECT_FALSE(tail.inSync());
+  EXPECT_EQ(tail.intactEntries(), 256U);
+  EXPECT_LE(serialized, 512U);
+  EXPECT_EQ(rdb::metaData(descriptor, path).segments().size(), 300U) << "pelne wpisy przerwanej porcji sa czytelne";
+  EXPECT_EQ(occurrences(log.text(), "misses its latest entry"), 1U) << "jeden wpis w logu na przejscie w stan zaleglosci";
+
+  g_disk_room = -1;
+  tail.settle(path, kEntries, entryAt);
+  EXPECT_TRUE(tail.inSync());
+  EXPECT_EQ(std::filesystem::file_size(path), kHeader + (kEntries * kEntry));
+  const auto segments = rdb::metaData(descriptor, path).segments();
+  ASSERT_EQ(segments.size(), kEntries);
+  for (size_t index = 0; index < kEntries; ++index)
+    ASSERT_EQ(segments[index].recordCount, index + 1);
+}
+
+// ── Scalanie wpisow rekordow usunietych przez retencje (#707) ───────
+
+struct FoldMetaFixture : public FullDiskMetaFixture {
+  static constexpr size_t kRing = 5;
+  static bool isNull(const size_t record) { return record % 3 == 0; }
+
+  static void appendInRing(rdb::metaData &meta, const size_t record) {
+    append(meta, isNull(record));
+    if (meta.foldable() && record + 1 > kRing) meta.foldRecordsBefore(record + 1 - kRing);
+  }
+  static void expectRetained(const rdb::metaData &meta, const size_t total, const size_t retained) {
+    ASSERT_EQ(meta.totalRecords(), total);
+    for (size_t record = total - retained; record < total; ++record)
+      ASSERT_EQ(meta.nullBitsetFor(record), std::vector<bool>{isNull(record)}) << record;
+  }
+};
+
+TEST_F(FoldMetaFixture, indeks_pierscienia_ma_stala_granice_i_te_same_wzorce) {
+  // covers: metadata.meta-data.22~1, metaindexstore.meta-index-store.8~1, metaindexstore.meta-index-store.9~1
+  // covers: metaindexstore.meta-index-store.10~1
+  constexpr size_t kWritten = 3000;
+  constexpr size_t kLimit   = (2 * kRing) + rdb::MetaIndexStore::kMinFoldedEntries;
+  {
+    rdb::metaData meta(descriptor, tornFile);
+    for (size_t record = 0; record < kWritten; ++record) {
+      appendInRing(meta, record);
+      ASSERT_LE(meta.segments().size(), kLimit) << record;
+      expectRetained(meta, record + 1, std::min(record + 1, kRing));
+    }
+  }
+  EXPECT_LE(std::filesystem::file_size(tornFile), kHeader + (kLimit * kEntry));
+  rdb::metaData reopened(descriptor, tornFile);
+  ASSERT_FALSE(reopened.initializationError());
+  expectRetained(reopened, kWritten, kRing);
+  EXPECT_EQ(reopened.nullBitsetFor(0), std::vector<bool>{true}) << "rekordu juz nie ma, wiec wzorzec jak w storage::read";
+}
+
+// Zestaw artefaktow bez NULL ma zostac bajt w bajt taki sam, a zapis nie moze podmieniac pliku.
+TEST_F(FoldMetaFixture, jeden_wzorzec_nie_podmienia_pliku) {
+  // covers: metaindexstore.meta-index-store.10~1
+  rdb::metaData meta(descriptor, tornFile);
+  append(meta, false);
+  std::filesystem::create_hard_link(tornFile, controlFile);
+  for (size_t record = 1; record < 1000; ++record) {
+    append(meta, false);
+    EXPECT_FALSE(meta.foldable());
+    meta.foldRecordsBefore(record);
+  }
+  EXPECT_TRUE(std::filesystem::equivalent(tornFile, controlFile)) << "plik podmieniono";
+  EXPECT_EQ(std::filesystem::file_size(tornFile), kHeader + kEntry);
+}
+
+TEST_F(FoldMetaFixture, przerwa_przed_pierwszym_zachowanym_rekordem_zostaje) {
+  // covers: metaindexstore.meta-index-store.9~1
+  constexpr size_t kBefore = 200;
+  rdb::metaData meta(descriptor, tornFile);
+  meta.onTransmissionGap(2);
+  for (size_t record = 0; record < kBefore; ++record) {
+    append(meta, record % 2 == 0);
+    if (record == 100) meta.onTransmissionGap(7);
+  }
+  meta.onTransmissionGap(9);
+  append(meta, true);
+  append(meta, false);
+
+  meta.foldRecordsBefore(kBefore);
+  const auto segments = meta.segments();
+  ASSERT_EQ(segments.size(), 4U);
+  EXPECT_FALSE(segments[0].isGap);
+  EXPECT_EQ(segments[0].recordCount, kBefore);
+  EXPECT_TRUE(segments[1].isGap);
+  EXPECT_EQ(segments[1].recordCount, 9U);
+  EXPECT_TRUE(meta.isGapBefore(kBefore));
+  EXPECT_EQ(meta.nullBitsetFor(kBefore), std::vector<bool>{true});
+  EXPECT_EQ(meta.nullBitsetFor(kBefore + 1), std::vector<bool>{false});
+  EXPECT_EQ(meta.totalRecords(), kBefore + 2);
+}
+
+// Nieudana podmiana zostawia plik i pamiec bez zmian; ponowienie dopiero przy podwojonej liczbie wpisow.
+TEST_F(FoldMetaFixture, nieudana_podmiana_jest_ponawiana_po_podwojeniu) {
+  // covers: metaindexstore.meta-index-store.10~1
+  constexpr size_t kWritten = 1000;
+  std::filesystem::create_directory(tornFile + ".tmp");
+  LogCapture log;
+  rdb::metaData meta(descriptor, tornFile);
+  for (size_t record = 0; record < kWritten; ++record)
+    appendInRing(meta, record);
+  expectRetained(meta, kWritten, kRing);
+  EXPECT_LE(occurrences(log.text(), "stays unfolded"), 5U);
+  EXPECT_GE(occurrences(log.text(), "stays unfolded"), 1U);
+
+  std::filesystem::remove(tornFile + ".tmp");
+  for (size_t record = kWritten; record < 3 * kWritten; ++record)
+    appendInRing(meta, record);
+  expectRetained(meta, 3 * kWritten, kRing);
+  EXPECT_LE(meta.segments().size(), (2 * kRing) + rdb::MetaIndexStore::kMinFoldedEntries);
 }
 
 TEST_F(TornMetaFixture, uszkodzony_wpis_przed_koncowka_nadal_jest_odmowa) {

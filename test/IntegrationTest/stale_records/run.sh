@@ -48,8 +48,12 @@ server_kill() {
 
 adhoc() { xqry -a "$ADHOC" > adhoc.txt 2>&1 || fail "zapytanie ad hoc odrzucone: $(cat adhoc.txt)"; }
 
-# Rekordy NOWEJ sesji: xqry widzi tylko to, co silnik wyda od tej chwili.
-adhoc_rows() { xqry -s ah -m "$1" > rows.txt || fail "strumien ah nie oddal $1 rekordow"; }
+# Rekordy NOWEJ sesji: xqry widzi tylko to, co silnik wyda od tej chwili. Strumien w rozruchu (src>2) wydaje
+# jednak wiersze null, ktorych nie ma w pliku, wiec na komplet rekordow czeka dopiero wait_records.
+adhoc_rows() {
+  xqry -s ah -m "$1" > rows.txt || fail "strumien ah nie oddal $1 rekordow"
+  wait_records temp/ah "$1"
+}
 
 # Po rotacji w katalogu zostaja deskryptory, archiwa i licznik - zadnego pliku roboczego.
 only_archives() {

@@ -1,0 +1,10 @@
+STORAGE 'temp'
+DECLARE d INTEGER STREAM src, 1/50 TEXTFILE 'd.txt'
+
+SELECT src[0]   STREAM plain     FROM src
+SELECT src[0]   STREAM kept      FROM src RETENTION 100 3
+SELECT src[0]   STREAM ring      FROM src VOLATILE
+
+SELECT plain[0] STREAM fromplain FROM plain>2
+SELECT kept[0]  STREAM fromkept  FROM kept>2
+SELECT ring[0]  STREAM fromring  FROM ring>2

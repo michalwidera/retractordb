@@ -84,7 +84,9 @@ enum class WriteStatus : std::uint8_t {
 ///   samą maszynę detekcji gap (nullfill/absorpcja/flush) realizuje metaData,
 /// - [storage.storage.11~1] przy starcie wyznaczać przerwę w transmisji danych (wynikającą z niedziałania systemu) jako liczbę interwałów próbkowania, które upłynęły od ostatniego zapisu pliku danych do momentu startu, i przekazywać ją do obiektu indeksu metadanych w celu zarejestrowania jako wpis gap,
 /// - [storage.storage.12~1] przy zamknieciu rotowac indeks metadanych pod tym samym numerem .old<percounter> co dane,
-///   a przy starcie pustego magazynu usuwac osierocony indeks pozostawiony przez starsza wersje.
+///   a przy starcie pustego magazynu usuwac osierocony indeks pozostawiony przez starsza wersje,
+/// - [storage.storage.13~1] po dopisaniu rekordu przekazywać indeksowi metadanych FileInterface::firstRetained(), tak aby rozmiar .meta
+///   zależał od liczby rekordów zachowanych przez retencję, a nie od liczby wszystkich zapisanych.
 ///
 /// @note Klasa sama nie implementuje fizycznego formatu magazynu; deleguje operacje I/O do accessor_.
 /// @note Semantyka nullfill i gap dotyczy tylko ścieżki zapisu z włączonym mechanizmem gap detection (configureGapDetection()).

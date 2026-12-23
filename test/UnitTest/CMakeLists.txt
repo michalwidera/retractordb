@@ -187,6 +187,11 @@ foreach(item ${V_GLOB})
         -Wl,--wrap=ftruncate
         -Wl,--wrap=fsync)
     endif()
+    if(OUTPUT_FILE_NOEXT STREQUAL "test_metaData" OR OUTPUT_FILE_NOEXT STREQUAL
+                                                     "test_metaShadow_usage")
+      target_link_options(${OUTPUT_FILE_NOEXT} PRIVATE -Wl,--wrap=write
+                          -Wl,--wrap=pwrite)
+    endif()
     if(OUTPUT_FILE_NOEXT STREQUAL "test_faccfs")
       target_link_options(${OUTPUT_FILE_NOEXT} PRIVATE -Wl,--wrap=write
                           -Wl,--wrap=ftruncate)

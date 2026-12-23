@@ -24,54 +24,64 @@ namespace {
 // Do 2026-09-02 nioslo to czas utworzenia; pole wycofane, bo nikt go nie odczytywal.
 // Bajty zostaja: kHeaderSize wchodzi we wszystkie offsety wpisow, stare pliki maja
 // pozostac czytelne, a oracle bramek badawczych adresuja wpisy od stalego offsetu 8.
-constexpr size_t kHeaderSize      = sizeof(int64_t);
-constexpr int64_t kReservedHeader = 0;
+constexpr size_t kHeaderSize = sizeof(int64_t);
 
-// Pliki `.meta` otwiera StorageFd, czyli bez podazania za dowiazaniem (#374). Bledy zapisu sa
-// ignorowane jak wczesniej przy std::ofstream - indeks jest wtorny wobec pliku danych.
-std::span<const std::byte> headerBytes() { return std::as_bytes(std::span{&kReservedHeader, 1}); }
+// Pliki `.meta` otwiera StorageFd, czyli bez podazania za dowiazaniem (#374).
+std::vector<std::byte> headerBytes() { return std::vector<std::byte>(kHeaderSize, std::byte{0}); }
 
 }  // namespace
 
 MetaIndexStore::MetaIndexStore(std::string metaFilePath, size_t entrySize)
     : metaFilePath_(std::move(metaFilePath)),
-      entrySize_(entrySize) {}
+      entrySize_(entrySize),
+      tail_(headerBytes(), entrySize) {}
 
 bool MetaIndexStore::fileExists() const {
   std::error_code ec;
   return !metaFilePath_.empty() && std::filesystem::exists(metaFilePath_, ec);
 }
 
+void MetaIndexStore::remember(IndexRecord entry) const {
+  const size_t before = recordEnds_.empty() ? 0 : recordEnds_.back();
+  recordEnds_.push_back(before + (entry.isGap ? 0 : entry.recordCount));
+  entriesCache_.push_back(std::move(entry));
+}
+
+void MetaIndexStore::catchUp() {
+  tail_.catchUp(metaFilePath_, entriesCache_.size(), [this](const size_t entry) { return entriesCache_[entry].serialize(); });
+}
+
+void MetaIndexStore::settle() {
+  if (metaFilePath_.empty()) return;
+  tail_.settle(metaFilePath_, entriesCache_.size(), [this](const size_t entry) { return entriesCache_[entry].serialize(); });
+}
+
 void MetaIndexStore::saveHeader() {
   if (metaFilePath_.empty()) return;
-  const StorageFd out(metaFilePath_, O_WRONLY | O_CREAT | O_TRUNC);
-  if (!out.isOpen()) return;  // plik nietkniety -- cache pozostaje aktualny
-  (void)out.write(headerBytes());
-  // write-through: po truncate plik zawiera tylko naglowek -> zero wpisow
-  tornTail_ = false;
   entriesCache_.clear();
+  recordEnds_.clear();
   cacheValid_ = true;
+  const StorageFd out(metaFilePath_, O_WRONLY | O_CREAT | O_TRUNC);
+  if (out.isOpen() && out.write(headerBytes()))
+    tail_.matches(0);
+  else
+    tail_.fellBehind(0, metaFilePath_);
 }
 
 const std::vector<IndexRecord> &MetaIndexStore::readAll() const {
   if (cacheValid_) return entriesCache_;
 
   entriesCache_.clear();
-  if (metaFilePath_.empty()) {
-    cacheValid_ = true;
-    return entriesCache_;
-  }
+  recordEnds_.clear();
+  cacheValid_ = true;
+  if (metaFilePath_.empty()) return entriesCache_;
 
   const StorageFd in(metaFilePath_, O_RDONLY);
-  if (!in.isOpen()) {
-    cacheValid_ = true;
-    return entriesCache_;
-  }
+  if (!in.isOpen()) return entriesCache_;
 
   const off_t fileSize = in.size();
   if (fileSize <= 0 || std::cmp_less_equal(fileSize, kHeaderSize)) {
-    tornTail_   = fileSize >= 0 && std::cmp_less(fileSize, kHeaderSize);
-    cacheValid_ = true;
+    tail_.matches(0, fileSize >= 0 && std::cmp_less(fileSize, kHeaderSize));
     return entriesCache_;
   }
 
@@ -88,49 +98,79 @@ const std::vector<IndexRecord> &MetaIndexStore::readAll() const {
     if (!entry) {
       initializationError_ = Error(Errc::IO, entry.error().message() + " in " + metaFilePath_, EIO);
       entriesCache_.clear();
-      cacheValid_ = true;
+      recordEnds_.clear();
       return entriesCache_;
     }
-    entriesCache_.push_back(std::move(*entry));
+    remember(std::move(*entry));
     remaining = remaining.subspan(entrySize_);
   }
 
-  tornTail_   = !remaining.empty();
-  cacheValid_ = true;
+  tail_.matches(entriesCache_.size(), !remaining.empty());
   return entriesCache_;
 }
 
+size_t MetaIndexStore::entryOf(const size_t recordIndex) const {
+  // Koniec przerwy rowna sie koncowi wpisu przed nia, wiec pierwszy koniec za recordIndex nalezy do wpisu z rekordami.
+  return static_cast<size_t>(std::ranges::upper_bound(recordEnds_, recordIndex) - recordEnds_.begin());
+}
+
+size_t MetaIndexStore::firstRecordOf(const size_t entry) const { return entry == 0 ? 0 : recordEnds_[entry - 1]; }
+
+// Pamiec dostaje wpis przed plikiem i niezaleznie od niego: metaData liczy rekordy sama, wiec wpis pominiety
+// po bledzie zapisu rozszedlby sie z jej licznikiem (#700).
 void MetaIndexStore::appendEntry(const IndexRecord &entry) {
   if (metaFilePath_.empty()) return;
-  if (tornTail_) {
-    // Dopisanie za resztka przesuneloby ten i wszystkie nastepne wpisy (#696). Cache dostaje wpis takze
-    // po nieudanej podmianie, jak przy zwyklym zapisie nizej - nastepny zapis ponowi ja z kompletem.
-    entriesCache_.push_back(entry);
-    (void)rewrite(entriesCache_);
-    return;
-  }
+  if (!cacheValid_) (void)readAll();
+  remember(entry);
+  if (!tail_.inSync()) return catchUp();
   const StorageFd out(metaFilePath_, O_WRONLY | O_CREAT | O_APPEND);
-  if (!out.isOpen()) return;  // plik nietkniety -- cache pozostaje aktualny
-  (void)out.write(entry.serialize());
-  if (cacheValid_) entriesCache_.push_back(entry);  // write-through
+  if (out.isOpen() && out.write(entry.serialize()))
+    tail_.appended();
+  else
+    tail_.fellBehind(tail_.intactEntries(), metaFilePath_);
 }
 
 void MetaIndexStore::overwriteLast(const IndexRecord &entry) {
   if (metaFilePath_.empty()) return;
-  if (tornTail_ && !entriesCache_.empty()) {  // jak w appendEntry: pozycja liczona od konca pliku bylaby przesunieta
-    entriesCache_.back() = entry;
-    (void)rewrite(entriesCache_);
-    return;
+  if (!cacheValid_) (void)readAll();
+  if (entriesCache_.empty()) return;
+  // Przypisanie w miejscu, nie remember(): ta sciezka biegnie co rekord, dopoki uklad NULL sie nie zmienia, i nie
+  // moze za kazdym razem alokowac bitsetu.
+  const size_t before  = entriesCache_.size() - 1;
+  entriesCache_.back() = entry;
+  recordEnds_.back()   = firstRecordOf(before) + (entry.isGap ? 0 : entry.recordCount);
+  if (!tail_.inSync()) {
+    tail_.changedFrom(before);
+    return catchUp();
   }
   const StorageFd f(metaFilePath_, O_RDWR);
-  if (!f.isOpen()) return;
-  const off_t fileSize = f.size();
-  if (std::cmp_less(fileSize, kHeaderSize + entrySize_)) return;
-  (void)f.writeAt(entry.serialize(), fileSize - static_cast<off_t>(entrySize_));
-  if (cacheValid_ && !entriesCache_.empty())
-    entriesCache_.back() = entry;  // write-through
-  else
-    cacheValid_ = false;  // cache nie odzwierciedla ostatniego wpisu -- odbuduj przy odczycie
+  const off_t fileSize = f.isOpen() ? f.size() : -1;
+  if (std::cmp_less(fileSize, kHeaderSize + entrySize_) ||
+      !f.writeAt(entry.serialize(), fileSize - static_cast<off_t>(entrySize_)))
+    tail_.fellBehind(before, metaFilePath_);
+}
+
+void MetaIndexStore::foldRecordsBefore(const size_t firstRetained) {
+  const size_t total = entriesCache_.size();
+  if (metaFilePath_.empty() || total < std::max(kMinFoldedEntries, nextFoldEntries_)) return;
+
+  // Ostatni wpis zostaje zawsze: metaData moze go jeszcze wydluzyc (lazy overwrite).
+  size_t needless = std::min(entryOf(firstRetained), total - 1);
+  while (needless > 0 && entriesCache_[needless - 1].isGap)
+    --needless;
+  if (needless < std::max(kMinFoldedEntries, total - needless)) return;
+
+  std::vector<IndexRecord> folded;
+  folded.reserve(total - needless + 1);
+  // Wzorzec samych NULL, jak dla kazdego rekordu, ktorego magazyn nie ma (storage::read). Przerwy sprzed
+  // pierwszego rekordu nie zostawiaja wpisu z zerem rekordow.
+  if (const size_t records = recordEnds_[needless - 1]; records > 0)
+    folded.push_back({.nullBitset = std::vector<bool>(entriesCache_.back().nullBitset.size(), true), .recordCount = records});
+  folded.insert(folded.end(), entriesCache_.begin() + static_cast<std::ptrdiff_t>(needless), entriesCache_.end());
+
+  const auto rewritten = rewrite(folded);
+  if (!rewritten) SPDLOG_ERROR("MetaIndexStore: index of removed records stays unfolded: {}", rewritten.error().message());
+  nextFoldEntries_ = rewritten ? 0 : 2 * total;
 }
 
 Result<> MetaIndexStore::rewrite(const std::vector<IndexRecord> &entries) {
@@ -161,10 +201,12 @@ Result<> MetaIndexStore::rewrite(const std::vector<IndexRecord> &entries) {
     std::filesystem::remove(tmpPath, ec);
     return fail(Errc::IO, std::format("MetaIndexStore::rewrite: cannot replace {}: {}", metaFilePath_, cause), err);
   }
-  // write-through; guard na wypadek, gdyby caller podal sam cache (self-assign jest
-  // bezpieczny dla std::vector, ale jawny warunek dokumentuje intencje)
-  if (&entries != &entriesCache_) entriesCache_ = entries;
-  tornTail_   = false;
+  std::vector<IndexRecord> written(entries);  // kopia: wolajacy moze podac readAll()
+  entriesCache_.clear();
+  recordEnds_.clear();
+  for (auto &entry : written)
+    remember(std::move(entry));
+  tail_.matches(entriesCache_.size());
   cacheValid_ = true;
   return {};
 }

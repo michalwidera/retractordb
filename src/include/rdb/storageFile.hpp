@@ -70,6 +70,7 @@ inline constexpr mode_t kStreamFileMode = 0666;
 /// - [storagefile.storage-fd.7~1] zamykać posiadany deskryptor przy zniszczeniu i uniemożliwiać kopiowanie, tak aby deskryptor miał jednego właściciela.
 ///   Sprawdzenie kompilacji: test/UnitTest/test_contracts.cpp - static_assert braku kopiowania i przypisania StorageFd.
 /// - [storagefile.storage-fd.8~1] przez trimToRecords usuwać niepełny koniec pliku za ostatnim pełnym rekordem, z wpisem WARN w logu (Release wycina go przy kompilacji), a plik złożony z pełnych rekordów zostawiać bez zmian, i zwracać fałsz, gdy rozmiaru nie da się odczytać albo pliku skrócić.
+/// - [storagefile.storage-fd.9~1] przez resize ustawiać długość pliku, ponawiając po EINTR, i zwracać fałsz przy błędzie.
 class StorageFd {
   int fd_;
 
@@ -110,6 +111,12 @@ class StorageFd {
       bytes = bytes.subspan(static_cast<size_t>(done));
       offset += done;
     }
+    return true;
+  }
+
+  [[nodiscard]] bool resize(const off_t length) const {
+    while (::ftruncate(fd_, length) != 0)
+      if (errno != EINTR) return false;
     return true;
   }
 

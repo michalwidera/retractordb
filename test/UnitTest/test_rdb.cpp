@@ -716,6 +716,59 @@ TEST(xrdb, storage_rotates_data_and_null_indexes_on_shutdown) {
 
 // When data and meta counts match (no rotation), configureGapDetection must NOT
 // rotate the meta index - existing records remain accessible.
+// Uklad NULL zmienia sie co rekord, wiec bez przycinania indeks mialby tyle wpisow, ile zapisano rekordow - takze
+// tych, ktorych magazyn juz nie trzyma (#707). Granica ma zalezec od liczby rekordow zachowanych, nie zapisanych.
+TEST(xrdb, null_index_size_follows_the_retained_records) {
+  // covers: storage.storage.13~1, metadata.meta-data.22~1
+  constexpr int written          = 5000;
+  constexpr uintmax_t entryBytes = sizeof(uint8_t) + (2 * sizeof(size_t)) + 1;
+  constexpr uintmax_t sizeLimit  = 200 * entryBytes;
+  const auto root                = std::filesystem::temp_directory_path() / "test_rdb_null_index_size";
+  const auto isNull              = [](const int record) { return record % 2 == 1; };
+
+  for (const std::string type : {"DEFAULT", "DIRECT", "MEMORY"}) {
+    SCOPED_TRACE(type);
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    const bool inMemory = type == "MEMORY";
+    const int retained  = inMemory ? 8 : 30;
+    auto descriptor     = rdb::Descriptor("a", 4, 1, rdb::INTEGER) + rdb::Descriptor(type, 0, 0, rdb::TYPE) +
+                      (inMemory ? rdb::Descriptor("retention-mem", retained, 1, rdb::RETMEMORY)
+                                : rdb::Descriptor("retention", 3, 10, rdb::RETENTION));
+
+    const auto expectRetained = [&](rdb::storage &stream) {
+      ASSERT_EQ(stream.getRecordsCount(), written);
+      for (int back = 0; back < retained; ++back) {
+        const int record = written - 1 - back;
+        ASSERT_EQ(rdbtest::ok(stream.revRead(back)), rdb::ReadStatus::Ok) << record;
+        ASSERT_EQ(stream.getPayload()->getNullBitset().front(), isNull(record)) << record;
+      }
+    };
+    {
+      auto owner           = rdbtest::ok(rdb::storage::create("bounded", "bounded", root.string(), type));
+      rdb::storage &stream = *owner;
+      ASSERT_RDB_OK(stream.attachDescriptor(&descriptor));
+      uintmax_t largest = 0;
+      for (int record = 0; record < written; ++record) {
+        std::vector<bool> nulls(descriptor.size(), false);
+        nulls.front() = isNull(record);
+        stream.getPayload()->setItem(0, record);
+        stream.getPayload()->setNullBitset(nulls);
+        ASSERT_EQ(rdbtest::ok(stream.write()), rdb::WriteStatus::Ok);
+        largest = std::max(largest, std::filesystem::file_size(root / "bounded.meta"));
+      }
+      EXPECT_LT(largest, sizeLimit);
+      expectRetained(stream);
+    }
+    if (!inMemory) {
+      auto reopened = rdbtest::ok(rdb::storage::create("bounded", "bounded", root.string(), type));
+      ASSERT_RDB_OK(reopened->attachDescriptor());
+      expectRetained(*reopened);
+    }
+  }
+  std::filesystem::remove_all(root);
+}
+
 TEST(xrdb, storage_no_rotation_when_counts_match) {
   const std::string qryID2    = "ut-no-rotation";
   const std::string dataFile2 = "ut-no-rotation.bin";

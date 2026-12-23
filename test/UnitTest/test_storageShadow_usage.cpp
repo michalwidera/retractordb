@@ -188,3 +188,30 @@ TEST_F(StorageShadowFixture, polymorphic_updates_preserve_main_bytes_and_merge_i
   EXPECT_EQ(reopened.getNullBitset(0), allPresent);
   EXPECT_EQ(reopened.getNullBitset(1), allPresent);
 }
+
+// ---------------------------------------------------------------------------
+// Nadpisanie, ktorego nie dalo sie zapisac (#700): zamkniecie ponawia zapis, a magazyn odlaczony od plikow
+// przed ich usunieciem nie odtwarza cienia.
+// ---------------------------------------------------------------------------
+TEST_F(StorageShadowFixture, zamkniecie_ponawia_zapis_cienia_o_ile_nie_odlaczono_pliku) {
+  // covers: storageshadow.storage-shadow.10~1, metashadow.meta-shadow.8~1, metashadow.meta-shadow.9~1
+  for (const bool abandoned : {false, true}) {
+    SCOPED_TRACE(abandoned);
+    std::filesystem::remove(file);
+    std::filesystem::remove(shadowFile);
+    {
+      rdb::storageShadow meta(descriptor, file);
+      meta.onRecordAppended(allPresent);
+      meta.flushCurrentEntry();
+      std::filesystem::create_directory(shadowFile);
+      ASSERT_RDB_OK(meta.onRecordModified(0, allNull));
+      std::filesystem::remove(shadowFile);
+      EXPECT_EQ(meta.getNullBitset(0), allNull);
+      if (abandoned) meta.abandonFile();
+    }
+    EXPECT_EQ(std::filesystem::exists(shadowFile), !abandoned);
+    if (!abandoned) {
+      EXPECT_EQ(rdb::storageShadow(descriptor, file).getNullBitset(0), allNull);
+    }
+  }
+}
