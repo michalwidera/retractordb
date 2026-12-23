@@ -31,7 +31,7 @@ Installing `pip install ./api/python` from the repository installs only the moni
 - `Engine` advances logical time without a wall-clock scheduler or IPC publication. Its streams are not visible to `xqry`.
 - `compile()` closes the previous plan before compiling the new one; a failed compilation does not restore it. Use a slot budget for plans without an ending input.
 - Engine inputs belong outside its owned output directory. Use a private temporary directory or an explicit directory satisfying the ownership rules in the manual.
-- `Storage` is for offline result files. Opening it can rebuild metadata; it is not a live monitoring interface or a guarantee of filesystem-read-only access.
+- `Storage` is for offline result files. Opening it creates an empty `.meta` index if a result store has none; it is not a live monitoring interface or a guarantee of filesystem-read-only access.
 - Records, NumPy arrays and windows copy engine results. DLPack shares the window's CPU array, not the engine buffers.
 - Serialize calls on each engine. For PyTorch integration use `DataLoader(num_workers=0)`. The manual specifies supported devices, errors and process-failure boundaries.
 
