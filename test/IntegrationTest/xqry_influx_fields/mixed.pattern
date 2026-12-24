@@ -1,0 +1,4 @@
+mixed mixed_0="a b",mixed_2=2
+mixed mixed_0="plain",mixed_1=0,mixed_2=4
+mixed mixed_0="q=r",mixed_1=3,mixed_2=3
+mixed mixed_0="x,y",mixed_1=2,mixed_2=1

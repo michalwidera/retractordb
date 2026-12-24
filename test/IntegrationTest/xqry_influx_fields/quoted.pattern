@@ -1,0 +1,4 @@
+quoted quoted_0="a b \"q\" "
+quoted quoted_0="plain \"q\" "
+quoted quoted_0="q=r \"q\" "
+quoted quoted_0="x,y \"q\" "

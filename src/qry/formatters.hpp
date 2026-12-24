@@ -24,11 +24,13 @@ enum class formatMode : std::uint8_t { RAW, GRAPHITE, INFLUXDB, GNUPLOT };
 ///   i dla każdej wartości nieoznaczonej jako null, także pustego tekstu, wypisywać wiersz
 ///   <strumień>.<metryka> <wartość> <czas uniksowy>, z metryką pole.<i> dla elementów tablic i nazwą pola
 ///   dla skalarów; wartości wiersza poza kolumnami schematu pomijać.
-/// - [formatters.formatter.8~1] przez renderInfluxDB rozwijać pola db.field w kolumny według krotności db.field_count.<pole> (domyślnie 1)
-///   i wypisywać jeden wiersz line protocol z wartościami tych kolumn nieoznaczonymi jako null, także pustymi
-///   tekstami, jako pole=wartość, z kluczem pole_<i> dla elementów tablic i znacznikiem czasu w nanosekundach;
-///   wartości wiersza poza kolumnami schematu pomijać, a gdy żadna kolumna nie ma wartości nieoznaczonej jako null,
-///   nie wypisywać niczego.
+/// - [formatters.formatter.8~2] przez renderInfluxDB rozwijać pola db.field w kolumny według krotności db.field_count.<pole> (domyślnie 1)
+///   i wypisywać jeden wiersz line protocol z wartościami tych kolumn nieoznaczonymi jako null, jako pole=wartość,
+///   z kluczem pole_<i> dla elementów tablic i znacznikiem czasu w nanosekundach. Pole, którego db.field_type.<pole>
+///   to STRING, wypisywać w cudzysłowie, także puste, z ukośnikiem przed cudzysłowem i ukośnikiem i z nową linią
+///   jako dwoma znakami \n; każde inne, także bez db.field_type, jako liczbę: skończoną bez zmiany zapisu, a n/d
+///   jako iloraz. Wartość, która nie jest skończoną liczbą (NaN, nieskończoność, pusty tekst), pomijać razem
+///   z polem. Wartości wiersza poza kolumnami schematu pomijać, a wiersza bez żadnego pola nie wypisywać.
 /// - [formatters.formatter.9~1] przez renderGnuplot dopisywać wiersz przez pushGnuplot i od razu wypisywać kadr przez emitGnuplot,
 ///   a przez emitGnuplot wypisywać jeden kadr z całego okna niezależnie od liczby wierszy dopisanych od poprzedniego kadru.
 class Formatter {

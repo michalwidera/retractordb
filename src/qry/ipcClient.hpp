@@ -48,6 +48,7 @@ constexpr int kIpcClientDefaultResponseQueueOpenMaxFails = 100;
 /// - [ipcclient.ipc-client.12~1] w netClient oznaczać numer żądania jako żądanie w toku (ipc::responses::PendingRequest) od chwili przed wysłaniem komendy do końca odbioru odpowiedzi.
 ///   Kontrola strukturalna: PendingRequest tworzony w netClient przed petla try_send i niszczony po take; mechanizm sprawdza `IpcResponses.answer_of_a_concurrent_request_of_this_process_is_left_for_its_thread`.
 /// - [ipcclient.ipc-client.13~1] przez responseQueueGone zwracać prawdę wyłącznie wtedy, gdy obiektu o nazwie kolejki odpowiedzi tego procesu nie ma (serwer go usunął), a przy obiekcie istniejącym, niezaufanym albo nieczytelnym z innego powodu zwracać fałsz.
+/// - [ipcclient.ipc-client.14~1] przez serverGone zwracać prawdę wyłącznie wtedy, gdy obiektu o nazwie kolejki komend serwera nie ma, a w pozostałych przypadkach fałsz, jak w responseQueueGone.
 class IpcClient {
   boost::lockfree::spsc_queue<boost::property_tree::ptree, boost::lockfree::capacity<kSpscQueueCapacity>> spsc_queue_;
   int clientResponseMaxFails_{kIpcClientDefaultResponseMaxFails};
@@ -78,4 +79,8 @@ class IpcClient {
   /// klienta z pelna kolejka (IpcServer::broadcast); otwarty uchwyt producenta dziala dalej, wiec
   /// klient zauwaza to dopiero po ciszy. Sprawdzenie otwiera obiekt bez mapowania (#659).
   [[nodiscard]] bool responseQueueGone() const;
+
+  /// Czy serwer usunal swoja kolejke komend, czyli zakonczyl prace i posprzatal. Po SIGKILL kolejka zostaje,
+  /// wiec falsz nie dowodzi, ze serwer zyje.
+  [[nodiscard]] bool serverGone() const;
 };

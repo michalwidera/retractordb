@@ -646,6 +646,65 @@ TEST(xqry, completed_select_takes_precedence_over_the_silence_timeout) {
   }
 }
 
+// `-s X -k -m N` (#707): dane doszly, a `kill` konczy sie na jeden z pieciu sposobow. Nazwa instancji jest
+// wlasna, zeby kolejka komend ("serwer jest, ale milczy") nie nalezala do zadnego prawdziwego serwera.
+TEST(xqry, select_with_kill_reports_whether_the_server_confirmed_it) {
+  // covers: qry.qry.20~1
+  namespace IPC          = boost::interprocess;
+  const std::string name = "utkill" + std::to_string(getpid());
+  const auto names       = ipc::names(name);
+  struct RemoveQueues {
+    ipc::ServerNames names;
+    ~RemoveQueues() {
+      IPC::message_queue::remove(names.responseQueue(getpid()).c_str());
+      IPC::message_queue::remove(names.queryQueue.c_str());
+    }
+  } cleanup{names};
+
+  enum class Kill : std::uint8_t { confirmed, unanswered, noObjects, otherIpcError };
+  class KillAnswer : public qry_fake_detail {
+    Kill answer_;
+
+   public:
+    KillAnswer(Kill answer, const std::string &serverName)
+        : qry_fake_detail(kDefaultServerNoDataTimeoutMs, 1, 2, serverName),
+          answer_(answer) {}
+    boost::property_tree::ptree netClient(const std::string &cmd, const std::string &arg) override {
+      if (cmd != "kill" || answer_ == Kill::confirmed) return qry_fake_detail::netClient(cmd, arg);
+      if (answer_ == Kill::noObjects) throw IPC::interprocess_exception(IPC::error_info(IPC::not_found_error));
+      if (answer_ == Kill::otherIpcError) throw IPC::interprocess_exception(IPC::error_info(IPC::security_error));
+      boost::property_tree::ptree unanswered;
+      unanswered.put("error.response", "server not found");
+      return unanswered;
+    }
+  };
+
+  const std::array cases{std::tuple{"potwierdzone", Kill::confirmed, true, selectResult::ok},
+                         std::tuple{"serwer milczy", Kill::unanswered, true, selectResult::serverNoResponse},
+                         std::tuple{"serwer zniknal w trakcie czekania", Kill::unanswered, false, selectResult::ok},
+                         std::tuple{"serwera juz nie bylo", Kill::noObjects, false, selectResult::ok},
+                         std::tuple{"inny blad IPC", Kill::otherIpcError, true, selectResult::renderFailed}};
+  for (const auto &[label, answer, serverObjects, expected] : cases) {
+    SCOPED_TRACE(label);
+    IPC::message_queue::remove(names.responseQueue(getpid()).c_str());
+    IPC::message_queue::remove(names.queryQueue.c_str());
+    const IPC::permissions mode(ipc::kObjectPermissions);
+    IPC::message_queue rows(IPC::create_only, names.responseQueue(getpid()).c_str(), 1, ipc::kResponseQueueMaxMessageSize, mode);
+    if (serverObjects) const IPC::message_queue commands(IPC::create_only, names.queryQueue.c_str(), 1, 1, mode);
+    constexpr std::string_view row = "stream core0\ncount 1\n0 17\n";
+    rows.send(row.data(), row.size(), 0);
+
+    KillAnswer client(answer, name);
+    boost::program_options::variables_map options;
+    options.insert({"kill", {true, false}});
+    testing::internal::CaptureStdout();
+    const auto actual = client.select(options, 1, "core0", {0, 0, 0});
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(actual, expected);
+    EXPECT_EQ(output, "17 \r\n");
+  }
+}
+
 // Każdy tryb ma własny, niepusty opis - komunikat operatora nie może być pusty
 // ani wspólny dla różnych awarii.
 TEST(xqry, select_result_descriptions_are_distinct) {

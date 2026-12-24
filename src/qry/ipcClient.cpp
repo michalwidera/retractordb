@@ -40,6 +40,19 @@ std::uint64_t selfStartTime() {
   return retVal;
 }
 
+/// Czy obiektu IPC o tej nazwie nie ma. Otwarcie bez mapowania.
+bool objectGone(const std::string &name) {
+  try {
+    const auto object = ipc::security::openMemory(name, IPC::read_only);
+  } catch (const IPC::interprocess_exception &ex) {
+    return ex.get_error_code() == IPC::not_found_error;
+  } catch (const std::exception &) {
+    // Odmowa zaufania (Rejected) i kazdy inny blad to "nie wiem", a nie dowod usuniecia.
+    return false;
+  }
+  return false;
+}
+
 }  // namespace
 
 IpcClient::IpcClient(int clientResponseMaxFails, int responseQueueOpenMaxFails, std::string_view serverName)
@@ -49,17 +62,9 @@ IpcClient::IpcClient(int clientResponseMaxFails, int responseQueueOpenMaxFails, 
 
 bool IpcClient::popQueue(ptree &pt) { return spsc_queue_.pop(pt); }
 
-bool IpcClient::responseQueueGone() const {
-  try {
-    const auto object = ipc::security::openMemory(names_.responseQueue(getpid()), IPC::read_only);
-  } catch (const IPC::interprocess_exception &ex) {
-    return ex.get_error_code() == IPC::not_found_error;
-  } catch (const std::exception &) {
-    // Odmowa zaufania (Rejected) i kazdy inny blad to "nie wiem", a nie dowod usuniecia.
-    return false;
-  }
-  return false;
-}
+bool IpcClient::responseQueueGone() const { return objectGone(names_.responseQueue(getpid())); }
+
+bool IpcClient::serverGone() const { return objectGone(names_.queryQueue); }
 
 void IpcClient::producer() {
   const std::string queueName = names_.responseQueue(getpid());

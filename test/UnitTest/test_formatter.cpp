@@ -3,6 +3,8 @@
 #include <chrono>
 #include <ctime>
 #include <regex>
+#include <string>
+#include <vector>
 
 #include <boost/property_tree/ptree.hpp>
 
@@ -334,7 +336,7 @@ TEST(Formatter, renderGraphite_multiple_fields_partial_null) {
 // ---- renderInfluxDB ----
 
 TEST(Formatter, renderInfluxDB_format) {
-  // covers: formatters.formatter.8~1
+  // covers: formatters.formatter.8~2
   ptree row;
   row.put("0", "3.14");
   ptree schema;
@@ -349,7 +351,7 @@ TEST(Formatter, renderInfluxDB_format) {
 }
 
 TEST(Formatter, renderInfluxDB_all_null_produces_no_output) {
-  // covers: formatters.formatter.8~1
+  // covers: formatters.formatter.8~2
   ptree row;
   ptree schema;
   schema.put("db.field.x", "x");
@@ -374,8 +376,76 @@ TEST(Formatter, renderInfluxDB_multiple_fields_comma_separated) {
   EXPECT_NE(out.find("a=1,b=2"), std::string::npos);
 }
 
+namespace {
+
+struct InfluxValue {
+  const char *type;  // "" = serwer nie przyslal db.field_type
+  std::string value;
+};
+
+/// Pola wiersza line protocol o kluczach f0, f1, ... bez nazwy strumienia i znacznika czasu; "" = brak wiersza.
+std::string influxFields(const std::vector<InfluxValue> &values) {
+  ptree row, schema;
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    const auto name = "f" + std::to_string(i);
+    schema.put("db.field." + name, name);
+    if (*values[i].type != '\0') schema.put("db.field_type." + name, values[i].type);
+    row.put(std::to_string(i), values[i].value);
+  }
+  testing::internal::CaptureStdout();
+  Formatter::renderInfluxDB(row, std::string(values.size(), '0'), "s", schema);
+  const auto out = testing::internal::GetCapturedStdout();
+  if (out.empty()) return out;
+  std::smatch match;
+  EXPECT_TRUE(std::regex_match(out, match, std::regex("s (.*) [0-9]+\n"))) << out;
+  return match.size() > 1 ? match[1].str() : "zly wiersz: " + out;
+}
+
+}  // namespace
+
+TEST(Formatter, renderInfluxDB_quotes_and_escapes_strings) {
+  // covers: formatters.formatter.8~2
+  EXPECT_EQ(influxFields({{"STRING", "x,y"}, {"INTEGER", "1"}}), R"(f0="x,y",f1=1)");
+  EXPECT_EQ(influxFields({{"STRING", "a b"}}), R"(f0="a b")");
+  EXPECT_EQ(influxFields({{"STRING", "q=r"}}), R"(f0="q=r")");
+  EXPECT_EQ(influxFields({{"STRING", R"(say "hi")"}}), R"(f0="say \"hi\"")");
+  EXPECT_EQ(influxFields({{"STRING", R"(c:\dir\)"}}), R"(f0="c:\\dir\\")");
+  EXPECT_EQ(influxFields({{"STRING", "two\nlines"}}), R"(f0="two\nlines")");
+  // Pusty napis i napis wygladajacy jak liczba albo nan to nadal napisy.
+  EXPECT_EQ(influxFields({{"STRING", ""}, {"STRING", "12"}, {"STRING", "nan"}}), R"(f0="",f1="12",f2="nan")");
+}
+
+TEST(Formatter, renderInfluxDB_omits_values_the_format_cannot_carry) {
+  // covers: formatters.formatter.8~2
+  for (const char *value : {"nan", "-nan", "inf", "-inf", ""}) {
+    SCOPED_TRACE(value);
+    EXPECT_EQ(influxFields({{"DOUBLE", value}, {"FLOAT", "-2.5"}, {"DOUBLE", value}}), "f1=-2.5");
+    EXPECT_EQ(influxFields({{"DOUBLE", value}}), "") << "wiersz bez pol";
+  }
+}
+
+TEST(Formatter, renderInfluxDB_keeps_finite_numbers_as_sent) {
+  // covers: formatters.formatter.8~2
+  EXPECT_EQ(influxFields({{"BYTE", "255"}, {"INTEGER", "-2147483648"}, {"UINT", "4294967295"}}),
+            "f0=255,f1=-2147483648,f2=4294967295");
+  EXPECT_EQ(influxFields({{"FLOAT", "1e+06"}, {"DOUBLE", "1.79769e+308"}, {"DOUBLE", "4.94066e-324"}}),
+            "f0=1e+06,f1=1.79769e+308,f2=4.94066e-324");
+}
+
+TEST(Formatter, renderInfluxDB_divides_rationals) {
+  // covers: formatters.formatter.8~2
+  EXPECT_EQ(influxFields({{"RATIONAL", "1/2"}, {"RATIONAL", "-3/2"}, {"RATIONAL", "4/1"}, {"RATIONAL", "1/3"}}),
+            "f0=0.5,f1=-1.5,f2=4,f3=0.3333333333333333");
+  EXPECT_EQ(influxFields({{"RATIONAL", "1/0"}, {"RATIONAL", "0/0"}, {"RATIONAL", "0/1"}}), "f2=0");
+}
+
+TEST(Formatter, renderInfluxDB_without_field_types_treats_values_as_numbers) {
+  // covers: formatters.formatter.8~2
+  EXPECT_EQ(influxFields({{"", "7"}, {"", "x,y"}, {"", "nan"}, {"", "1/2"}}), "f0=7,f3=0.5");
+}
+
 TEST(Formatter, monitoring_formats_expand_arrays_keep_empty_values_and_ignore_surplus) {
-  // covers: formatters.formatter.7~1, formatters.formatter.8~1
+  // covers: formatters.formatter.7~1, formatters.formatter.8~2
   ptree schema, row;
   schema.put("db.field.vec", "vec");
   schema.put("db.field_count.vec", 2);
@@ -404,7 +474,8 @@ TEST(Formatter, monitoring_formats_expand_arrays_keep_empty_values_and_ignore_su
   Formatter::renderInfluxDB(row, "0010", "s", schema);
   const auto influx = testing::internal::GetCapturedStdout();
   const auto after  = nanoseconds();
-  ASSERT_TRUE(std::regex_match(influx, match, std::regex("s vec_0=10,vec_1= ([0-9]+)\n"))) << influx;
+  // Pusta wartosc liczbowa zostaje w graphite, a w line protocol znika: `vec_1=` nie jest tam polem.
+  ASSERT_TRUE(std::regex_match(influx, match, std::regex("s vec_0=10 ([0-9]+)\n"))) << influx;
   EXPECT_GE(std::stoll(match[1].str()), before);
   EXPECT_LE(std::stoll(match[1].str()), after);
 }

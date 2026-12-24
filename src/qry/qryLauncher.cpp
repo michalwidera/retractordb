@@ -430,7 +430,10 @@ int main(int argc, char *argv[]) {
     }
     if (vm.contains("hello")) return obj.hello();
     if (vm.contains("kill") && elemLimit == 0) {
-      obj.netClient("kill", "");
+      if (const selectResult result = obj.kill(); result != selectResult::ok) {
+        std::println(std::cerr, "xqry: {}", toString(result));
+        return exitCodeFor(result);
+      }
     } else if (vm.contains("dir")) {
       // Przedtem KAZDA odpowiedz bez listy strumieni - takze brak odpowiedzi - wygladala jak
       // instancja bezczynna i konczyla sie zerem. Teraz stan serwera przychodzi tu werdyktem,
