@@ -1,14 +1,14 @@
 # Wartosci, na ktorych line protocol sie wykladal (#707): napisy z przecinkiem, spacja, znakiem = i cudzyslowem,
-# NaN i -inf z funkcji matematycznych oraz RATIONAL ze sredniej. Zrodlo tekstowe usuwa cudzyslowy z danych,
-# wiec w strumieniu `quoted` dodaje je literal.
+# NaN i -inf z przepelnienia DOUBLE (dla w = 1e200 w*w to inf; funkcje matematyczne daja NULL, #709) oraz
+# RATIONAL ze sredniej. Zrodlo tekstowe usuwa cudzyslowy z danych, wiec w strumieniu `quoted` dodaje je literal.
 
 STORAGE 'temp'
 
-DECLARE s STRING[16], k INTEGER, v DOUBLE STREAM src, 1/20 TEXTFILE 'data.txt'
+DECLARE s STRING[16], k INTEGER, v DOUBLE, w DOUBLE STREAM src, 1/20 TEXTFILE 'data.txt'
 
-SELECT s, Sqrt(v), k STREAM mixed FROM src
+SELECT s, v+(w*w-w*w), k STREAM mixed FROM src
 SELECT s + ' "q" ' STREAM quoted FROM src
-SELECT Log(v), k STREAM infinite FROM src
-SELECT Sqrt(v) STREAM nanonly FROM src
+SELECT v-w*w, k STREAM infinite FROM src
+SELECT v+(w*w-w*w) STREAM nanonly FROM src
 SELECT k, k + 1 STREAM pair FROM src
 SELECT * STREAM mean FROM AVG(pair)

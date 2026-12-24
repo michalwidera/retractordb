@@ -460,6 +460,15 @@ rdb::descFldVT exactPower(const rdb::descFldVT &base, int exponent, std::string_
   return result;
 }
 
+/// Wynik policzony w double, sprowadzony do typu `type`, albo NULL, gdy nie jest skonczona liczba. FLOAT sprawdza
+/// sie po konwersji: 1e60 jest skonczone w double, a we FLOAT to juz nieskonczonosc (#709).
+rdb::descFldVT finiteOrNull(double result, rdb::descFld type) {
+  if (!std::isfinite(result)) return std::monostate{};
+  auto value = castFldVT(rdb::descFldVT{result}, type);
+  if (const auto *real = std::get_if<float>(&value); real != nullptr && !std::isfinite(*real)) return std::monostate{};
+  return value;
+}
+
 }  // namespace
 
 /// strone do STRING, wiec wystarczy sprawdzic typ znormalizowany. To samo zdanie zalatwia
@@ -479,9 +488,7 @@ rdb::descFldVT power(const rdb::descFldVT &aParam, const rdb::descFldVT &bParam,
 
   const double result =
       std::pow(std::get<double>(castFldVT(base, rdb::DOUBLE)), std::get<double>(castFldVT(exponent, rdb::DOUBLE)));
-  if (!std::isfinite(result)) return std::monostate{};
-
-  return castFldVT(rdb::descFldVT{result}, resultType);
+  return finiteOrNull(result, resultType);
 }
 
 rdb::descFldVT is_eq(const rdb::descFldVT &aParam, const rdb::descFldVT &bParam, std::string_view &error) {
@@ -749,7 +756,8 @@ rdb::descFldVT isnull(const rdb::descFldVT &inVar) { return isNullValue(inVar) ?
 /// callFun przepuszcza argument przez double i z powrotem (castFldVT), a droga powrotna dla
 /// RATIONAL idzie przez Rationalize z tolerancja 1e-6 - czyli gubi dokladna wartosc wymierna.
 /// Dla `Abs` ta strata bylaby czysto zbedna: wartosc bezwzgledna nie zmienia ani typu, ani
-/// mianownika. Wzorzec wziety z neg() powyzej, ktore jest tym samym rodzajem operacji.
+/// mianownika. Wzorzec wziety z neg() powyzej, ktore jest tym samym rodzajem operacji. NaN i nieskonczonosc
+/// daja NULL, jak w kazdej funkcji matematycznej (#709); neg() je przepuszcza, bo jest operatorem.
 rdb::descFldVT absolute(const rdb::descFldVT &inVar, std::string_view &error) {
   if (isNullValue(inVar)) return std::monostate{};
 
@@ -760,8 +768,8 @@ rdb::descFldVT absolute(const rdb::descFldVT &inVar, std::string_view &error) {
                [&retVal](int a) { retVal = a < 0 ? orNull(checkedArith::neg(a)) : a; },  //
                [&retVal](unsigned a) { retVal = a; },                                    // bez znaku - tozsamosc
                [&retVal](boost::rational<int> a) { retVal = a < 0 ? orNull(checkedArith::neg(a)) : a; },  //
-               [&retVal](float a) { retVal = std::fabs(a); },                                             //
-               [&retVal](double a) { retVal = std::fabs(a); },                                            //
+               [&retVal](float a) { retVal = finiteOrNull(std::fabs(a), rdb::FLOAT); },                   //
+               [&retVal](double a) { retVal = finiteOrNull(std::fabs(a), rdb::DOUBLE); },                 //
                [&error](std::pair<int, int>) { error = "Function 'Abs' not defined for INTPAIR operands"; },
                [&error](const std::pair<std::string, int> &) { error = "Function 'Abs' not defined for IDXPAIR operands"; },
                [&error](const std::string &) { error = "Function 'Abs' not defined for string operands"; }},
@@ -818,12 +826,13 @@ rdb::descFldVT stringLength(const rdb::descFldVT &inVar, std::string_view &error
 /// w libc++ dodatkowo szablonem dla typow calkowitych). Lambda `[](double x) { return std::floor(x); }`
 /// funkcje WOLA, wiec przeciazenie <double(double)> wybiera zwykle rozstrzyganie przeciazen.
 
+/// Wynik niefinitywny - `Sqrt(-1)`, `log(0)`, `Floor(NaN)` - jest NULL takze nad FLOAT i DOUBLE. Do 0.1.16 wracal
+/// tam jako NaN albo nieskonczonosc i psul kazde okno, ktore go obejmowalo, bo agregaty pomijaja NULL, a nie NaN (#709).
 rdb::descFldVT callFun(rdb::descFldVT &inVar, const std::function<double(double)> &fnName, std::string_view &error) {
   if (isNullValue(inVar)) return std::monostate{};
   auto backResultType = inVar.index();
   if (backResultType >= rdb::BYTE && backResultType <= rdb::DOUBLE) {
-    rdb::descFldVT floValue{fnName(std::get<double>(castFldVT(inVar, rdb::DOUBLE)))};
-    return castFldVT(floValue, (rdb::descFld)backResultType);
+    return finiteOrNull(fnName(std::get<double>(castFldVT(inVar, rdb::DOUBLE))), (rdb::descFld)backResultType);
   }
   return failWith(error, "callFun: unsupported type - math functions require numeric operand");
 }

@@ -24,5 +24,12 @@ for stream in mixed quoted infinite nanonly mean; do
   bash ../compare.sh "$stream.pattern" "$stream.txt"
 done
 
+# Kontrola: serwer naprawde wysyla NaN i -inf. NULL klient pomija tak samo, wiec bez niej test przestalby cokolwiek
+# sprawdzac, gdyby te pola staly sie NULL-ami.
+xqry -s nanonly -m 4 -r >nanonly.values
+grep -q nan nanonly.values
+xqry -s infinite -m 4 -r >infinite.values
+grep -q -- -inf infinite.values
+
 xqry -k
 server_wait_exit
