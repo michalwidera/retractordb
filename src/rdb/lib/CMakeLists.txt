@@ -37,7 +37,8 @@ target_link_libraries(${PROJECT_NAME} PUBLIC descparser antlr4_static)
 # PUBLIC, bo testy jednostkowe sprawdzaja zachowanie wlasciwe dla tego buildu.
 target_compile_definitions(
   ${PROJECT_NAME}
-  PUBLIC RDB_MEMORY_INDEX_IN_RAM=$<BOOL:${RDB_MEMORY_INDEX_IN_RAM}>)
+  PUBLIC RDB_MEMORY_INDEX_IN_RAM=$<BOOL:${RDB_MEMORY_INDEX_IN_RAM}>
+         RDB_HOST_INPUT=$<BOOL:${RDB_HOST_INPUT}>)
 
 # Rdzen bez wyjatkow (RDB_NOEXCEPT_CHECK, korzen CMakeLists.txt) z dwiema
 # wyspami. DESCParser.cc steruje parserem ANTLR, ktory przerywa parsowanie

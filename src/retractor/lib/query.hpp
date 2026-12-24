@@ -111,10 +111,21 @@ struct windowStats {
 
 /// Rodzaj zrodla deklarowanego (#346). Wynika ze slowa kluczowego DECLARE, nigdy ze sciezki;
 /// przestarzale `FILE` parser tlumaczy na jeden z trzech rodzajow, wiec dalej silnik widzi tylko je.
-enum class sourceKind : std::uint8_t { none, binFile, textFile, device };
+/// `host` (#718) nie ma slowa w RQL: ustawia go wylacznie rdb::embed::Engine::compile dla strumienia,
+/// ktory zasila proces gospodarza.
+enum class sourceKind : std::uint8_t { none, binFile, textFile, device, host };
+
+/// Funkcja readAtSlotStart powinna:
+/// - [query.read-at-slot-start.1~1] zwracać prawdę dla źródła, którego rekord jest czytany na początku slotu, który go zużywa: dla device, a w buildzie z RDB_HOST_INPUT=ON także dla host; dla pozostałych rodzajów, czytanych slot wcześniej, zwracać fałsz.
+///
+/// @note always_inline: bez niego GCC 15 uklada przy OFF jedna instrukcje dataModel.cpp inaczej niz przed #718,
+///       a dowodem niezmienionego slotu jest identyczny kod maszynowy.
+[[gnu::always_inline]] constexpr inline bool readAtSlotStart(sourceKind kind) {
+  return kind == sourceKind::device || (RDB_HOST_INPUT && kind == sourceKind::host);
+}
 
 /// Funkcja sourceKindKeyword powinna:
-/// - [query.source-kind-keyword.1~1] zwracać słowo kluczowe RQL rodzaju źródła: "BINFILE", "TEXTFILE" albo "DEVICE", a dla sourceKind::none pusty napis.
+/// - [query.source-kind-keyword.1~2] zwracać słowo kluczowe RQL rodzaju źródła: "BINFILE", "TEXTFILE" albo "DEVICE", dla sourceKind::host nazwę typu magazynu "HOST", a dla sourceKind::none pusty napis.
 ///
 /// @note Do komunikatow i ostrzezen.
 inline std::string_view sourceKindKeyword(sourceKind kind) {
@@ -125,6 +136,8 @@ inline std::string_view sourceKindKeyword(sourceKind kind) {
       return "TEXTFILE";
     case sourceKind::device:
       return "DEVICE";
+    case sourceKind::host:
+      return "HOST";
     case sourceKind::none:
       break;
   }
@@ -137,7 +150,7 @@ inline std::string_view sourceKindKeyword(sourceKind kind) {
 /// - [query.query.2~1] traktować węzeł z pustym programem FROM jako deklarację źródła, węzeł o nazwie z przedrostkiem STREAM_ jako strumień generowany przez kompilator, a węzeł o nazwie zaczynającej się od dwukropka jako dyrektywę kompilatora.
 /// - [query.query.3~1] przez isReductionRequired zwracać prawdę, gdy program FROM zawiera więcej niż jeden operator strumieniowy, wliczając reduktory AVG, MIN, MAX i SUMC.
 /// - [query.query.4~1] przez getDepStream zwracać nazwy strumieni z tokenów PUSH_STREAM programu FROM w kolejności programu.
-/// - [query.query.5~1] przez descriptorStorage budować deskryptor magazynu z pól schematu, a dla deklaracji dołączać REF z plikiem i TYPE z rodzaju źródła (BINFILE, TEXTSOURCE, DEVICE), dla SELECT zaś RETENTION przy zdefiniowanej retencji oraz RETMEMORY i TYPE przy polityce z pojemnością (MEMORY albo profil dyrektywy :SUBSTRAT).
+/// - [query.query.5~2] przez descriptorStorage budować deskryptor magazynu z pól schematu, a dla deklaracji dołączać REF z plikiem i TYPE z rodzaju źródła (BINFILE, TEXTSOURCE, DEVICE, HOST), dla SELECT zaś RETENTION przy zdefiniowanej retencji oraz RETMEMORY i TYPE przy polityce z pojemnością (MEMORY albo profil dyrektywy :SUBSTRAT).
 /// - [query.query.6~1] przez storageType zwracać typ z polityki tylko wtedy, gdy polityka go wybiera (pojemność różna od zera i nazwa inna niż DEFAULT), a w przeciwnym razie STORAGE z planu.
 /// - [query.query.7~1] przez descriptorFrom budować deskryptor wejścia operatora FROM: dla reduktorów jedno pole o typie wyniku redukcji, dla przeplotu po jednym polu na wspolny slot plaski skladowych z szerszym typem, dla AGSE abs(długość) pól płaskich o najszerszym typie źródła, a dla pozostałych operatorów pola źródeł z niezerową długością.
 /// - [query.query.8~1] przez reset czyścić identyfikator, nazwę pliku, schemat, program FROM i ostrzeżenia oraz przywracać wartości początkowe interwału, flag, rodzaju źródła, numeru wiersza deklaracji, generatora, policy, retention i timeoutSeconds.

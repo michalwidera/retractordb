@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,6 +15,7 @@
 #include "rdb/descriptor.hpp"
 #include "rdb/embed/storageGuard.hpp"
 #include "rdb/error.hpp"
+#include "rdb/facchost.hpp"
 #include "rdb/memoryStore.hpp"
 #include "rdb/payload.hpp"
 #include "rdb/storage.hpp"
@@ -58,13 +59,13 @@ namespace rdb::embed {
 ///   Nietestowalne: moment publikacji po modelu i osi czasu sprawdzony strukturalnie w Engine::compile (plan_ = move(plan)); test nie wymusza kazdej odmowy fabryki modelu.
 /// - [engine.engine.8~1] zgłaszać odmowę parsera jako Errc::Syntax, wewnętrzny błąd kompilatora jako Errc::Logic, a odmowę kompilatora, plan bez instrukcji lub bez strumieni oraz odmowę kontroli planu przed budową modelu, w tym brak katalogu dyrektywy STORAGE i źródło niewłaściwego rodzaju, jako Errc::Compile, a odmowę środowiskową tych kontroli jako Errc::IO.
 ///   Nietestowalne: wewnetrzny status kompilacji nie jest wymuszany przez publiczne Engine::compile; mapowanie isInternalCompilerError na Logic sprawdzone strukturalnie w engine.cc. Test granicy parsera: `PlanSource.parser_contains_internal_standard_and_unknown_exceptions`.
-/// - [engine.engine.9~1] odrzucać dyrektywę ROTATION, źródła DEVICE oraz akcje reguł DUMP i SYSTEM jako Errc::Compile przed wykonaniem planu.
+/// - [engine.engine.9~2] odrzucać dyrektywę ROTATION, źródła DEVICE spoza inputs oraz akcje reguł DUMP i SYSTEM jako Errc::Compile przed wykonaniem planu.
 /// - [engine.engine.10~1] używać dyrektywy STORAGE z RQL przed domyślnym katalogiem instancji i udostępniać przez storageDir bezwzględną ścieżkę katalogu aktywnego planu, a bez planu domyślny katalog instancji.
-/// - [engine.engine.11~1] przed wymianą artefaktów uzyskiwać wyłączną blokadę katalogu przez StorageGuard i utrzymywać ją do zamknięcia planu, sprawdzać ścieżki artefaktów oraz odrzucać źródła znajdujące się wewnątrz katalogu wyników.
+/// - [engine.engine.11~2] przed wymianą artefaktów uzyskiwać wyłączną blokadę katalogu przez StorageGuard i utrzymywać ją do zamknięcia planu, sprawdzać ścieżki artefaktów oraz odrzucać źródła spoza inputs znajdujące się wewnątrz katalogu wyników.
 /// - [engine.engine.12~1] odmawiać planu w katalogu zajętym przez inną instancję, także wskazanym dyrektywą STORAGE lub aliasem ścieżki, jako Errc::Config z EBUSY, bez wpływu na plan instancji trzymającej katalog.
 /// - [engine.engine.13~1] odmawiać przejęcia katalogu zawierającego obce artefakty bez znacznika własności jako Errc::Compile, bez modyfikacji tych artefaktów.
 /// - [engine.engine.14~1] przy planie korzystającym z katalogu innego niż własny domyślny katalog prywatny sprawdzać blokady usługi zgodnie z OfflinePolicy instancji.
-/// - [engine.engine.15~1] odrzucać brak zadeklarowanego pliku źródłowego jako Errc::IO z kodem systemowym zamiast zastępować brak wejścia rekordami NULL.
+/// - [engine.engine.15~2] odrzucać brak pliku źródłowego deklaracji spoza inputs jako Errc::IO z kodem systemowym zamiast zastępować brak wejścia rekordami NULL.
 /// - [engine.engine.16~1] przy każdym compile, dopiero po uzyskaniu blokady katalogu i zakończeniu kontroli niezmieniających plików, usuwać deskryptory i metadane deklaracji oraz artefakty poprzedniego przebiegu planu, tak aby odmowa we wcześniejszej kontroli zachowywała poprzednie artefakty, a przyjęty plan czytał nowe źródła i liczył wyniki od początku.
 ///   Ograniczenie weryfikacji: odmowa po rozpoczeciu usuwania artefaktow nie zapewnia rollbacku.
 /// - [engine.engine.17~1] udostępniać ostrzeżenia o przestarzałych formach z ostatniej udanej kompilacji, każde z numerem wiersza planu, najpierw dla deklaracji FILE, potem dla notacji przyrostkowej, czyszcząc poprzednie ostrzeżenia przy rozpoczęciu kolejnego compile i nie publikując ostrzeżeń odrzuconego planu.
@@ -83,6 +84,13 @@ namespace rdb::embed {
 /// - [engine.engine.29~1] odmawiać operacji wymagających planu, gdy planu nie ma, oraz operacji wskazujących nieznany strumień przez Errc::Config.
 /// - [engine.engine.30~1] wykonywać close idempotentnie, niszcząc model i magazyny przed zwolnieniem blokady katalogu oraz przywracając stan bez planu z zerowym licznikiem slotów i czasem oraz wyłączonymi endOfInput i failed.
 ///   Nietestowalne: kolejnosc niszczenia modelu przed guard wynika z odwrotnej kolejnosci pol Engine::Plan w engine.cc; brak dynamicznego punktu synchronizacji w destruktorach.
+/// - [engine.engine.31~1] w buildzie z RDB_HOST_INPUT=ON czytać rekordy deklaracji wymienionych w inputs wyłącznie z pushRecords, dla każdego rodzaju źródła w planie (BINFILE, TEXTFILE, DEVICE), bez otwierania i bez sprawdzania ścieżki z planu; nazwę, która nie jest deklaracją planu, i limit mniejszy niż jeden rekord odrzucać jako Errc::Config, a LOOP, HOLD i DISPOSABLE na takiej deklaracji jako Errc::Compile.
+/// - [engine.engine.32~1] w buildzie z RDB_HOST_INPUT=OFF odrzucać compile z niepustą listą inputs jako Errc::Config z nazwą opcji.
+/// - [engine.engine.33~1] dla niepustego ciągu rekordów podanego przez pushRecords i zakończonego przez closeInput dawać te same pliki wyników SELECT, slotsDone, time i endOfInput, co dla tego samego ciągu czytanego z BINFILE, niezależnie od podziału na bloki i od przeplotu pushRecords, closeInput i step.
+/// - [engine.engine.34~1] przez pushRecords kopiować cały blok albo nic; odmowę (nieznany strumień, strumień spoza inputs, wejście zamknięte, zły rozmiar bloku lub maski) zwracać jako Errc::Config, a blok ponad limit jako Errc::Config z ENOBUFS, bez oznaczania planu jako failed.
+/// - [engine.engine.35~1] gdy slotowi brakuje rekordu z otwartego wejścia, zwracać ze step nullopt bez zmiany slotsDone, time, wyników, endOfInput i failed oraz podawać przez pendingInputs nazwy tych wejść; po podaniu rekordu wykonać ten sam slot.
+/// - [engine.engine.36~1] przy untilEof włączonym nie zaczynać slotu, dopóki kolejka któregokolwiek otwartego wejścia jest pusta, także nienależnego w tym slocie, a plan kończyć po slocie, który zużył ostatni rekord zamkniętego wejścia, albo w closeInput, gdy ten slot już się wykonał; wejście zamknięte bez żadnego rekordu kończy plan po zerowej liczbie slotów.
+/// - [engine.engine.37~1] przy untilEof wyłączonym czekać tylko na wejścia należne w slocie, a po closeInput i opróżnieniu kolejki podawać rekordy all-NULL bez kończenia planu.
 class Engine {
  public:
   /// @param storageDir katalog magazynu dla planu, ktory nie niesie wlasnej dyrektywy :STORAGE
@@ -133,8 +141,29 @@ class Engine {
   ///        pliku step() zglasza koniec wejscia zamiast produkowac rekordy z danych, ktore juz raz
   ///        przeszly. Musi byc znane tutaj, nie przy step(): ONESHOT wchodzi do fabryki akcesorow
   ///        przy budowie modelu. Deklaracja LOOP zawija sie takze wtedy (#659).
+  /// @param inputs nazwy deklaracji, ktorych rekordy poda host przez pushRecords() (#718). Tekst RQL
+  ///        zostaje ten sam, wiec ten sam plan dziala w usludze. Wymaga buildu z RDB_HOST_INPUT=ON.
+  /// @param inputLimitBytes limit pamieci kolejki KAZDEGO z tych strumieni.
   /// @return sukces albo blad Result z kategoria i komunikatem.
-  [[nodiscard]] Result<> compile(std::string_view rql, bool untilEof = true);
+  [[nodiscard]] Result<> compile(std::string_view rql, bool untilEof = true, const std::vector<std::string> &inputs = {},
+                                 std::size_t inputLimitBytes = hostQueueRO::kDefaultLimitBytes);
+
+  /// Podaje rekordy strumieniowi z `inputs`: kopia, caly blok albo nic. Rekord k strumienia o
+  /// interwale D nalezy do slotu o czasie (k+1)*D, jak rekord k pliku.
+  ///
+  /// @param records rekordy jeden za drugim, w ukladzie schema() bez wyrownania - jak w BINFILE.
+  /// @param nulls pusta albo jeden bajt na kazde pole danych kazdego rekordu, wierszami; != 0 to NULL.
+  /// @return sukces albo Errc::Config; ENOBUFS w err() znaczy, ze blok nie miesci sie w limicie i ze
+  ///         po wykonaniu slotow ten sam blok moze przejsc.
+  [[nodiscard]] Result<> pushRecords(const std::string &stream, std::span<const std::uint8_t> records,
+                                     std::span<const std::uint8_t> nulls = {});
+
+  /// Rekordow strumienia wiecej nie bedzie. Ponowne wywolanie niczego nie zmienia.
+  [[nodiscard]] Result<> closeInput(const std::string &stream);
+
+  /// Wejscia, na ktorych rekord czeka slot wstrzymany przez ostatni step(), w kolejnosci planu. Pusta
+  /// lista razem z nullopt ze step() znaczy koniec wejscia, niepusta - brak danych.
+  [[nodiscard]] std::vector<std::string> pendingInputs() const;
 
   /// Ostrzezenia K6 ostatniego udanego compile(): przestarzale `DECLARE ... FILE` i notacja
   /// przyrostkowa `s.avg` (w tej kolejnosci, kazde z numerem wiersza planu). Usluga wypisuje je na stderr albo do logu;
@@ -148,9 +177,10 @@ class Engine {
   /// deklaracji), dokladnie jak petla uslugi przed pierwszym slotem.
   ///
   /// @return numer wykonanego slotu (od 0) albo nullopt, gdy wejscie sie skonczylo (patrz untilEof
-  ///         w compile). Rekordy policzone w slocie, ktory wykryl koniec wejscia, sa poprawne:
-  ///         deklaracje czytane sa na koncu slotu, a ich rekord konsumuje dopiero slot nastepny -
-  ///         ta sama regula co w executorsm::run().
+  ///         w compile) lub slot czeka na rekordy hosta (patrz pendingInputs). Rekordy policzone
+  ///         w slocie, ktory wykryl koniec wejscia, sa poprawne: deklaracje czytane sa na koncu
+  ///         slotu, a ich rekord konsumuje dopiero slot nastepny - ta sama regula co w
+  ///         executorsm::run().
   /// Blad Result zatrzymuje plan z pierwotna przyczyna (patrz opis klasy).
   [[nodiscard]] Result<std::optional<std::uint64_t>> step();
 
@@ -160,7 +190,7 @@ class Engine {
   /// Czas ostatniego wykonanego slotu na osi planu (sekundy); 0 przed pierwszym slotem.
   [[nodiscard]] boost::rational<std::int64_t> time() const noexcept;
 
-  /// Czy step() zglosil juz koniec wejscia.
+  /// Czy plan doszedl do konca wejscia; dalsze step() niczego nie policza.
   [[nodiscard]] bool endOfInput() const noexcept;
 
   /// Czy step() zakonczyl sie bledem, po ktorym plan nie liczy dalej (patrz opis klasy).
@@ -209,6 +239,8 @@ class Engine {
   /// Wylacznie plan, ktory jest; bez planu Errc::Config z nazwa operacji.
   [[nodiscard]] Result<Plan *> requirePlan(const char *operation) const;
   [[nodiscard]] Result<storage *> streamStorage(const std::string &stream, const char *operation) const;
+  /// Kolejka strumienia z `inputs`; dla innego strumienia Errc::Config.
+  [[nodiscard]] Result<hostQueueRO *> hostInput(const std::string &stream, const char *operation) const;
   /// Cialo step() bez zatrzasku planu.
   [[nodiscard]] Result<std::optional<std::uint64_t>> stepPlan(Plan &plan);
 

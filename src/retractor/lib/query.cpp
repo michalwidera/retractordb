@@ -144,6 +144,9 @@ rdb::Descriptor query::descriptorStorage() {
     case sourceKind::device:
       retVal += rdb::Descriptor("DEVICE", 0, 0, rdb::TYPE);
       break;
+    case sourceKind::host:
+      retVal += rdb::Descriptor("HOST", 0, 0, rdb::TYPE);
+      break;
     case sourceKind::none:
       rdb::fatal(fmt::format("query::descriptorStorage: declaration '{}' has no source kind", id));
   }

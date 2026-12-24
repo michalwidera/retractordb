@@ -343,15 +343,15 @@ rdb::Result<> dataModel::advanceDeclaration(const query &qry, rdb::storage &outp
 
 rdb::Result<> dataModel::processZeroStep() {
   std::scoped_lock scoped_lock(core_mutex);
-  // DEVICE nie ma kroku zerowego (#347): jego rekord jest czytany na poczatku slotu, ktory go
-  // konsumuje, a nie slot wczesniej. Pierwszy rekord wnosi pierwszy nalezny slot w processRows.
+  // DEVICE (#347) i HOST (#718) nie maja kroku zerowego: ich rekord jest czytany na poczatku slotu,
+  // ktory go konsumuje, a nie slot wczesniej. Pierwszy rekord wnosi pierwszy nalezny slot w processRows.
   //
   // Zrodlo dolaczone ad-hoc PRZED tym krokiem (model jest juz opublikowany dla komend) nie ma
   // bazy logicznej, a po uzbrojeniu tutaj nie dostaloby jej w pierwszym naleznym slocie, bo ten
   // ustawia ja tylko zrodlu pustemu (#574). Os logiczna jeszcze nie ruszyla, wiec takie zrodlo
   // nalezy do planu poczatkowego epoki i dostaje te sama baze co w dataModel::create.
   for (const auto &q : coreInstance_)
-    if (q.isDeclaration() && q.kind != sourceKind::device) {
+    if (q.isDeclaration() && !readAtSlotStart(q.kind)) {
       auto &logicalBase = streamRuntime(q.id).logicalIndexBase;
       if (!logicalBase.has_value()) logicalBase = q.logicalOrigin;
       RDB_TRY(bootstrapDeclaration(q));
@@ -418,14 +418,14 @@ rdb::Result<> dataModel::processRows(std::span<const char> dueMask, const boost:
   // zebrala faza DEVICE przed blokadami (rdb::awaitRecords), a tutaj trafia do modelu przed
   // konsumentami slotu, ktory go konsumuje. Pierwszy nalezny slot ustawia baze ta sama droga co
   // zrodlo ad-hoc, wiec rekord k ma ten sam indeks logiczny co rekord k BINFILE czytanego
-  // z wyprzedzeniem - model ogona i tak uznaje go za okreslony dopiero w chwili (k+1)*interwal.
+  // z wyprzedzeniem - model ogona i tak uznaje go za okreslony dopiero w chwili (k+1)*interwal. HOST tak samo (#718).
   for (std::size_t position = 0; position < dueMask.size(); ++position) {
     if (dueMask[position] == 0) continue;
     const query &q = coreInstance_.at(position);
     if (!q.isDeclaration()) continue;
     auto &runtime = handleAt(position, q);
     if (runtime.outputPayload->bufferState != rdb::sourceState::empty) {
-      if (q.kind == sourceKind::device) RDB_TRY(advanceDeclaration(q, *runtime.outputPayload));
+      if (readAtSlotStart(q.kind)) RDB_TRY(advanceDeclaration(q, *runtime.outputPayload));
       continue;
     }
 
@@ -492,8 +492,8 @@ rdb::Result<> dataModel::processRows(std::span<const char> dueMask, const boost:
   for (std::size_t position = 0; position < dueMask.size(); ++position) {
     if (dueMask[position] == 0) continue;  // Drop off rows that not computed now
     const query &q = coreInstance_.at(position);
-    if (!q.isDeclaration()) continue;            // first declarations need to be processed
-    if (q.kind == sourceKind::device) continue;  // DEVICE czytany na poczatku slotu (#347)
+    if (!q.isDeclaration()) continue;       // first declarations need to be processed
+    if (readAtSlotStart(q.kind)) continue;  // DEVICE i HOST czytane na poczatku slotu (#347, #718)
 
     // Uchwyt po pozycji, tak jak w petli wyzej. Referencja wskazuje INSTANCJE, wiec koncowy
     // warunek czyta bufferState PO fire(), a nie wartosc sprzed: fire() przepisuje komore

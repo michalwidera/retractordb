@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -24,6 +25,7 @@
 #include "fldType.hpp"
 #include "rdb/embed/storageGuard.hpp"
 #include "rdb/error.hpp"
+#include "rdb/facchost.hpp"
 #include "retractor/lib/compiler.hpp"
 #include "retractor/lib/CRSMath.hpp"
 #include "retractor/lib/dataModel.hpp"
@@ -56,9 +58,32 @@ struct Engine::Plan {
   /// executorsm::collectAwaitedStreams. Pole planu, a nie zmienna slotu: pojemnosc zostaje miedzy
   /// taktami.
   std::vector<char> dueMask;
+  /// Slot wziety z osi, ktory jeszcze sie nie wykonal, bo czeka na rekordy hosta. Os nie umie sie
+  /// cofnac, wiec slot zostaje tutaj; dueMask opisuje wtedy wlasnie jego.
+  std::optional<boost::rational<std::int64_t>> waitingSlot;
+  /// Strumienie zasilane przez host w kolejnosci planu; kolejki naleza do magazynow modelu.
+  struct HostInput {
+    std::string id;
+    std::size_t position;  ///< pozycja w drzewie, czyli w dueMask
+    const hostQueueRO *queue;
+  };
+  std::vector<HostInput> hostInputs;
   /// Pierwszy blad w slocie; obecny = plan zatrzasniety (patrz Engine). Klasa zostaje klasa tego
   /// bledu: zatrzask po K4 zglaszany jako K1 kazalby hostowi uznac za zepsuty caly silnik.
   std::optional<Error> failure;
+
+  /// Wejscia, bez ktorych rekordu waitingSlot nie moze ruszyc.
+  ///
+  /// Przy untilEof takze te, ktore w tym slocie nie sa nalezne: pusta kolejka otwartego wejscia moze
+  /// byc koncem danych, a wtedy plan mial sie skonczyc juz po poprzednim slocie. Bez tego liczba
+  /// slotow zalezalaby od chwili wywolania closeInput().
+  [[nodiscard]] std::vector<std::string> missingInputs() const {
+    std::vector<std::string> retVal;
+    for (const auto &input : hostInputs)
+      if (input.queue->pendingRecords() == 0 && !input.queue->closed() && (untilEof || dueMask[input.position] != 0))
+        retVal.push_back(input.id);
+    return retVal;
+  }
 };
 
 Engine::Engine(OfflinePolicy offline, std::string storageDir, const bool temporaryDir)
@@ -93,10 +118,14 @@ Result<std::unique_ptr<storage>> Engine::openStorage(const std::string_view qryI
   return storage::create(qryID, fileName, storageParam, storageType, oneShot, isHold, percounter, &memory_);
 }
 
-Result<> Engine::compile(const std::string_view rql, const bool untilEof) {
+Result<> Engine::compile(const std::string_view rql, const bool untilEof, const std::vector<std::string> &inputs,
+                         const std::size_t inputLimitBytes) {
   // Poprzedni plan schodzi PRZED budowa nowego: oba pisalyby do tych samych plikow magazynu.
   close();
   warnings_.clear();
+
+  if (!RDB_HOST_INPUT && !inputs.empty())
+    return fail(Errc::Config, "Engine::compile: inputs require an engine built with RDB_HOST_INPUT=ON");
 
   auto plan      = std::make_unique<Plan>();
   plan->untilEof = untilEof;
@@ -116,6 +145,25 @@ Result<> Engine::compile(const std::string_view rql, const bool untilEof) {
 
   if (const std::string response = plan->cm.compile(); response != "OK")
     return fail(isInternalCompilerError(response) ? Errc::Logic : Errc::Compile, response);
+
+  // Rodzaj zrodla zmienia sie PRZED kontrolami nizej: zadna z nich nie dotyczy sciezki, ktorej nikt
+  // nie otworzy (#718).
+  for (const auto &name : inputs) {
+    const auto input = std::ranges::find_if(plan->tree, [&name](const query &qry) { return qry.id == name; });
+    if (input == plan->tree.end() || !input->isDeclaration() || input->isCompilerDirective())
+      return fail(Errc::Config, std::format("Engine::compile: input '{}' is not a declared stream of the plan", name));
+    // DISPOSABLE skasowalby plik, ktorego silnik nie czytal; LOOP i HOLD nie maja znaczenia bez pliku.
+    for (const auto &[present, option] :
+         {std::pair{input->isLoop, "LOOP"}, std::pair{input->isHold, "HOLD"}, std::pair{input->isDisposable, "DISPOSABLE"}})
+      if (present)
+        return fail(Errc::Compile, std::format("stream '{}': {} does not apply to records pushed by the host", name, option));
+    input->kind = sourceKind::host;
+    hostQueueRO queue(input->filename, input->descriptorStorage());
+    queue.setLimit(inputLimitBytes);
+    if (queue.recordLimit() == 0)
+      return fail(Errc::Config, std::format("Engine::compile: input '{}': the limit of {} bytes is smaller than one record",
+                                            name, inputLimitBytes));
+  }
 
   for (const auto &qry : plan->tree) {
     if (qry.id == ":ROTATION") {
@@ -174,7 +222,7 @@ Result<> Engine::compile(const std::string_view rql, const bool untilEof) {
       // Zrodla poza katalogiem wynikow: zadne czyszczenie artefaktow nie moze ich usunac.
       const std::string source = absolutePathOf(qry.filename);
       const std::filesystem::path sourcePath(source);
-      if (std::ranges::mismatch(storagePath, sourcePath).in1 == storagePath.end())
+      if (qry.kind != sourceKind::host && std::ranges::mismatch(storagePath, sourcePath).in1 == storagePath.end())
         return fail(Errc::Compile, "source must be outside the Engine storage directory: " + source);
       RDB_TRY(plan->guard->checkPath((storagePath / (qry.id + ".meta")).string()));
       continue;
@@ -217,6 +265,16 @@ Result<> Engine::compile(const std::string_view rql, const bool untilEof) {
   if (intervals.empty()) return fail(Errc::Compile, "plan holds no streams - only directives");
   plan->timeline = std::make_unique<CRationalStreamMath::TimeLine>(intervals);
 
+  std::size_t position = 0;
+  for (const auto &qry : plan->tree) {
+    if (qry.kind == sourceKind::host) {
+      hostQueueRO *const queue = plan->model->qSet.find(qry.id)->second->outputPayload->hostSource();
+      queue->setLimit(inputLimitBytes);
+      plan->hostInputs.push_back({.id = qry.id, .position = position, .queue = queue});
+    }
+    ++position;
+  }
+
   plan_     = std::move(plan);
   warnings_ = std::move(warnings);
   return {};
@@ -255,20 +313,25 @@ Result<std::optional<std::uint64_t>> Engine::stepPlan(Plan &plan) {
 
   // Cialo slotu z executorsm::run(), bez czekania na zegar i bez rozglaszania IPC:
   // os czasu -> maska strumieni oczekujacych w tym slocie -> przeliczenie.
-  auto nextSlot = plan.timeline->getNextTimeSlot();
-  if (!nextSlot) [[unlikely]] {
-    // Horyzont osi (#640) - ten sam komunikat co w petli demona, z nazwa strumienia najszybszego interwalu.
-    const std::string stream = plan.tree.streamOfInterval(plan.timeline->fastestInterval());
-    if (stream.empty()) return std::unexpected(std::move(nextSlot).error());
-    return fail(nextSlot.error().code(), std::format("{} - stream '{}'", nextSlot.error().message(), stream));
+  if (!plan.waitingSlot) {
+    auto nextSlot = plan.timeline->getNextTimeSlot();
+    if (!nextSlot) [[unlikely]] {
+      // Horyzont osi (#640) - ten sam komunikat co w petli demona, z nazwa strumienia najszybszego interwalu.
+      const std::string stream = plan.tree.streamOfInterval(plan.timeline->fastestInterval());
+      if (stream.empty()) return std::unexpected(std::move(nextSlot).error());
+      return fail(nextSlot.error().code(), std::format("{} - stream '{}'", nextSlot.error().message(), stream));
+    }
+    plan.waitingSlot = *nextSlot;
+    plan.dueMask.assign(plan.tree.size(), 0);
+    std::size_t position = 0;
+    for (const auto &qry : plan.tree) {
+      if (plan.timeline->isThisDeltaAwaitCurrentTimeSlot(qry.rInterval)) plan.dueMask[position] = 1;
+      ++position;
+    }
   }
-  const boost::rational<std::int64_t> slot = *nextSlot;
-  plan.dueMask.assign(plan.tree.size(), 0);
-  std::size_t position = 0;
-  for (const auto &qry : plan.tree) {
-    if (plan.timeline->isThisDeltaAwaitCurrentTimeSlot(qry.rInterval)) plan.dueMask[position] = 1;
-    ++position;
-  }
+  if (!plan.missingInputs().empty()) return std::nullopt;
+  const boost::rational<std::int64_t> slot = *plan.waitingSlot;
+  plan.waitingSlot.reset();
 
   RDB_TRY(plan.model->processRows(plan.dueMask, slot));
   plan.time                 = slot;
@@ -280,6 +343,28 @@ Result<std::optional<std::uint64_t>> Engine::stepPlan(Plan &plan) {
   if (plan.untilEof && !plan.model->exhaustedInputStream().empty()) plan.endOfInput = true;
 
   return index;
+}
+
+Result<> Engine::pushRecords(const std::string &stream, const std::span<const std::uint8_t> records,
+                             const std::span<const std::uint8_t> nulls) {
+  RDB_TRY_ASSIGN(hostQueueRO *const queue, hostInput(stream, "pushRecords"));
+  if (auto appended = queue->append(records, nulls); !appended)
+    return fail(appended.error().code(), std::format("Engine::pushRecords: stream '{}': {}", stream, appended.error().message()),
+                appended.error().err());
+  return {};
+}
+
+Result<> Engine::closeInput(const std::string &stream) {
+  RDB_TRY_ASSIGN(hostQueueRO *const queue, hostInput(stream, "closeInput"));
+  queue->close();
+  // Ostatni rekord juz zuzyty: plan skonczyl sie w tamtym slocie, tylko nikt jeszcze o tym nie wiedzial.
+  if (plan_->untilEof && queue->exhausted()) plan_->endOfInput = true;
+  return {};
+}
+
+std::vector<std::string> Engine::pendingInputs() const {
+  if (!plan_ || plan_->endOfInput || !plan_->waitingSlot) return {};
+  return plan_->missingInputs();
 }
 
 bool Engine::failed() const noexcept { return plan_ != nullptr && plan_->failure.has_value(); }
@@ -440,6 +525,16 @@ Result<storage *> Engine::streamStorage(const std::string &stream, const char *o
     return fail(Errc::Config, std::format("Engine::{}: no stream '{}' in the plan", operation, stream));
   }
   return found->second->outputPayload.get();
+}
+
+Result<hostQueueRO *> Engine::hostInput(const std::string &stream, const char *operation) const {
+  RDB_TRY_ASSIGN(const storage *const store, streamStorage(stream, operation));
+  hostQueueRO *const queue = store->hostSource();
+  if (queue == nullptr) {
+    return fail(Errc::Config,
+                std::format("Engine::{}: stream '{}' is not one of the inputs given to compile()", operation, stream));
+  }
+  return queue;
 }
 
 }  // namespace rdb::embed
