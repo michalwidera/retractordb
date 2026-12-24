@@ -580,6 +580,77 @@ message(
     "RDB_BOOST_POSIX_SHM=${RDB_BOOST_POSIX_SHM_01} (obiekty IPC pod ${RDB_SHM_DIR_HINT})"
 )
 
+# Limit czasu zajecia muteksu Boost.Interprocess tam, gdzie smierci jego
+# wlasciciela nie da sie wykryc (#410).
+#
+# message_queue trzyma w segmencie kolejki interprocess_mutex i bierze go
+# bezwarunkowo w kazdej operacji, takze w try_send i try_receive. Z robust
+# mutexem proces zabity z nim w reku zostawia stan, ktory nastepne zajecie
+# zglasza od razu wyjatkiem not_recoverable. Bez robust mutexa Boost bierze
+# spin_mutex (Darwin) i nastepne zajecie krecilo sie bez konca: martwy klient
+# zatrzymywal emisje w watku przetwarzania albo odbior komend, az do restartu
+# serwera. Z makrami ponizej zajecie konczy sie po RDB_IPC_LOCK_TIMEOUT_MS
+# wyjatkiem timeout_when_locking_error, ktory ipcServer.cpp obsluguje tak samo
+# jak not_recoverable.
+#
+# Warunek pochodzi z proby (RDB_HAS_ROBUST_MUTEX), nie z nazwy systemu.
+# Platforma z robust mutexem makr nie dostaje, wiec Boost kompiluje sie na niej
+# tak jak dotad.
+#
+# Makra zmieniaja tresc funkcji inline w naglowkach Boosta, wiec musza byc te
+# same w KAZDEJ jednostce kompilacji: w silniku, xqry, testach i module Pythona.
+# Dlatego stoja tutaj, przed pierwszym add_subdirectory, a nie przy jednym celu:
+# ustawione tylko w czesci celow lamalyby ODR bez ostrzezenia kompilatora i
+# konsolidatora.
+#
+# Limit to jednorazowy przestoj toru emisji na martwego klienta; potem jego
+# kolejka jest porzucana. Klient zatrzymany z muteksem w reku (SIGSTOP,
+# debugger) na dluzej niz limit zostanie uznany za martwego i straci kolejke.
+# Muteks jest trzymany tylko przez czas kopiowania jednego komunikatu, wiec
+# domyslne 200 ms zostawia zapas na wywlaszczenie wlasciciela. Wartosc domyslna
+# Boosta, 10 s, oznaczalaby 10 s przestoju slotu.
+set(RDB_IPC_LOCK_TIMEOUT_MS
+    200
+    CACHE
+      STRING
+      "Limit czasu (ms) zajecia muteksu kolejki Boost.Interprocess na platformie bez robust mutexa"
+)
+
+# Ta sama galaz na platformie Z robust mutexem: Boost budowany z emulacja ogolna
+# bierze spin_mutex jak na Darwinie, wiec obsluge martwego klienta bez robust
+# mutexa da sie sprawdzic na Linuksie (ut_ipcServer). Opcja obejmuje wszystkie
+# cele z tego samego powodu co makra limitu. Uzycie: scripts/buildrdb.sh debug
+# -DRDB_IPC_GENERIC_EMULATION=ON
+option(
+  RDB_IPC_GENERIC_EMULATION
+  "Build Boost.Interprocess locks as the generic spin emulation (the path of platforms without robust mutexes); NOT for production"
+  OFF)
+if(RDB_IPC_GENERIC_EMULATION)
+  add_compile_definitions(BOOST_INTERPROCESS_FORCE_GENERIC_EMULATION)
+  message(
+    WARNING
+      "RDB_IPC_GENERIC_EMULATION=ON - Boost.Interprocess locks are spin mutexes; NOT a production build."
+  )
+endif()
+if(RDB_IPC_GENERIC_EMULATION OR NOT RDB_HAS_ROBUST_MUTEX)
+  if(NOT RDB_IPC_LOCK_TIMEOUT_MS MATCHES "^[1-9][0-9]*$")
+    message(
+      FATAL_ERROR
+        "RDB_IPC_LOCK_TIMEOUT_MS='${RDB_IPC_LOCK_TIMEOUT_MS}' nie jest dodatnia liczba calkowita milisekund. Bez limitu martwy klient zatrzymuje serwer na platformie bez robust mutexa (#410)."
+    )
+  endif()
+  add_compile_definitions(
+    BOOST_INTERPROCESS_ENABLE_TIMEOUT_WHEN_LOCKING
+    BOOST_INTERPROCESS_TIMEOUT_WHEN_LOCKING_DURATION_MS=${RDB_IPC_LOCK_TIMEOUT_MS}
+  )
+  message(
+    STATUS
+      "Limit zajecia muteksu kolejek IPC: ${RDB_IPC_LOCK_TIMEOUT_MS} ms (brak robust mutexa albo RDB_IPC_GENERIC_EMULATION)"
+  )
+else()
+  message(STATUS "Limit zajecia muteksu kolejek IPC: wylaczony (robust mutex)")
+endif()
+
 # Za ostatnia proba kompilacyjna: --coverage w CMAKE_CXX_FLAGS przeszedlby do
 # try_compile, a proby maja odpowiadac za build wysylkowy (patrz
 # include(PlatformChecks)).

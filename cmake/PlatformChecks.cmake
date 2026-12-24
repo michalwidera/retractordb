@@ -253,7 +253,8 @@ endforeach()
 #   SCHED_AFFINITY      bez rozdzielenia watku RT i watku komunikacji
 #   MLOCKALL            strony pamieci nieblokowane
 #   MCL_ONFAULT         samo MCL_CURRENT, bez blokowania nowych mapowan
-#   ROBUST_MUTEX        zamek atomowy magistrali zamiast robust mutexa (bus.cpp)
+#   ROBUST_MUTEX        zamek atomowy magistrali zamiast robust mutexa (bus.cpp) oraz limit czasu
+#                       zajecia muteksu kolejek Boost.Interprocess (CMakeLists.txt, #410)
 #   LD_WRAP             podmiana wywolan systemowych w testach przez dlsym
 #   ADDR2LINE           slad stosu bez numerow linii (payload.cc)
 #   STATVFS             brak pomiaru budzetu pamieci dzielonej; bez zamiennika,

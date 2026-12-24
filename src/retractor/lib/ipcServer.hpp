@@ -40,8 +40,8 @@
 /// - [ipcserver.ipc-server.3~2] odbierać komendy z kolejki do chwili, gdy shouldStop zwróci prawdę, odrzucać z wpisem w logu komendę bez poprawnego db.id, przekazywać pozostałe do onCommand, po obsłudze wywoływać onCommandHandled i publikować odpowiedź w slocie adresata (pid, czas startu procesu, db.seq), biorąc czas startu z db.start, a gdy go brak, jest niepoprawny albo równy 0 - odczytując go z wpisu procesu adresata.
 ///   Zakres testow: `IpcServerLoop.full_size_command_is_received_whole_and_server_keeps_serving`, `IpcServerLoop.command_without_client_id_is_rejected_and_server_keeps_serving`, `IpcServerLoop.response_slot_takes_client_start_time_from_command`, `ClientContract.requests_from_distinct_objects_have_distinct_sequences_and_ignore_stale_replies`; kolejnosc onCommandHandled sprawdza integracja `it_xqrywait_first_row-run`.
 /// - [ipcserver.ipc-server.4~1] zamieniać wyjątek z onCommand dziedziczący po std::exception na odpowiedź error.response bez przerywania wątku; std::exception z pozostałej obsługi pojedynczego komunikatu (np. parsowania lub serializacji) kończyć jego odrzuceniem z wpisem w logu. Funkcje zwrotne mogą zgłaszać błędy tylko przez std::exception, z wyjątkiem onReady i onFailure, które nie mogą rzucać; przechwytywanie wyjątków innych typów nie jest gwarantowane.
-/// - [ipcserver.ipc-server.5~1] odtwarzać kolejkę komend porzuconą przez proces zmarły z jej blokadą (not_recoverable) zamiast kończyć obsługę komend.
-///   Zakres testow: `IpcServerLoop.command_queue_abandoned_by_dead_client_is_recreated` (wykonanie wymaga wykrywalnej smierci wlasciciela muteksu Boosta).
+/// - [ipcserver.ipc-server.5~2] odtwarzać kolejkę komend porzuconą przez proces zmarły z jej blokadą zamiast kończyć obsługę komend; porzucenie zgłasza zajęcie blokady wyjątkiem not_recoverable (robust mutex) albo, na platformie bez robust mutexa, wyjątkiem timeout_when_locking_error po limicie czasu zajęcia.
+///   Zakres testow: `IpcServerLoop.command_queue_abandoned_by_dead_client_is_recreated`; galaz timeout_when_locking_error wykonuje sie na platformie bez robust mutexa i w buildzie z RDB_IPC_GENERIC_EMULATION.
 /// - [ipcserver.ipc-server.6~1] w subscribe sprawdzać przed utworzeniem kolejki klienta, czy pamięć dzielona ma na nią miejsce, zgłaszając brak wyjątkiem z wyceną, a następnie zastępować poprzednią kolejkę klienta nową i rejestrować go na strumieniu wyłącznie wtedy, gdy epoka rejestru nie zmieniła się od expectedEpoch, w przeciwnym razie usuwać utworzoną kolejkę i zwracać fałsz.
 ///   Zakres testow: `IpcServerQueues.insufficient_space_refuses_subscription_before_queue_creation`, `IpcSecurity.ResubscriptionRecreatesOwnQueueWithRequestedCapacity`, `IpcServerQueues.epoch_can_close_while_queue_creation_is_paused`, `IpcServerQueues.subscribe_after_out_of_business_is_refused_without_queue`, `IpcServerQueues.subscribe_after_queue_removal_is_refused_without_queue`; integracja `it_subscribe_epoch_race-run`.
 /// - [ipcserver.ipc-server.7~1] nie trzymać blokady map klienckich podczas tworzenia kolejki klienta.
@@ -51,7 +51,7 @@
 /// - [ipcserver.ipc-server.9~1] pomijać emisję wiersza dłuższego niż slot kolejki odpowiedzi, zgłaszając to w logu jeden raz na strumień, bez wyjątku.
 /// - [ipcserver.ipc-server.10~1] w broadcastOutOfBusiness podejmować dla każdego subskrybenta jedną próbę wysłania znacznika końca pracy, bez czekania na miejsce w kolejce i bez ponawiania; pełna kolejka znacznika nie dostaje.
 /// - [ipcserver.ipc-server.11~1] po próbie wysłania usuwać kolejkę każdego subskrybenta przez removeOwned niezależnie od jej wyniku, także gdy wysyłka zgłosiła std::exception (np. kolejka porzucona przez zmarły proces z jej blokadą); błąd wysyłki zapisywać ostrzeżeniem w logu.
-///   Zakres testow: `IpcServerQueues.out_of_business_to_full_queue_drops_the_marker_and_removes_the_queue`, `IpcServerQueues.out_of_business_removes_queue_abandoned_by_dead_client` (wykonanie wymaga wykrywalnej smierci wlasciciela muteksu Boosta).
+///   Zakres testow: `IpcServerQueues.out_of_business_to_full_queue_drops_the_marker_and_removes_the_queue`, `IpcServerQueues.out_of_business_removes_queue_abandoned_by_dead_client`.
 /// - [ipcserver.ipc-server.12~1] po przejściu wszystkich subskrybentów czyścić rejestr i zwiększać epokę rejestru dokładnie raz; removeClientQueues zwiększa ją tak samo.
 /// - [ipcserver.ipc-server.13~1] w stop dołączać wątek komunikacyjny, a w removeAllObjects usuwać segment odpowiedzi, kolejkę komend i kolejki wszystkich zarejestrowanych klientów.
 ///   Zakres testow: `IpcServerQueues.removeAllObjects_removes_every_client_queue`, `IpcServerQueues.removal_is_idempotent`, `IpcServerLoop.exception_after_ready_stops_thread_without_announcing_startup_failure`; integracja `it_ipc_security-lifecycle`.
@@ -218,7 +218,9 @@ class IpcServer {
   bool rowFitsSlot(const std::string &row, std::string_view streamName);
 
   /// try_send, ktore kolejke z muteksem porzuconym przez martwy proces traktuje jak przepelniona
-  /// (falsz) zamiast rzucac. Pozostale bledy IPC przechodza dalej bez zmian.
+  /// (falsz) zamiast rzucac. Porzucenie to not_recoverable albo, na platformie bez robust mutexa,
+  /// timeout_when_locking_error po limicie czasu zajecia (#410). Pozostale bledy IPC przechodza
+  /// dalej bez zmian.
   static bool trySendOrAbandoned(boost::interprocess::message_queue &queue, const std::string &row, int clientId);
 
   Callbacks callbacks_;
