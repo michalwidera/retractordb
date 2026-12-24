@@ -229,7 +229,7 @@ TEST(xExpressionEval, call_floor_function_double) {
 }
 
 TEST(xExpressionEval, call_floor_function_rational) {
-  // covers: expressionevaluator.expression-evaluator.13~1
+  // covers: expressionevaluator.expression-evaluator.13~2
   std::list<token> program;
   program.emplace_back(PUSH_VAL, boost::rational<int>(3 / 2));
   program.emplace_back(CALL, std::string("floor"));
@@ -1035,7 +1035,7 @@ TEST(xExpressionEval, call_abs_preserves_type) {
 }
 
 TEST(xExpressionEval, call_iszero_and_isnonzero_return_integer) {
-  // covers: expressionevaluator.expression-evaluator.12~1, expressionevaluator.expression-evaluator.13~1
+  // covers: expressionevaluator.expression-evaluator.12~1, expressionevaluator.expression-evaluator.13~2
   const std::vector<std::tuple<int, int, int>> cases{{0, 1, 0}, {5, 0, 1}, {-5, 0, 1}};
 
   for (const auto &[input, zeroExpected, nonZeroExpected] : cases) {
@@ -1057,7 +1057,7 @@ TEST(xExpressionEval, call_iszero_and_isnonzero_return_integer) {
 // STRING na pierwszym bajcie zerowym, więc `STRING[8]` z wartością `42` dochodzi do ewaluatora
 // jako napis dwuznakowy. Wynik jest INTEGER niezależnie od szerokości pola źródłowego.
 TEST(xExpressionEval, call_length_counts_value_not_field_width) {
-  // covers: expressionevaluator.expression-evaluator.12~1, expressionevaluator.expression-evaluator.13~1
+  // covers: expressionevaluator.expression-evaluator.12~1, expressionevaluator.expression-evaluator.13~2
   const std::vector<std::pair<std::string, int>> cases{{"", 0}, {"42", 2}, {"hello", 5}};
 
   for (const auto &[input, expected] : cases) {
@@ -1076,7 +1076,7 @@ TEST(xExpressionEval, call_length_counts_value_not_field_width) {
 // `Abs` i `IsZero`, które odrzucają napis. `Length(k)` nad polem INTEGER jest niemal na pewno
 // literówką; kto chce długości zapisu dziesiętnego, pisze `Length(to_string(k))`.
 TEST(xExpressionEval, call_length_rejects_numeric_operand) {
-  // covers: expressionevaluator.expression-evaluator.13~1
+  // covers: expressionevaluator.expression-evaluator.13~2
   for (const auto &value : std::vector<rdb::descFldVT>{7, 2.5, boost::rational<int>(22, 7)}) {
     std::list<token> program;
     program.emplace_back(PUSH_VAL, value);
@@ -1089,7 +1089,7 @@ TEST(xExpressionEval, call_length_rejects_numeric_operand) {
 
 // NULL pochłania: predykat na braku danych jest brakiem danych, a nie fałszem.
 TEST(xExpressionEval, new_functions_propagate_null) {
-  // covers: expressionevaluator.expression-evaluator.13~1
+  // covers: expressionevaluator.expression-evaluator.13~2
   for (const char *name : {"Abs", "IsZero", "IsNonZero", "Length"}) {
     std::list<token> program;
     program.emplace_back(PUSH_VAL, rdb::descFldVT{std::monostate{}});
@@ -1114,7 +1114,7 @@ TEST(xExpressionEval, call_sqrt_function_double) {
 }
 
 TEST(xExpressionEval, call_round_function_double) {
-  // covers: expressionevaluator.expression-evaluator.13~1
+  // covers: expressionevaluator.expression-evaluator.13~2
   std::list<token> program;
   program.emplace_back(PUSH_VAL, 1.5);
   program.emplace_back(CALL, std::string("round"));
@@ -1169,7 +1169,7 @@ TEST(xExpressionEval, call_cos_zero) {
 // ktos przeniosl bramke pietro nizej, ten test zapali sie pierwszy i pokaze, ze zmienil sie
 // kontrakt, a nie tylko miejsce sprawdzenia.
 TEST(xExpressionEval, real_functions_return_double_for_exact_arguments) {
-  // covers: expressionevaluator.expression-evaluator.12~1, expressionevaluator.expression-evaluator.13~1
+  // covers: expressionevaluator.expression-evaluator.12~1, expressionevaluator.expression-evaluator.13~2
   for (const auto &[name, expected] :
        std::vector<std::pair<std::string, double>>{{"sin", std::sin(1.0)}, {"cos", std::cos(1.0)}, {"exp", std::exp(1.0)}}) {
     for (const auto &argument : {rdb::descFldVT{1}, rdb::descFldVT{boost::rational<int>(1)}}) {
@@ -1185,7 +1185,7 @@ TEST(xExpressionEval, real_functions_return_double_for_exact_arguments) {
 }
 
 TEST(xExpressionEval, real_functions_propagate_null_and_reject_text) {
-  // covers: expressionevaluator.expression-evaluator.13~1
+  // covers: expressionevaluator.expression-evaluator.13~2
   for (const char *name : {"sin", "cos", "exp"}) {
     std::list<token> missing;
     missing.emplace_back(PUSH_VAL, rdb::descFldVT{std::monostate{}});
@@ -1200,7 +1200,7 @@ TEST(xExpressionEval, real_functions_propagate_null_and_reject_text) {
 }
 
 TEST(xExpressionEval, exp_overflow_returns_null) {
-  // covers: expressionevaluator.expression-evaluator.13~1
+  // covers: expressionevaluator.expression-evaluator.13~2
   std::list<token> program;
   program.emplace_back(PUSH_VAL, 1000.0);
   program.emplace_back(CALL, std::string("exp"));
@@ -2000,7 +2000,7 @@ TEST(xExpressionEval, pow_int_double_promotes_to_double) {
 
 // Podstawa calkowita obcina wynik, dokladnie jak dzielenie calkowite: 2^-1 = 0.5 -> 0.
 TEST(xExpressionEval, pow_negative_exponent_truncates_on_integer_base) {
-  // covers: expressionevaluator.expression-evaluator.7~1
+  // covers: expressionevaluator.expression-evaluator.7~2
   std::list<token> program;
   program.emplace_back(PUSH_VAL, 2);
   program.emplace_back(PUSH_VAL, -1);
@@ -2016,9 +2016,12 @@ TEST(xExpressionEval, pow_negative_exponent_truncates_on_integer_base) {
 // Wynik poza zbiorem wartosci jest wartoscia POCHLANIAJACA, jak dzielenie przez zero.
 // Rzut nieskonczonosci na int bylby zreszta zachowaniem niezdefiniowanym.
 TEST(xExpressionEval, pow_non_finite_result_gives_null) {
-  // covers: expressionevaluator.expression-evaluator.7~1
-  for (const auto &operands : {std::pair<rdb::descFldVT, rdb::descFldVT>{0, -1},         // 0^-1 = inf
-                               std::pair<rdb::descFldVT, rdb::descFldVT>{-8.0, 0.5}}) {  // (-8)^0.5 = NaN
+  // covers: expressionevaluator.expression-evaluator.7~2
+  for (const auto &operands : {std::pair<rdb::descFldVT, rdb::descFldVT>{0, -1},            // 0^-1 = inf
+                               std::pair<rdb::descFldVT, rdb::descFldVT>{-8.0, 0.5},        // (-8)^0.5 = NaN
+                               std::pair<rdb::descFldVT, rdb::descFldVT>{1e200, 2},         // inf w double
+                               std::pair<rdb::descFldVT, rdb::descFldVT>{1e30F, 2},         // 1e60: inf dopiero we FLOAT
+                               std::pair<rdb::descFldVT, rdb::descFldVT>{-1e30F, 3.0F}}) {  // -inf dopiero we FLOAT
     std::list<token> program;
     program.emplace_back(PUSH_VAL, operands.first);
     program.emplace_back(PUSH_VAL, operands.second);
@@ -2027,6 +2030,19 @@ TEST(xExpressionEval, pow_non_finite_result_gives_null) {
     expressionEvaluator test;
     EXPECT_TRUE(std::holds_alternative<std::monostate>(rdbtest::ok(test.eval(program))));
   }
+}
+
+// Kontrola do testu wyzej: najwieksza wartosc FLOAT miesci sie i zostaje FLOAT-em.
+TEST(xExpressionEval, pow_float_keeps_the_largest_finite_value) {
+  // covers: expressionevaluator.expression-evaluator.7~2
+  constexpr float kMax = std::numeric_limits<float>::max();
+  std::list<token> program;
+  program.emplace_back(PUSH_VAL, kMax);
+  program.emplace_back(PUSH_VAL, 1);
+  program.emplace_back(POWER);
+
+  expressionEvaluator test;
+  EXPECT_EQ(rdbtest::ok(test.eval(program)), rdb::descFldVT{kMax});
 }
 
 TEST(xExpressionEval, pow_null_operand_propagates_null) {
@@ -2059,7 +2075,7 @@ TEST(xExpressionEval, pow_string_operand_throws) {
 // razem z przekreceniem i promocja typu. Na tej rownosci stoi regula D w exprSimplify,
 // ktora przepisuje `a*a` na `a^2`.
 TEST(xExpressionEval, pow_on_exact_types_matches_multiplication) {
-  // covers: expressionevaluator.expression-evaluator.7~1
+  // covers: expressionevaluator.expression-evaluator.7~2
   struct testCase {
     rdb::descFldVT value;
     int exponent;
@@ -2533,7 +2549,7 @@ TEST(xExpressionEval, numeric_arithmetic_and_comparisons_cover_all_promotions) {
 }
 
 TEST(xExpressionEval, exact_power_zero_exponent_is_one_of_the_product_type) {
-  // covers: expressionevaluator.expression-evaluator.7~1
+  // covers: expressionevaluator.expression-evaluator.7~2
   using ratio = boost::rational<int>;
   // BYTE^0 to INTEGER 1, jak BYTE^k dla k >= 1 i jak deklaruje kompilator (arithmeticValueType).
   for (const auto &[base, one] : std::vector<std::pair<rdb::descFldVT, rdb::descFldVT>>{
@@ -2554,7 +2570,7 @@ TEST(xExpressionEval, exact_power_zero_exponent_is_one_of_the_product_type) {
 // Regresja #521: `-(b^e)` nad polami BYTE przy e = 0 dawalo 254 - NEGATE na BYTE odwraca bity,
 // a `b^0` zostawal BYTE, choc pole ma typ INTEGER. Wartosc oczekiwana: -(b^e) = -(liczba b do potegi e).
 TEST(xExpressionEval, negated_byte_power_with_zero_exponent_is_minus_one) {
-  // covers: expressionevaluator.expression-evaluator.7~1
+  // covers: expressionevaluator.expression-evaluator.7~2
   expressionEvaluator evaluator;
   for (const auto &[b, e, expected] : {std::tuple{3, 0, -1}, std::tuple{0, 0, -1}, std::tuple{3, 1, -3}, std::tuple{3, 2, -9}}) {
     SCOPED_TRACE(std::to_string(b) + "^" + std::to_string(e));
@@ -2580,7 +2596,7 @@ TEST(xExpressionEval, logic_result_uses_the_first_non_null_operand_type) {
 }
 
 TEST(xExpressionEval, scalar_math_functions_preserve_numeric_types_and_reject_pairs) {
-  // covers: expressionevaluator.expression-evaluator.12~1, expressionevaluator.expression-evaluator.13~1
+  // covers: expressionevaluator.expression-evaluator.12~1, expressionevaluator.expression-evaluator.13~2
   using value = rdb::descFldVT;
   using ratio = boost::rational<int>;
   const std::vector<value> zeros{uint8_t{0}, 0, 0U, ratio(0), 0.0F, 0.0};
@@ -2594,6 +2610,44 @@ TEST(xExpressionEval, scalar_math_functions_preserve_numeric_types_and_reject_pa
     for (const auto &input : std::vector<value>{std::pair{1, 2}, std::pair<std::string, int>{"x", 2}})
       EXPECT_RDB_ERROR(evalUnaryResult(input, token(CALL, std::string(name))), rdb::Errc::Eval) << name;
   }
+}
+
+// Wynik niefinitywny funkcji matematycznej nad FLOAT i DOUBLE nie ma wartosci: NULL, jak przy `^` i sin/cos/exp.
+// Do 0.1.16 bylo to NaN albo nieskonczonosc, wiec jedna ujemna probka psula kazde okno, ktore ja obejmowalo (#709).
+TEST(xExpressionEval, call_math_over_real_with_non_finite_result_is_null) {
+  // covers: expressionevaluator.expression-evaluator.13~2
+  const std::vector<std::pair<std::string, double>> cases{
+      {"Sqrt", -1.0}, {"log", 0.0}, {"log", -1.0}, {"log2", 0.0}, {"log2", -1.0}};
+  for (const auto &[name, arg] : cases)
+    for (const auto &input : {rdb::descFldVT{arg}, rdb::descFldVT{static_cast<float>(arg)}})
+      EXPECT_TRUE(isNull(evalUnary(input, token(CALL, name)))) << name << "(" << arg << ") typ " << input.index();
+}
+
+// Argument juz niefinitywny (np. ze zrodla BINFILE) nie daje wyniku w zadnej funkcji matematycznej.
+TEST(xExpressionEval, call_math_over_non_finite_argument_is_null) {
+  // covers: expressionevaluator.expression-evaluator.13~2
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+  for (const char *name : {"Floor", "Ceil", "Abs", "Sqrt", "Round", "Trunc", "Tan", "Log", "Log2", "Sin", "Cos"})
+    for (const double arg : {kNaN, kInf, -kInf})
+      for (const auto &input : {rdb::descFldVT{arg}, rdb::descFldVT{static_cast<float>(arg)}})
+        EXPECT_TRUE(isNull(evalUnary(input, token(CALL, std::string(name))))) << name << "(" << arg << ") typ " << input.index();
+}
+
+// Kontrola: skrajne wartosci skonczone przechodza bez zmian, z typem argumentu.
+TEST(xExpressionEval, call_math_keeps_extreme_finite_results) {
+  // covers: expressionevaluator.expression-evaluator.13~2
+  constexpr float kMaxF  = std::numeric_limits<float>::max();
+  constexpr double kMaxD = std::numeric_limits<double>::max();
+  for (const char *name : {"Floor", "Ceil", "Round", "Trunc"}) {
+    EXPECT_EQ(evalUnary(kMaxF, token(CALL, std::string(name))), rdb::descFldVT{kMaxF}) << name;
+    EXPECT_EQ(evalUnary(-kMaxD, token(CALL, std::string(name))), rdb::descFldVT{-kMaxD}) << name;
+  }
+  EXPECT_EQ(evalUnary(-kMaxF, token(CALL, std::string("Abs"))), rdb::descFldVT{kMaxF});
+  EXPECT_EQ(evalUnary(-kMaxD, token(CALL, std::string("Abs"))), rdb::descFldVT{kMaxD});
+  // Najwieksza wartosc bezwzgledna tangensa double lezy przy pi/2 i miesci sie takze we FLOAT.
+  EXPECT_TRUE(std::holds_alternative<double>(evalUnary(1.5707963267948966, token(CALL, std::string("Tan")))));
+  EXPECT_TRUE(std::holds_alternative<float>(evalUnary(1.57079637F, token(CALL, std::string("Tan")))));
 }
 
 TEST(xExpressionEval, push_var_reads_the_variable_table_by_index) {
