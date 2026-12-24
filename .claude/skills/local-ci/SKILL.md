@@ -5,7 +5,7 @@ description: Lokalne odtworzenie zadań CircleCI w Dockerze przez scripts/test-c
 
 # Lokalne CI
 
-`ninja test-ci` odtwarza jedyny job, który CircleCI uruchamia po pushu; pozostałe profile, opcje (`--ccache-volume`, `--reset-build`) i odpowiadające im joby wypisuje `scripts/test-ci.sh --list` i nagłówek skryptu. Zgodność profili z `.circleci/config.yml` pilnuje `ci_mirror_guard`, a wyłączenia testów w profilu sanitizerów (#652, `it_packaging`) są opisane przy jobie w `config.yml`.
+`ninja test-ci` odtwarza jedyny job, który CircleCI uruchamia po pushu; pozostałe profile, opcje (`--ccache-volume`, `--reset-build`) i odpowiadające im joby wypisuje `scripts/test-ci.sh --list` i nagłówek skryptu. Zgodność profili z `.circleci/config.yml` pilnuje `ci_mirror_guard`, a wyłączenie `it_packaging` w profilu sanitizerów jest opisane przy jobie w `config.yml`.
 
 Czego lokalny przebieg nie dowodzi:
 - **Czasów CI.** Lokalny profil startuje bez ccache albo z własnym wolumenem, niezależnym od cache CircleCI (który joby Debug/Release odtwarzają po gałęzi i rewizji), więc czasy budowy się nie przenoszą.

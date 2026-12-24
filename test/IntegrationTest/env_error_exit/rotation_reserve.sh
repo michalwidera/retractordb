@@ -16,8 +16,9 @@ fi
 
 eio=$(errno_value EIO)
 # Prawa katalogu wracaja przy kazdym wyjsciu, inaczej katalogu buildu nie da sie usunac.
-# Kod wyjscia przechodzi do server_cleanup, ktory czyta go z $?.
-trap 'rc=$?; chmod u+w rodir 2>/dev/null; (exit $rc); server_cleanup' EXIT INT TERM
+# Kod wyjscia przechodzi do server_cleanup, ktory czyta go z $?. Bez `set +e` niezerowy kod przerywa
+# pulapke wczesniej i serwer zostaje.
+trap 'rc=$?; set +e; chmod u+w rodir 2>/dev/null; (exit $rc); server_cleanup' EXIT INT TERM
 
 chmod u+w rodir 2>/dev/null || true
 rm -rf ./temp rodir counter.txt && mkdir -p ./temp rodir
