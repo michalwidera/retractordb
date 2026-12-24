@@ -60,18 +60,8 @@ void metaData::loadIndex() {
 
 std::pair<std::optional<size_t>, size_t> metaData::locateRecord(size_t recordIndex) const {
   if (recordIndex < committedRecordCount_) {
-    const auto &entries = store_.readAll();  // goraca sciezka -- bez kopii indeksu
-    size_t cumulative   = 0;
-    size_t segmentIndex = 0;
-    for (const auto &entry : entries) {
-      if (entry.isGap) {
-        ++segmentIndex;
-        continue;
-      }
-      if (recordIndex < cumulative + entry.recordCount) return {segmentIndex, recordIndex - cumulative};
-      cumulative += entry.recordCount;
-      ++segmentIndex;
-    }
+    if (const size_t segment = store_.entryOf(recordIndex); segment < store_.entryCount())
+      return {segment, recordIndex - store_.firstRecordOf(segment)};
     // committedRecordCount_ liczony jest z tych samych wpisow (loadIndex, rewrite) i utrzymywany
     // przyrostowo przez ten obiekt - rozjazd jest bledem w kodzie indeksu, nie stanem danych.
     rdb::fatal("metaData: committedRecordCount_ inconsistent with on-disk entries");
@@ -87,17 +77,22 @@ std::pair<std::optional<size_t>, size_t> metaData::locateRecord(size_t recordInd
 
 // ── Construction / destruction ───────────────────────────────────────
 
-metaData::metaData(const Descriptor &descriptor, std::string metaFilePath)
+metaData::metaData(const Descriptor &descriptor, std::string metaFilePath, const bool readOnly)
     : store_(std::move(metaFilePath), sizeof(uint8_t) + (2 * sizeof(size_t)) + packedByteCount(descriptor.size())),
       descriptorRef_(std::make_shared<Descriptor>(descriptor)) {
   createNullBitsetTemplate();
   loadIndex();
-  if (!store_.empty() && !store_.fileExists()) store_.saveHeader();
+  if (readOnly)
+    store_.abandon();
+  else if (!store_.empty() && !store_.fileExists())
+    store_.saveHeader();
 }
 
 metaData::~metaData() {
   // W destruktorze obowiazuje stan klasy bazowej; normalny flush zachowuje dispatch wirtualny.
-  if (!metaData::initializationError()) flushPendingEntry();
+  if (metaData::initializationError()) return;
+  flushPendingEntry();
+  store_.settle();
 }
 
 void metaData::abandonFile() { store_.abandon(); }
@@ -172,6 +167,8 @@ Result<> metaData::onRecordModified(size_t recordIndex, const std::vector<bool> 
   return {};
 }
 
+void metaData::foldRecordsBefore(const size_t firstRetained) { store_.foldRecordsBefore(firstRetained); }
+
 // ── Query interface ──────────────────────────────────────────────────
 
 std::vector<bool> metaData::getNullBitset(size_t recordIndex) const {
@@ -223,6 +220,7 @@ bool metaData::isEmpty() const { return totalRecords() == 0; }
 
 Result<> metaData::rotate(int percounter, const bool reopen) {
   flushCurrentEntry();
+  store_.settle();  // archiwum nie dostanie juz brakujacych wpisow
   if (percounter >= 0 && !store_.empty()) {
     std::string rotatedPath = std::format("{}.old{}", store_.path(), percounter);
     std::error_code ec;

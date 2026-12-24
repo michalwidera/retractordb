@@ -1,6 +1,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <unistd.h>
+
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -14,6 +16,7 @@
 #include "rdb/faccfs.hpp"
 #include "rdb/storage.hpp"
 #include "rdbResult.hpp"
+#include "syscallWrap.hpp"
 
 // Tests intentionally use raw byte buffers for low-level I/O API verification.
 // NOLINTBEGIN(modernize-avoid-c-arrays)
@@ -24,6 +27,54 @@ using BYTE = unsigned char;
 
 static rdb::Descriptor makeDesc(size_t size) { return {"f", static_cast<int>(size), 1, rdb::BYTE}; }
 
+// Dysk zapelnia sie w polowie rekordu (#707): najblizsze write() zapisuje g_write_short_bytes bajtow,
+// nastepne zwraca ENOSPC. g_ftruncate_fail_count najblizszych ftruncate() zwraca EIO.
+
+static thread_local size_t g_write_short_bytes = 0;
+static thread_local bool g_write_enospc_next   = false;
+static thread_local int g_ftruncate_fail_count = 0;
+static thread_local int g_ftruncate_calls      = 0;
+
+extern "C" {
+ssize_t __real_write(int fd, const void *buf, size_t count);
+int __real_ftruncate(int fd, off_t length);
+
+ssize_t __wrap_write(int fd, const void *buf, size_t count) {
+  if (g_write_enospc_next) {
+    g_write_enospc_next = false;
+    errno               = ENOSPC;
+    return -1;
+  }
+  if (g_write_short_bytes > 0) {
+    const size_t bytes  = g_write_short_bytes;
+    g_write_short_bytes = 0;
+    g_write_enospc_next = true;
+    return __real_write(fd, buf, bytes);
+  }
+  return __real_write(fd, buf, count);
+}
+
+int __wrap_ftruncate(int fd, off_t length) {
+  ++g_ftruncate_calls;
+  if (g_ftruncate_fail_count > 0) {
+    --g_ftruncate_fail_count;
+    errno = EIO;
+    return -1;
+  }
+  return __real_ftruncate(fd, length);
+}
+}
+
+RDB_WRAP_SYSCALL(ssize_t, write, (int fd, const void *buf, size_t count), (fd, buf, count));
+RDB_WRAP_SYSCALL(int, ftruncate, (int fd, off_t length), (fd, length));
+
+static std::string fileText(const std::string &path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+static const uint8_t *bytes(const char *text) { return reinterpret_cast<const uint8_t *>(text); }
+
 // --- Test fixture ---
 
 class FaccfsTest : public ::testing::Test {
@@ -33,6 +84,10 @@ class FaccfsTest : public ::testing::Test {
   const size_t AREA_SIZE                    = 10;
 
   void SetUp() override {
+    g_write_short_bytes    = 0;
+    g_write_enospc_next    = false;
+    g_ftruncate_fail_count = 0;
+    g_ftruncate_calls      = 0;
     if (std::filesystem::is_directory(sandBoxFolder)) {
       std::filesystem::remove_all(sandBoxFolder);
     }
@@ -484,6 +539,76 @@ TEST_F(FaccfsTest, storage_purge_failure_is_fatal) {
   ASSERT_RDB_ERROR(purged, rdb::Errc::IO);
   EXPECT_THAT(purged.error().message(), ::testing::ContainsRegex("storage::purge: purge of .*purge_fail_data.* failed"));
   EXPECT_EQ(s.getRecordsCount(), 1U) << "nieudany purge nie moze wyzerowac licznika nad danymi";
+}
+
+// ============================================================
+// Urwane dopisanie (#707) - uzasadnienie przy tych samych testach w test_faccposix.cpp
+// ============================================================
+
+TEST_F(FaccfsTest, failed_append_restores_length_and_next_append_is_aligned) {
+  // covers: faccfs.generic-binary-file.9~1
+  const std::string path = sandboxPath("fs_enospc");
+  rdb::genericBinaryFile gf(path, makeDesc(4));
+  ASSERT_EQ(gf.write(bytes("aaaa")), EXIT_SUCCESS);
+  EXPECT_EQ(g_ftruncate_calls, 0);
+
+  g_write_short_bytes = 3;
+  EXPECT_EQ(gf.write(bytes("bbbb")), EIO);
+  EXPECT_EQ(fileText(path), "aaaa");
+
+  ASSERT_EQ(gf.write(bytes("cccc")), EXIT_SUCCESS);
+  EXPECT_EQ(rdbtest::ok(gf.count()), 2U);
+  EXPECT_EQ(fileText(path), "aaaacccc");
+}
+
+TEST_F(FaccfsTest, failed_length_restore_blocks_writes_until_purge) {
+  // covers: faccfs.generic-binary-file.10~1
+  const std::string path = sandboxPath("fs_blocked");
+  rdb::genericBinaryFile gf(path, makeDesc(4));
+  ASSERT_EQ(gf.write(bytes("aaaa")), EXIT_SUCCESS);
+
+  g_write_short_bytes    = 3;
+  g_ftruncate_fail_count = 1;
+  EXPECT_EQ(gf.write(bytes("bbbb")), EIO);
+  ASSERT_EQ(fileText(path), "aaaabbb");
+
+  EXPECT_EQ(gf.write(bytes("cccc")), EIO);
+  EXPECT_EQ(gf.write(bytes("cccc"), 0), EIO);
+  EXPECT_EQ(fileText(path), "aaaabbb") << "odrzucony zapis nie moze ruszyc pliku";
+  std::vector<BYTE> got(4);
+  EXPECT_EQ(gf.read(got.data(), 0), EXIT_SUCCESS);
+  EXPECT_EQ(got, std::vector<BYTE>(4, 'a'));
+
+  ASSERT_EQ(gf.write(nullptr, 0), EXIT_SUCCESS);
+  EXPECT_EQ(gf.write(bytes("cccc")), EXIT_SUCCESS);
+  EXPECT_EQ(fileText(path), "cccc");
+}
+
+// Urwany koniec po sesji zabitej w polowie zapisu: akcesor przycina go przy otwarciu, tak jak warianty
+// posixowe, a gdy przyciecie sie nie uda, nie dopisuje przesunietych rekordow.
+TEST_F(FaccfsTest, unaligned_tail_is_trimmed_on_open) {
+  // covers: faccfs.generic-binary-file.8~1, storagefile.storage-fd.8~1
+  const std::string path = sandboxPath("fs_open_torn");
+  std::ofstream(path, std::ios::binary) << "aaaab";
+  LogCapture log;
+  rdb::genericBinaryFile gf(path, makeDesc(4));
+  EXPECT_EQ(fileText(path), "aaaa");
+#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_WARN
+  // Build Release wycina SPDLOG_WARN przy kompilacji.
+  EXPECT_THAT(log.text(), ::testing::HasSubstr("has 1 trailing bytes"));
+#endif
+  ASSERT_EQ(gf.write(bytes("cccc")), EXIT_SUCCESS);
+  EXPECT_EQ(fileText(path), "aaaacccc");
+}
+
+TEST_F(FaccfsTest, unaligned_tail_that_cannot_be_trimmed_blocks_writes) {
+  // covers: faccfs.generic-binary-file.10~1
+  const std::string path = sandboxPath("fs_open_blocked");
+  std::ofstream(path, std::ios::binary) << "aaaab";
+  g_ftruncate_fail_count = 1;
+  rdb::genericBinaryFile gf(path, makeDesc(4));
+  EXPECT_EQ(gf.write(bytes("cccc")), EIO);
+  EXPECT_EQ(fileText(path), "aaaab");
 }
 
 // NOLINTEND(modernize-avoid-c-arrays)

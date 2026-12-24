@@ -1265,6 +1265,42 @@ TEST_F(DataModelSlotContract, create_strips_directives_and_builds_every_stream_i
   EXPECT_RDB_ERROR(dataModel::create(broken), rdb::Errc::CorruptDescriptor, "stream 'a'");
 }
 
+// Baza indeksu logicznego jest policzona dla magazynu pustego, wiec zastany rekord przesuwalby kazde
+// siegniecie w historie zrodla i dawal NULL bez bledu (#707). Pominiete sprzatanie ma byc odmowa na obu
+// drogach do modelu; deklaracja ma rekordy zawsze i odmowa jej nie dotyczy.
+TEST_F(DataModelSlotContract, store_with_kept_records_is_refused_instead_of_computing_nulls) {
+  // covers: datamodel.data-model.19~1
+  const std::string head = "STORAGE '" + dir.string() + "'\nDECLARE v INTEGER STREAM src, 1 TEXTFILE '" +
+                           (dir / "input.txt").string() + "'\nSELECT src[0] STREAM live FROM src\n";
+  const auto load = [&head](qTree &tree, const std::string &select) {
+    ASSERT_EQ(parsePlanText(tree, head + select).status, "OK");
+    ASSERT_EQ(compiler(tree).compile(), "OK");
+  };
+  const std::string select = "SELECT src[0] STREAM kept FROM src>1\n";
+  std::ofstream(dir / "kept", std::ios::binary) << std::string(12, '\1');
+
+  qTree started;
+  load(started, select);
+  EXPECT_RDB_ERROR(dataModel::create(started), rdb::Errc::IO, "stream 'kept': its store already holds 3 record(s)");
+
+  std::filesystem::remove(dir / "live");
+  qTree running;
+  load(running, "");
+  const auto live = rdbtest::ok(dataModel::create(running));
+  qTree imported;
+  load(imported, select);
+  std::vector<std::string> added;
+  for (const auto &q : imported)
+    if (!q.isCompilerDirective() && !running.exists(q.id)) added.push_back(q.id);
+  for (const auto &q : imported)
+    if (std::ranges::contains(added, q.id)) running.push_back(q);
+  EXPECT_THAT(live->addQueriesToModel(added), testing::HasSubstr("stream 'kept': its store already holds 3 record(s)"));
+  EXPECT_FALSE(live->qSet.contains("kept"));
+
+  std::filesystem::remove(dir / "kept");
+  EXPECT_EQ(live->addQueriesToModel(added), "");
+}
+
 // Slot liczy wylacznie wezly z maski. Wezly obliczane ida w porzadku planu (b czyta rekord a
 // z tego samego slotu), czytajac biezacy rekord zrodla; zrodlo przesuwa sie dopiero na koncu.
 TEST_F(DataModelSlotContract, processRows_computes_due_nodes_in_plan_order_before_advancing_sources) {

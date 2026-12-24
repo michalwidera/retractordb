@@ -466,3 +466,14 @@ TEST_F(ClientContract, responseQueueGone_is_true_only_without_the_queue_object) 
     EXPECT_TRUE(client.responseQueueGone());
   }
 }
+
+// #707: `-s X -k -m N` odroznia tym serwer zamkniety od milczacego.
+TEST_F(ClientContract, serverGone_is_true_only_without_the_command_queue) {
+  // covers: ipcclient.ipc-client.14~1
+  const IpcClient client(1, 1, serverName);
+  EXPECT_TRUE(client.serverGone());
+  const auto queue = ipc::security::createQueue(names.queryQueue, 1, ipc::kQueryQueueMaxMessageSize);
+  EXPECT_FALSE(client.serverGone());
+  EXPECT_TRUE(ipc::security::removeOwned(names.queryQueue));
+  EXPECT_TRUE(client.serverGone());
+}

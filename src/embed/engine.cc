@@ -157,6 +157,7 @@ Result<> Engine::compile(const std::string_view rql, const bool untilEof) {
   if (!(temporaryDir_ && defaultDir)) RDB_TRY(checkOffline(offline_));
   if (Refusal refusal = checkStorageDirectory(plan->tree, storageDir_); !refusal.message.empty())
     return fail(std::move(refusal));
+  if (Refusal refusal = checkFileOwners(plan->tree, storageDir_); !refusal.message.empty()) return fail(std::move(refusal));
   if (Refusal refusal = checkDeclaredSources(plan->tree); !refusal.message.empty()) return fail(std::move(refusal));
   if (Refusal refusal = checkOutputFilesOpenable(plan->tree, storageDir_); !refusal.message.empty())
     return fail(std::move(refusal));
@@ -197,7 +198,7 @@ Result<> Engine::compile(const std::string_view rql, const bool untilEof) {
 
   // Artefakty poprzedniego przebiegu, jak przed startem uslugi i przed `xqry --reset`: magazyn
   // SELECT-a zastany na dysku liczylby dalej od starych rekordow.
-  dropStalePlanArtifacts(plan->tree);
+  RDB_TRY(dropStalePlanArtifacts(plan->tree));
 
   // Jak `xretractor -u`: brak zawijania musi wejsc do modelu PRZED jego budowa, bo isOneShot trafia
   // do fabryki akcesorow w konstruktorze streamInstance. Deklaracja LOOP zostaje zawijana (#659).

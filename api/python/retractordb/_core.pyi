@@ -120,6 +120,11 @@ class Storage:
 
     A negative index counts from the end, which is how C++ ``revRead()`` is
     spelled here.
+
+    A ``file_name`` ending in ``.old<N>`` opens that rotation archive. When the
+    null index describes a different number of records than the data file holds,
+    opening emits a ``UserWarning`` with both numbers: a null field may then read
+    as an ordinary value.
     """
 
     def __init__(

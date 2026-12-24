@@ -7,6 +7,7 @@
 #include "faccposix.hpp"
 #include "faccposixshd.hpp"
 #include "retention.hpp"
+#include "storageRotation.hpp"
 
 /// @brief Klasa groupFile udostępnia magazyn rekordów podzielony na segmenty zgodnie z polityką retencji.
 ///
@@ -26,7 +27,10 @@
 /// - [fagrp.group-file.11~1] obsługiwać purge wywołane przez write(nullptr, ..., 0), resetując stan obiektu i odtwarzając pusty segment gotowy do dalszego zapisu,
 /// - [fagrp.group-file.12~1] przy tworzeniu obiektu odtwarzać stan grupy na podstawie istniejących plików segmentów, wybierając
 ///   spójny końcowy fragment sekwencji ograniczony dodatnim limitem retention_.segments i rekonstruując removedSegments_,
-/// - [fagrp.group-file.13~1] przy odtwarzaniu stanu pozostawiać bez zmian pliki segmentów pominięte przy wyborze tego fragmentu.
+/// - [fagrp.group-file.13~1] przy odtwarzaniu stanu pozostawiać bez zmian pliki segmentów pominięte przy wyborze tego fragmentu,
+/// - [fagrp.group-file.14~1] zwracać przez firstRetained() indeks pierwszego rekordu najstarszego zachowanego segmentu,
+/// - [fagrp.group-file.15~1] dla numeru archiwum innego niż kLiveFile odtwarzać grupę z segmentów `<nazwa>_segment_<n>.old<archive>` tylko do odczytu; brak takich segmentów zgłaszać przez initializationError() bez tworzenia plików, a każdy zapis i purge odrzucać z EROFS,
+/// - [fagrp.group-file.16~1] przez discard() i purge usuwać razem z cieniami wszystkie segmenty grupy, także pominięte przy odtwarzaniu stanu.
 ///
 /// @note Klasa zarządza segmentacją i retencją, ale nie interpretuje zawartości rekordów ani semantyki null.
 /// @note Pozycje wskazujące rekordy należące do już usuniętych segmentów są traktowane jako niedostępne do odczytu i aktualizacji.
@@ -43,6 +47,7 @@ class groupFile : public FileInterface {
   retention_t retention_{.segments = 0, .capacity = 0};
 
   std::vector<std::unique_ptr<T>> vec_;
+  std::vector<size_t> skippedSegments_;  // istnieja na dysku, ale nie weszly do grupy przy odtwarzaniu stanu
 
   size_t writeCount_     = 0;
   size_t currentSegment_ = 0;
@@ -50,6 +55,7 @@ class groupFile : public FileInterface {
   size_t removedSegments_ = 0;
 
   int percounter_;
+  int archive_;
   // Tylko bez retencji: segment `<nazwa>_segment_N` to nazwa zlozona przez silnik, nie REF wolajacego (#374).
   bool followFinalLink_;
   std::string initializationError_;
@@ -57,7 +63,7 @@ class groupFile : public FileInterface {
 
  public:
   groupFile(std::string_view fileName, const Descriptor &descriptor, const retention_t &retention, int percounter,
-            bool followFinalLink = false);
+            bool followFinalLink = false, int archive = kLiveFile);
   ~groupFile() override;
 
   using FileInterface::read;
@@ -68,6 +74,7 @@ class groupFile : public FileInterface {
   // NOLINTBEGIN(portability-template-virtual-member-function)
   ssize_t write(const uint8_t *ptrData, const std::vector<bool> &nullBitset, size_t position) override;
   ssize_t read(uint8_t *ptrData, std::vector<bool> &nullBitset, size_t position) override;
+  void discard() override;
   ssize_t purge();
 
   auto name() -> std::string & override;
@@ -75,6 +82,7 @@ class groupFile : public FileInterface {
   [[nodiscard]] const std::string &initializationError() const override { return initializationError_; }
   [[nodiscard]] int initializationErrno() const override { return initializationErrno_; }
   [[nodiscard]] bool hasShadow() const override { return !vec_.empty() && vec_.front()->hasShadow(); }
+  [[nodiscard]] size_t firstRetained() const override { return removedSegments_ * retention_.capacity; }
   // NOLINTEND(portability-template-virtual-member-function)
 };
 

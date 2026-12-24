@@ -5,16 +5,24 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <iterator>
 #include <limits>
+#include <map>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "rdb/descriptor.hpp"
 #include "rdb/faccfs.hpp"
 #include "rdb/faccposix.hpp"
 #include "rdb/fainterface.hpp"
+#include "rdb/memoryStore.hpp"
 #include "rdb/payload.hpp"
 #include "rdb/storage.hpp"
 #include "rdbResult.hpp"
@@ -178,7 +186,7 @@ TEST(xrdb, test_storage) {
 // plik .meta, bo appendEntry() otwiera plik trybem ios::app.
 // ---------------------------------------------------------------------------
 TEST(xrdb, test_storage_disposal_removes_all_files) {
-  // covers: storage.storage.2~1
+  // covers: storage.storage.2~2
   const std::string qryId = "disposal-fstream";
   auto desc               = makeDesc(AREA_SIZE);
 
@@ -199,6 +207,57 @@ TEST(xrdb, test_storage_disposal_removes_all_files) {
   EXPECT_FALSE(std::filesystem::exists(qryId));
   EXPECT_FALSE(std::filesystem::exists(qryId + ".desc"));
   EXPECT_FALSE(std::filesystem::exists(qryId + ".meta"));
+}
+
+// Cien i segmenty retencji naleza do magazynu tak samo jak plik danych. Do 0.1.16 zostawaly po `quitdrop`: cien
+// nadpisywal rekordy nowej bazy o tej samej nazwie, a segmenty wracaly do niej razem z danymi (#707).
+TEST(xrdb, disposable_storage_leaves_no_file_of_any_type) {
+  // covers: storage.storage.2~2, fagrp.group-file.16~1, fainterface.file-interface.9~1
+  namespace fs       = std::filesystem;
+  const fs::path dir = "disposable_storage";
+  const auto field   = rdb::Descriptor("a", 4, 1, rdb::INTEGER);
+
+  const auto use = [&](const std::string &type, const rdb::Descriptor &descriptor, const bool disposable) {
+    SCOPED_TRACE(type + (descriptor == field && descriptor.size() == field.size() ? "" : " RETENTION"));
+    rdb::Descriptor schema = descriptor + rdb::Descriptor(type, 0, 0, rdb::TYPE);
+    auto owner             = rdbtest::ok(rdb::storage::create("o", "o", dir.string()));
+    rdb::storage &s        = *owner;
+    ASSERT_RDB_OK(s.attachDescriptor(&schema));
+    EXPECT_EQ(s.getRecordsCount(), 0U) << "rekordy poprzedniej bazy";
+    s.setDisposable(disposable);
+    for (int value = 1; value <= 5; ++value) {
+      s.getPayload()->setItem(0, value);
+      ASSERT_EQ(rdbtest::ok(s.write()), rdb::WriteStatus::Ok);
+    }
+    ASSERT_EQ(rdbtest::ok(s.read(4)), rdb::ReadStatus::Ok);
+    EXPECT_EQ(std::any_cast<int>(s.getPayload()->getItem(0).value()), 5) << "wartosc z cienia poprzedniej bazy";
+    s.getPayload()->setItem(0, 9);
+    ASSERT_EQ(rdbtest::ok(s.write(4)), rdb::WriteStatus::Ok);
+  };
+  const auto left = [&dir] {
+    std::set<std::string> names;
+    for (const auto &entry : fs::directory_iterator(dir))
+      names.insert(entry.path().filename().string());
+    return names;
+  };
+
+  for (const std::string type : {"DEFAULT", "DIRECT", "POSIX", "POSIXSHD", "GENERIC", "MEMORY"}) {
+    for (const bool retention : {false, true}) {
+      if (retention && type != "DEFAULT" && type != "DIRECT") continue;
+      fs::remove_all(dir);
+      fs::create_directory(dir);
+      // Pliki o podobnych nazwach nie naleza do tego magazynu.
+      const std::set<std::string> foreign = {"o_segment_x", "oo", "oo_segment_0", retention ? "o.old1" : "o_segment_7"};
+      for (const auto &name : foreign)
+        std::ofstream(dir / name) << "obcy";
+      const auto descriptor = retention ? field + rdb::Descriptor("", 3, 2, rdb::RETENTION) : field;
+      use(type, descriptor, true);
+      EXPECT_EQ(left(), foreign) << type << " retention=" << retention;
+      use(type, descriptor, true);
+      EXPECT_EQ(left(), foreign) << type << " retention=" << retention << ", druga baza";
+    }
+  }
+  fs::remove_all(dir);
 }
 
 TEST(crdb, genericBinaryFile_byte) {
@@ -651,7 +710,7 @@ TEST(xrdb, storage_setSamplingInterval_propagates_to_meta) {
 // Rotacja zamyka dane, indeks i oba cienie w tej samej sesji, bez detekcji gap.
 // Korekta rekordu 0 sprawdza niepusty cien, a ponowny odczyt archiwum - jego NULL-e.
 TEST(xrdb, storage_rotates_data_and_null_indexes_on_shutdown) {
-  // covers: metadata.meta-data.14~1, storage.storage.7~1, storage.storage.12~1, storageshadow.storage-shadow.1~1
+  // covers: metadata.meta-data.14~1, storage.storage.7~1, storage.storage.12~2, storageshadow.storage-shadow.1~1
   // covers: storageshadow.storage-shadow.8~1
   const auto desc = rdb::Descriptor("v", 4, 1, rdb::INTEGER);
   for (const std::string type : {"DIRECT", "DEFAULT", "POSIX", "POSIXSHD", "GENERIC"}) {
@@ -716,6 +775,59 @@ TEST(xrdb, storage_rotates_data_and_null_indexes_on_shutdown) {
 
 // When data and meta counts match (no rotation), configureGapDetection must NOT
 // rotate the meta index - existing records remain accessible.
+// Uklad NULL zmienia sie co rekord, wiec bez przycinania indeks mialby tyle wpisow, ile zapisano rekordow - takze
+// tych, ktorych magazyn juz nie trzyma (#707). Granica ma zalezec od liczby rekordow zachowanych, nie zapisanych.
+TEST(xrdb, null_index_size_follows_the_retained_records) {
+  // covers: storage.storage.13~1, metadata.meta-data.22~1
+  constexpr int written          = 5000;
+  constexpr uintmax_t entryBytes = sizeof(uint8_t) + (2 * sizeof(size_t)) + 1;
+  constexpr uintmax_t sizeLimit  = 200 * entryBytes;
+  const auto root                = std::filesystem::temp_directory_path() / "test_rdb_null_index_size";
+  const auto isNull              = [](const int record) { return record % 2 == 1; };
+
+  for (const std::string type : {"DEFAULT", "DIRECT", "MEMORY"}) {
+    SCOPED_TRACE(type);
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    const bool inMemory = type == "MEMORY";
+    const int retained  = inMemory ? 8 : 30;
+    auto descriptor     = rdb::Descriptor("a", 4, 1, rdb::INTEGER) + rdb::Descriptor(type, 0, 0, rdb::TYPE) +
+                      (inMemory ? rdb::Descriptor("retention-mem", retained, 1, rdb::RETMEMORY)
+                                : rdb::Descriptor("retention", 3, 10, rdb::RETENTION));
+
+    const auto expectRetained = [&](rdb::storage &stream) {
+      ASSERT_EQ(stream.getRecordsCount(), written);
+      for (int back = 0; back < retained; ++back) {
+        const int record = written - 1 - back;
+        ASSERT_EQ(rdbtest::ok(stream.revRead(back)), rdb::ReadStatus::Ok) << record;
+        ASSERT_EQ(stream.getPayload()->getNullBitset().front(), isNull(record)) << record;
+      }
+    };
+    {
+      auto owner           = rdbtest::ok(rdb::storage::create("bounded", "bounded", root.string(), type));
+      rdb::storage &stream = *owner;
+      ASSERT_RDB_OK(stream.attachDescriptor(&descriptor));
+      uintmax_t largest = 0;
+      for (int record = 0; record < written; ++record) {
+        std::vector<bool> nulls(descriptor.size(), false);
+        nulls.front() = isNull(record);
+        stream.getPayload()->setItem(0, record);
+        stream.getPayload()->setNullBitset(nulls);
+        ASSERT_EQ(rdbtest::ok(stream.write()), rdb::WriteStatus::Ok);
+        largest = std::max(largest, std::filesystem::file_size(root / "bounded.meta"));
+      }
+      EXPECT_LT(largest, sizeLimit);
+      expectRetained(stream);
+    }
+    if (!inMemory) {
+      auto reopened = rdbtest::ok(rdb::storage::create("bounded", "bounded", root.string(), type));
+      ASSERT_RDB_OK(reopened->attachDescriptor());
+      expectRetained(*reopened);
+    }
+  }
+  std::filesystem::remove_all(root);
+}
+
 TEST(xrdb, storage_no_rotation_when_counts_match) {
   const std::string qryID2    = "ut-no-rotation";
   const std::string dataFile2 = "ut-no-rotation.bin";
@@ -790,7 +902,7 @@ TEST(xrdb, startup_gap_uses_the_data_file_age_and_survives_reopen) {
 }
 
 TEST(xrdb, empty_data_file_discards_orphaned_metadata_before_the_first_write) {
-  // covers: storage.storage.12~1
+  // covers: storage.storage.12~2
   const std::filesystem::path root = "ut-orphaned-meta";
   std::filesystem::remove_all(root);
   std::filesystem::create_directory(root);
@@ -878,7 +990,7 @@ struct RefScene {
 
 // Odczyt zewnetrznego zrodla dziala jak dotad, ale `rox` nie usuwa pliku, ktorego instancja nie posiada.
 TEST(xrdb, storage_ref_outside_store_reads_but_is_not_removed) {
-  // covers: storage.storage.2~1
+  // covers: storage.storage.2~2
   RefScene scene;
   const std::string source = scene.outside + "/source.txt";
   std::ofstream(source) << "1\n2\n";
@@ -1046,6 +1158,12 @@ TEST(xrdb, storage_data_file_symlink_is_refused) {
 TEST(xrdb, storage_generic_symlink_is_not_written) {
   LinkScene scene;
   scene.link(scene.stream);
+  {
+    // Indeks zgodny z dwoma rekordami celu dowiazania: inaczej zapis zatrzymalaby juz blokada niezgodnego indeksu (#707).
+    rdb::metaData index(scene.plan, (std::filesystem::path(scene.store) / (scene.stream + ".meta")).string());
+    index.onRecordAppended(std::vector<bool>(scene.plan.size(), false));
+    index.onRecordAppended(std::vector<bool>(scene.plan.size(), false));
+  }
   auto sOwner     = rdbtest::ok(rdb::storage::create(scene.stream, scene.stream, scene.store, "GENERIC", false, false, -1));
   rdb::storage &s = *sOwner;
   ASSERT_RDB_OK(s.attachDescriptor(&scene.plan));
@@ -1153,6 +1271,171 @@ TEST(xrdb, declared_source_open_failure_is_io_with_the_original_errno) {
     }
   }
   std::filesystem::remove_all(root);
+}
+
+// Indeks i dane rozeszly sie poza silnikiem (#707). Magazyn otwiera sie do odczytu i podaje obie liczby, a zapis czeka na
+// purge: dopisany rekord dostalby wzorzec NULL innego rekordu.
+TEST(xrdb, index_that_disagrees_with_the_data_blocks_writes_until_purge) {
+  // covers: storage.storage.14~1
+  const std::filesystem::path root = "ut-index-mismatch";
+  const rdb::Descriptor descriptor("v", 4, 1, rdb::INTEGER);
+  const auto meta = root / "result.meta";
+  const auto data = root / "result";
+
+  struct Case {
+    std::string name;
+    std::function<void()> damage;
+    size_t records;
+    size_t described;
+  };
+  // Trzy rekordy: 0, NULL, 2 - trzy wpisy indeksu.
+  constexpr uintmax_t entryBytes = sizeof(uint8_t) + (2 * sizeof(size_t)) + 1;
+  const std::vector<Case> cases{
+      {"no index", [&] { std::filesystem::remove(meta); }, 3, 0},
+      {"empty index", [&] { std::filesystem::resize_file(meta, 0); }, 3, 0},
+      {"index cut by one entry", [&] { std::filesystem::resize_file(meta, std::filesystem::file_size(meta) - entryBytes); }, 3,
+       2},
+      {"data cut by one record", [&] { std::filesystem::resize_file(data, 8); }, 2, 3},
+      {"data emptied", [&] { std::filesystem::resize_file(data, 0); }, 0, 3},
+  };
+  for (const std::string type : {"DEFAULT", "DIRECT", "POSIX", "POSIXSHD", "GENERIC"})
+    for (const auto &broken : cases) {
+      SCOPED_TRACE(type + ": " + broken.name);
+      std::filesystem::remove_all(root);
+      std::filesystem::create_directory(root);
+      const auto open = [&] { return rdbtest::ok(rdb::storage::create("result", "result", root.string(), type)); };
+      {
+        auto stream = open();
+        ASSERT_RDB_OK(stream->attachDescriptor(&descriptor));
+        for (int record = 0; record < 3; ++record) {
+          stream->getPayload()->setItem(0,
+                                        record == 1 ? std::optional<std::any>{std::nullopt} : std::optional<std::any>{record});
+          ASSERT_EQ(rdbtest::ok(stream->write()), rdb::WriteStatus::Ok);
+        }
+        EXPECT_EQ(stream->indexWarning(), "");
+      }
+      {
+        auto intact = open();
+        ASSERT_RDB_OK(intact->attachDescriptor());
+        EXPECT_EQ(intact->indexWarning(), "");
+      }
+      broken.damage();
+      {
+        auto stream = open();
+        ASSERT_RDB_OK(stream->attachDescriptor());
+        EXPECT_EQ(stream->getRecordsCount(), broken.records);
+        const std::string warning = stream->indexWarning();
+        EXPECT_NE(warning.find(std::to_string(broken.records) + " record(s)"), std::string::npos) << warning;
+        EXPECT_NE(warning.find("describes " + std::to_string(broken.described)), std::string::npos) << warning;
+        if (broken.records > 0) EXPECT_EQ(rdbtest::ok(stream->read(0)), rdb::ReadStatus::Ok);
+        EXPECT_RDB_ERROR(stream->write(), rdb::Errc::Config);
+        EXPECT_RDB_ERROR(stream->write(0), rdb::Errc::Config);
+        EXPECT_EQ(std::filesystem::file_size(data), broken.records * 4);
+
+        ASSERT_RDB_OK(stream->purge());
+        EXPECT_EQ(stream->indexWarning(), "");
+        stream->getPayload()->setItem(0, 7);
+        EXPECT_EQ(rdbtest::ok(stream->write()), rdb::WriteStatus::Ok);
+      }
+      auto reopened = open();
+      ASSERT_RDB_OK(reopened->attachDescriptor());
+      EXPECT_EQ(reopened->getRecordsCount(), 1U);
+      EXPECT_EQ(reopened->indexWarning(), "");
+    }
+  std::filesystem::remove_all(root);
+}
+
+// Strumien MEMORY zostawia na dysku sam indeks. Otwarcie bez planu nie moze go skasowac ani ostrzegac o braku danych (#707).
+TEST(xrdb, index_of_a_finished_memory_stream_survives_reading) {
+  // covers: storage.storage.12~2, storage.storage.14~1
+  const std::filesystem::path root = "ut-memory-index";
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directory(root);
+  const auto descriptor = rdb::Descriptor("v", 4, 1, rdb::INTEGER) + rdb::Descriptor("MEMORY", 0, 0, rdb::TYPE);
+  const auto meta       = root / "ring.meta";
+  rdb::MemoryStore finished;
+  {
+    auto stream = rdbtest::ok(rdb::storage::create("ring", "ring", root.string(), "MEMORY", false, false, -1, &finished));
+    ASSERT_RDB_OK(stream->attachDescriptor(&descriptor));
+    stream->getPayload()->setItem(0, 5);
+    ASSERT_EQ(rdbtest::ok(stream->write()), rdb::WriteStatus::Ok);
+  }
+  const auto bytes = std::filesystem::file_size(meta);
+  {
+    rdb::MemoryStore empty;
+    auto stream = rdbtest::ok(rdb::storage::create("ring", "ring", root.string(), "MEMORY", false, false, -1, &empty));
+    ASSERT_RDB_OK(stream->attachDescriptor());
+    EXPECT_EQ(stream->getRecordsCount(), 0U);
+    EXPECT_FALSE(stream->isMetaIndexEmpty());
+    EXPECT_EQ(stream->indexWarning(), "");
+    EXPECT_RDB_ERROR(stream->write(), rdb::Errc::Config);
+    EXPECT_EQ(std::filesystem::file_size(meta), bytes);
+    ASSERT_RDB_OK(stream->purge());
+    EXPECT_EQ(rdbtest::ok(stream->write()), rdb::WriteStatus::Ok);
+  }
+  std::filesystem::remove_all(root);
+}
+
+// Archiwum czyta sie na miejscu, z NULL-ami i nadpisaniami swojej sesji, i nie zmienia zadnego pliku (#707).
+TEST(xrdb, rotation_archive_opens_read_only_in_place) {
+  // covers: storage.storage.15~1
+  const rdb::Descriptor plain("v", 4, 1, rdb::INTEGER);
+  const auto retained = plain + rdb::Descriptor("retention", 2, 2, rdb::RETENTION);
+  for (const auto &[type, descriptor] : std::vector<std::pair<std::string, rdb::Descriptor>>{{"DEFAULT", plain},
+                                                                                             {"DIRECT", plain},
+                                                                                             {"POSIX", plain},
+                                                                                             {"POSIXSHD", plain},
+                                                                                             {"GENERIC", plain},
+                                                                                             {"DEFAULT", retained},
+                                                                                             {"DIRECT", retained}}) {
+    SCOPED_TRACE(type + (descriptor == plain ? "" : " RETENTION"));
+    const std::filesystem::path root = "ut-archive";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directory(root);
+    for (int session = 0; session < 2; ++session) {
+      auto stream = rdbtest::ok(rdb::storage::create("result", "result", root.string(), type, false, false, session));
+      ASSERT_RDB_OK(stream->attachDescriptor(&descriptor));
+      for (int record = 0; record < 6; ++record) {
+        stream->getPayload()->setItem(0, record == 4 ? std::optional<std::any>{std::nullopt} : std::optional<std::any>{record});
+        ASSERT_EQ(rdbtest::ok(stream->write()), rdb::WriteStatus::Ok);
+      }
+      stream->getPayload()->setItem(0, 100 + session);
+      ASSERT_EQ(rdbtest::ok(stream->write(5)), rdb::WriteStatus::Ok);
+    }
+    const auto snapshot = [&] {
+      std::map<std::string, std::string> files;
+      for (const auto &entry : std::filesystem::directory_iterator(root)) {
+        std::ifstream input(entry.path(), std::ios::binary);
+        files[entry.path().filename().string()] = std::string(std::istreambuf_iterator<char>(input), {});
+      }
+      return files;
+    };
+    const auto before = snapshot();
+    const auto open   = [&](const std::string &name, const int number) {
+      return rdbtest::ok(rdb::storage::openArchive(name, name, number, root.string(), type));
+    };
+    for (int session = 0; session < 2; ++session) {
+      auto archive = open("result", session);
+      ASSERT_RDB_OK(archive->attachDescriptor());
+      EXPECT_TRUE(archive->isArchive());
+      EXPECT_EQ(archive->indexWarning(), "");
+      EXPECT_EQ(archive->metaIndexFile(), (root / "result.meta.old").string() + std::to_string(session));
+      ASSERT_EQ(archive->getRecordsCount(), 6U);
+      ASSERT_EQ(rdbtest::ok(archive->read(4)), rdb::ReadStatus::Ok);
+      EXPECT_TRUE(archive->getPayload()->getNullBitset().front());
+      ASSERT_EQ(rdbtest::ok(archive->read(5)), rdb::ReadStatus::Ok);
+      EXPECT_FALSE(archive->getPayload()->getNullBitset().front());
+      EXPECT_EQ(std::any_cast<int>(archive->getPayload()->getItem(0).value()), 100 + session);
+      EXPECT_RDB_ERROR(archive->write(), rdb::Errc::Config);
+      EXPECT_RDB_ERROR(archive->write(5), rdb::Errc::Config);
+      EXPECT_RDB_ERROR(archive->purge(), rdb::Errc::Config);
+      archive->setDisposable(true);
+    }
+    EXPECT_FALSE(open("result", 2)->attachDescriptor().has_value());
+    EXPECT_FALSE(open("other", 0)->attachDescriptor(&descriptor).has_value());  // bez .desc, wiec bez zapisu nowego
+    EXPECT_EQ(snapshot(), before);
+    std::filesystem::remove_all(root);
+  }
 }
 
 // NOLINTEND(modernize-avoid-c-arrays,bugprone-unchecked-optional-access)

@@ -1,0 +1,7 @@
+# Strumien z nowym wierszem co 20 ms: dwa rekordy dla `-m 2` dochodza dlugo przed koncem zastoju klienta.
+
+STORAGE 'temp'
+
+DECLARE a INTEGER STREAM src, 1/50 TEXTFILE 'data.txt'
+
+SELECT a STREAM num FROM src

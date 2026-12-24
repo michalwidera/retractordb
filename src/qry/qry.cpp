@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <spdlog/spdlog.h>
+#include <boost/interprocess/exceptions.hpp>
 #include <boost/system/system_error.hpp>
 
 #include "constants.hpp"
@@ -272,6 +273,8 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
   // zwyklym epilogiem, wiec awaria formatera konczyla sie jak pusty strumien (noData), a po
   // czesci elementow -- sukcesem (#285).
   bool loopFailed = false;
+  // Wynik `kill` po wyczerpaniu limitu elementow (-s X -k -m N).
+  selectResult killVerdict = selectResult::ok;
   // Czy w oknie gnuplota sa wiersze, ktorych zaden kadr jeszcze nie pokazal.
   bool gnuplotFramePending = false;
   auto lastGnuplotFrame    = std::chrono::steady_clock::now();
@@ -343,7 +346,7 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
       // odbior. Opoznienie budzika po N-tym rekordzie nie moze zmienic sukcesu w blad ciszy.
       if (transport_->done) break;
       if (elemLimitCnt == 1) {
-        if (vm.contains("kill")) netClient("kill", "");
+        if (vm.contains("kill")) killVerdict = killAfterLimit();
         break;
       }
       // Po snie wracamy najpierw do kolejki: mogl juz nadejsc rekord albo znacznik konca.
@@ -400,6 +403,28 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
   if (serverWentSilent) {
     SPDLOG_ERROR("stream '{}' went silent for {} ms after {} element(s)", input, serverNoDataTimeoutMs_, rendered);
     return silenceVerdict();
+  }
+  return killVerdict;
+}
+
+selectResult qry::kill() {
+  const auto reason = netClient("kill", "").get_optional<std::string>("error.response");
+  if (!reason) return selectResult::ok;
+  SPDLOG_ERROR("server did not confirm the 'kill' command: {}", *reason);
+  return selectResult::serverNoResponse;
+}
+
+// Zamowione dane juz doszly, wiec serwer, ktorego nie ma, to spelnione `-k`, a nie awaria klienta: do 0.1.16
+// wyjatek o braku obiektow IPC wychodzil stad jako renderFailed (#707). Serwer w trakcie zamykania nie odbiera
+// juz komend, ale jego obiekty jeszcze stoja, wiec po braku odpowiedzi trzeba sprawdzic je drugi raz.
+selectResult qry::killAfterLimit() {
+  try {
+    const selectResult verdict = kill();
+    if (verdict == selectResult::ok || !transport_->serverGone()) return verdict;
+    SPDLOG_WARN("server finished without answering 'kill'");
+  } catch (const boost::interprocess::interprocess_exception &e) {
+    if (e.get_error_code() != boost::interprocess::not_found_error) throw;
+    SPDLOG_WARN("server had finished before 'kill' was sent: {}", e.what());
   }
   return selectResult::ok;
 }

@@ -9,11 +9,18 @@
 
 namespace rdb {
 
-storageShadow::storageShadow(const Descriptor &descriptor, const std::string &metaFilePath)
-    : metaData(descriptor, metaFilePath),
+storageShadow::storageShadow(const Descriptor &descriptor, const std::string &metaFilePath, const bool readOnly)
+    : metaData(descriptor, metaFilePath, readOnly),
       shadow_(descriptor, metaFilePath) {
   shadow_.load();
-  if (storageShadow::initializationError()) abandonFile();
+  if (readOnly || storageShadow::initializationError()) storageShadow::abandonFile();
+}
+
+storageShadow::~storageShadow() { shadow_.settle(); }
+
+void storageShadow::abandonFile() {
+  metaData::abandonFile();
+  shadow_.abandon();
 }
 
 Result<> storageShadow::onRecordModified(size_t recordIndex, const std::vector<bool> &nullBitset) {

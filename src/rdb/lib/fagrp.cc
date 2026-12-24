@@ -13,6 +13,7 @@
 #include <ranges>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace rdb {
 
@@ -45,18 +46,20 @@ groupFile<T>::groupFile(const std::string_view fileName,  //
                         const Descriptor &descriptor,     //
                         const retention_t &retention,     //
                         int percounter,                   //
-                        const bool followFinalLink)       //
+                        const bool followFinalLink,       //
+                        const int archive)                //
     : filename_(std::string(fileName)),
       descriptor_(descriptor),
       recordSize_(static_cast<ssize_t>(descriptor.getSizeInBytes())),
       retention_(retention),
       percounter_(percounter),
+      archive_(archive),
       followFinalLink_(followFinalLink && retention.noRetention()) {
   writeCount_      = 0;
   currentFilename_ = filename_ + "_segment_" + std::to_string(currentSegment_);
 
   if (retention.noRetention()) {
-    vec_.push_back(std::make_unique<T>(name(), descriptor_, percounter_, followFinalLink_));
+    vec_.push_back(std::make_unique<T>(filename_, descriptor_, percounter_, followFinalLink_, archive_));
     initializationError_ = vec_.back()->initializationError();
     initializationErrno_ = vec_.back()->initializationErrno();
   } else {
@@ -69,7 +72,12 @@ groupFile<T>::groupFile(const std::string_view fileName,  //
     std::error_code listError;
     if (!listError) {
       for (std::filesystem::directory_iterator it(directory, listError), end; !listError && it != end; it.increment(listError)) {
-        const auto filenameEx = it->path().filename().string();
+        auto filenameEx = it->path().filename().string();
+        if (archive_ >= 0) {
+          auto archived = parseArchiveName(filenameEx);
+          if (!archived || archived->number != archive_) continue;
+          filenameEx = std::move(archived->file);
+        }
         if (const auto segIdx = parseSegmentIndex(filenameEx, groupName); segIdx.has_value()) {
           existingSegments.push_back(*segIdx);
         }
@@ -79,6 +87,12 @@ groupFile<T>::groupFile(const std::string_view fileName,  //
       initializationErrno_ = listError.value();
       initializationError_ =
           fmt::format("groupFile: cannot list segments of '{}' in '{}': {}", filename_, directory.string(), listError.message());
+      return;
+    }
+
+    if (existingSegments.empty() && archive_ >= 0) {
+      initializationErrno_ = ENOENT;
+      initializationError_ = fmt::format("groupFile: no retention segments of archive '{}'", archiveName(filename_, archive_));
       return;
     }
 
@@ -107,12 +121,14 @@ groupFile<T>::groupFile(const std::string_view fileName,  //
       restoredSegments.erase(restoredSegments.begin(),
                              restoredSegments.begin() + (restoredSegments.size() - retention_.segments));
     }
+    skippedSegments_.assign(existingSegments.begin(),
+                            existingSegments.end() - static_cast<std::ptrdiff_t>(restoredSegments.size()));
 
     removedSegments_ = restoredSegments.front();
     for (const auto i : restoredSegments) {
       currentSegment_  = i;
       currentFilename_ = filename_ + "_segment_" + std::to_string(currentSegment_);
-      vec_.push_back(std::make_unique<T>(name(), descriptor_, percounter_, followFinalLink_));
+      vec_.push_back(std::make_unique<T>(currentFilename_, descriptor_, percounter_, followFinalLink_, archive_));
       if (!vec_.back()->initializationError().empty()) {
         initializationError_ = vec_.back()->initializationError();
         initializationErrno_ = vec_.back()->initializationErrno();
@@ -139,6 +155,7 @@ groupFile<T>::~groupFile() = default;
 
 template <typename T>
 auto groupFile<T>::name() -> std::string & {
+  if (archive_ >= 0 && !vec_.empty()) return vec_.back()->name();
   if (retention_.noRetention()) {
     // pottenially consider change filename storage file here.
     return filename_;
@@ -147,12 +164,23 @@ auto groupFile<T>::name() -> std::string & {
 }
 
 template <typename T>
-ssize_t groupFile<T>::purge() {
-  // discard(), a nie purge segmentu: pliki grupy znikaja razem z segmentami i nie sa archiwum
-  // do rotacji. Purge segmentu tylko oproznia plik, wiec destruktor zrobilby z niego .old<N>.
+void groupFile<T>::discard() {
   for (auto &v : vec_) {
     v->discard();
   }
+  // Pominiety segment jest otwierany tylko po to, zeby usunac go razem z cieniem. Zostawiony bylby po tej grupie
+  // najnowszym segmentem nastepnej: wracalyby z nim stare rekordy, a nowe bylyby niewidoczne (#707).
+  for (const auto i : skippedSegments_) {
+    T(filename_ + "_segment_" + std::to_string(i), descriptor_, percounter_, followFinalLink_, archive_).discard();
+  }
+  skippedSegments_.clear();
+}
+
+template <typename T>
+ssize_t groupFile<T>::purge() {
+  // discard(), a nie purge segmentu: pliki grupy znikaja razem z segmentami i nie sa archiwum
+  // do rotacji. Purge segmentu tylko oproznia plik, wiec destruktor zrobilby z niego .old<N>.
+  discard();
   vec_.clear();
 
   // Reset state
@@ -184,6 +212,7 @@ ssize_t groupFile<T>::purge() {
 template <typename T>
 ssize_t groupFile<T>::write(const uint8_t *ptrData, const std::vector<bool> &nullBitset, const size_t position) {
   if (recordSize_ == 0) return EINVAL;  // akcesor na deskryptorze zerowej szerokosci - poza kontraktem
+  if (archive_ >= 0) return EROFS;      // przed purge(), ktory usuwa pliki segmentow
 
   if (ptrData == nullptr && position == 0) {
     return purge();

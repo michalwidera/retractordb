@@ -60,27 +60,32 @@ Result<std::unique_ptr<FileInterface>> makeAccessor(const std::string_view stora
                                                     const bool oneShot,                  //
                                                     const int percounter,                //
                                                     const bool followFinalLink,          //
-                                                    MemoryStore *memory) {
+                                                    MemoryStore *memory,                 //
+                                                    const int archive) {
   if (storageFile.empty()) return fail(Errc::Config, "storage: storage file path is empty - storage not properly configured");
   if (storageType.empty()) return fail(Errc::Config, "storage: storage type is empty - storage type not set");
+  if (archive >= 0 && (storageType == "MEMORY" || isDeclaredType(storageType)))
+    return fail(Errc::Config, fmt::format("storage: '{}' cannot be opened - a {} stream has no rotation archives",
+                                          archiveName(storageFile, archive), storageType));
 
   if (storageType == "DEFAULT") {
     return std::make_unique<rdb::groupFile<posixBinaryFileWithShadow>>(storageFile, descriptor, descriptor.retention(),
-                                                                       percounter, followFinalLink);
+                                                                       percounter, followFinalLink, archive);
   }
   if (storageType == "DIRECT") {
     return std::make_unique<rdb::groupFile<posixBinaryFile>>(storageFile, descriptor, descriptor.retention(), percounter,
-                                                             followFinalLink);
+                                                             followFinalLink, archive);
   }
   if (storageType == "MEMORY") {
     return std::make_unique<rdb::memoryFile>(storageFile, descriptor, descriptor.storagePolicy(),
                                              memory != nullptr ? *memory : MemoryStore::processDefault());
   }
-  if (storageType == "POSIX") {
-    return std::make_unique<rdb::posixBinaryFile>(storageFile, descriptor, percounter, followFinalLink);
+  // Archiwum GENERIC to ten sam ciag rekordow co POSIX, a posixBinaryFile umie otworzyc je tylko do odczytu.
+  if (storageType == "POSIX" || (storageType == "GENERIC" && archive >= 0)) {
+    return std::make_unique<rdb::posixBinaryFile>(storageFile, descriptor, percounter, followFinalLink, archive);
   }
   if (storageType == "POSIXSHD") {
-    return std::make_unique<rdb::posixBinaryFileWithShadow>(storageFile, descriptor, percounter, followFinalLink);
+    return std::make_unique<rdb::posixBinaryFileWithShadow>(storageFile, descriptor, percounter, followFinalLink, archive);
   }
   if (storageType == "GENERIC") {
     return std::make_unique<rdb::genericBinaryFile>(storageFile, descriptor, percounter, followFinalLink);
@@ -101,10 +106,11 @@ Result<std::unique_ptr<FileInterface>> makeAccessor(const std::string_view stora
                           storageType));
 }
 
-std::unique_ptr<metaData> makeMetaIndex(const bool declared,           //
-                                        const bool hasShadow,          //
-                                        const Descriptor &descriptor,  //
-                                        const std::string &metaIndexFile) {
+std::unique_ptr<metaData> makeMetaIndex(const bool declared,               //
+                                        const bool hasShadow,              //
+                                        const Descriptor &descriptor,      //
+                                        const std::string &metaIndexFile,  //
+                                        const bool readOnly) {
   if (declared) {
     // Źródła deklarowane są tylko do odczytu - wstrzykiwany jest wariant inertny (pusta ścieżka = bez persystencji).
     return std::make_unique<rdb::metaData>(descriptor, "");
@@ -115,9 +121,9 @@ std::unique_ptr<metaData> makeMetaIndex(const bool declared,           //
   // Magazyny z cieniem danych dostają storageShadow (aktualizacje → cień indeksu .meta.shadow); pozostałe -
   // bazowy metaData.
   if (hasShadow) {
-    return std::make_unique<rdb::storageShadow>(descriptor, metaIndexFile);
+    return std::make_unique<rdb::storageShadow>(descriptor, metaIndexFile, readOnly);
   }
-  return std::make_unique<rdb::metaData>(descriptor, metaIndexFile);
+  return std::make_unique<rdb::metaData>(descriptor, metaIndexFile, readOnly);
 }
 
 }  // namespace rdb

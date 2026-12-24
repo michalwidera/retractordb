@@ -283,6 +283,7 @@ TEST(embedEnginePlan, refusals_carry_their_stage) {
   // pozostaje Errc::IO/ENOENT, sprawdzany osobno ponizej.
   expectCategory(doublingPlan("/dev/null"), rdb::Errc::Compile);
   expectCategory("STORAGE 'engine_missing_dir'\n" + doublingPlan("plan_data.txt"), rdb::Errc::Compile);
+  expectCategory(doublingPlan("plan_data.txt") + "SELECT a+1 STREAM second FROM src FILE 'dst'\n", rdb::Errc::Compile);
 
   EXPECT_RDB_ERROR(engine.step(), rdb::Errc::Config, "no plan");
   EXPECT_RDB_ERROR(engine.streams(), rdb::Errc::Config, "no plan");

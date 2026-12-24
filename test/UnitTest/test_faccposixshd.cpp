@@ -3,6 +3,7 @@
 
 #include <sys/stat.h>
 
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
@@ -46,12 +47,16 @@ static rdb::Descriptor makeDescInt(size_t size) { return {"f", static_cast<int>(
 // before delegating to the real implementation.
 // g_write_zero_on_call / g_write_error_on_call = N: N-te wywolanie write() od ustawienia
 // zwraca 0 bajtow albo -1 z errno = g_write_error_errno; pozostale ida do jadra.
+// g_write_short_on_call = N: N-te wywolanie write() zapisuje tylko g_write_short_bytes bajtow. Razem z
+// g_write_error_on_call = N + 1 i ENOSPC daje dysk, ktory zapelnil sie w polowie rekordu (#707).
 
-static thread_local int g_pread_eintr_count   = 0;
-static thread_local int g_write_eintr_count   = 0;
-static thread_local int g_write_error_on_call = 0;
-static thread_local int g_write_error_errno   = 0;
-static thread_local int g_write_zero_on_call  = 0;
+static thread_local int g_pread_eintr_count    = 0;
+static thread_local int g_write_eintr_count    = 0;
+static thread_local int g_write_error_on_call  = 0;
+static thread_local int g_write_error_errno    = 0;
+static thread_local int g_write_zero_on_call   = 0;
+static thread_local int g_write_short_on_call  = 0;
+static thread_local size_t g_write_short_bytes = 0;
 
 extern "C" {
 ssize_t __real_pread(int fd, void *buf, size_t count, off_t offset);
@@ -72,6 +77,7 @@ ssize_t __wrap_write(int fd, const void *buf, size_t count) {
     errno = g_write_error_errno;
     return -1;
   }
+  if (g_write_short_on_call > 0 && --g_write_short_on_call == 0) return __real_write(fd, buf, g_write_short_bytes);
   if (g_write_eintr_count > 0) {
     --g_write_eintr_count;
     errno = EINTR;
@@ -109,6 +115,44 @@ int __wrap_stat(const char *path, struct stat *buf) {
 
 RDB_WRAP_SYSCALL(int, stat, (const char *path, struct stat *buf), (path, buf));
 
+// Skrocenie pliku i utrwalanie (#707): g_ftruncate_fail_count najblizszych ftruncate() zwraca EIO,
+// a liczniki wywolan pokazuja, co robi udana sciezka zapisu i porzucenie pliku.
+
+static thread_local int g_ftruncate_fail_count = 0;
+static thread_local int g_ftruncate_calls      = 0;
+static thread_local int g_fsync_calls          = 0;
+
+extern "C" {
+int __real_ftruncate(int fd, off_t length);
+int __real_fsync(int fd);
+
+int __wrap_ftruncate(int fd, off_t length) {
+  ++g_ftruncate_calls;
+  if (g_ftruncate_fail_count > 0) {
+    --g_ftruncate_fail_count;
+    errno = EIO;
+    return -1;
+  }
+  return __real_ftruncate(fd, length);
+}
+
+int __wrap_fsync(int fd) {
+  ++g_fsync_calls;
+  return __real_fsync(fd);
+}
+}
+
+RDB_WRAP_SYSCALL(int, ftruncate, (int fd, off_t length), (fd, length));
+RDB_WRAP_SYSCALL(int, fsync, (int fd), (fd));
+
+// Dysk zapelnia sie w polowie: N-te write() zapisuje `bytes` bajtow, nastepne zwraca ENOSPC.
+static void tearWrite(int onCall, size_t bytes) {
+  g_write_short_on_call = onCall;
+  g_write_short_bytes   = bytes;
+  g_write_error_on_call = onCall + 1;
+  g_write_error_errno   = ENOSPC;
+}
+
 // --- Helpers ---
 
 std::ifstream::pos_type filesize(const std::string &filename) {
@@ -132,13 +176,18 @@ class ShadowFileTest : public ::testing::Test {
   const rdb::Descriptor desc                = makeDesc(sizeof(BYTE));
 
   void SetUp() override {
-    g_pread_eintr_count   = 0;
-    g_write_eintr_count   = 0;
-    g_write_error_on_call = 0;
-    g_write_error_errno   = 0;
-    g_write_zero_on_call  = 0;
-    g_stat_fail_count     = 0;
-    g_stat_fail_errno     = 0;
+    g_pread_eintr_count    = 0;
+    g_write_eintr_count    = 0;
+    g_write_error_on_call  = 0;
+    g_write_error_errno    = 0;
+    g_write_zero_on_call   = 0;
+    g_stat_fail_count      = 0;
+    g_stat_fail_errno      = 0;
+    g_write_short_on_call  = 0;
+    g_write_short_bytes    = 0;
+    g_ftruncate_fail_count = 0;
+    g_ftruncate_calls      = 0;
+    g_fsync_calls          = 0;
     if (std::filesystem::is_directory(sandBoxFolder)) {
       std::filesystem::remove_all(sandBoxFolder);
     }
@@ -152,13 +201,18 @@ class ShadowFileTest : public ::testing::Test {
   }
 
   void TearDown() override {
-    g_pread_eintr_count   = 0;
-    g_write_eintr_count   = 0;
-    g_write_error_on_call = 0;
-    g_write_error_errno   = 0;
-    g_write_zero_on_call  = 0;
-    g_stat_fail_count     = 0;
-    g_stat_fail_errno     = 0;
+    g_pread_eintr_count    = 0;
+    g_write_eintr_count    = 0;
+    g_write_error_on_call  = 0;
+    g_write_error_errno    = 0;
+    g_write_zero_on_call   = 0;
+    g_stat_fail_count      = 0;
+    g_stat_fail_errno      = 0;
+    g_write_short_on_call  = 0;
+    g_write_short_bytes    = 0;
+    g_ftruncate_fail_count = 0;
+    g_ftruncate_calls      = 0;
+    g_fsync_calls          = 0;
     if (std::filesystem::is_directory(sandBoxFolder)) {
       std::filesystem::remove_all(sandBoxFolder);
     }
@@ -881,6 +935,187 @@ TEST_F(ShadowFileTest, test_faccposixshd_rotation_overwrite_is_logged) {
     const bool logged = log.text().find("overwrote existing archive " + archive) != std::string::npos;
     EXPECT_EQ(logged, session == 1) << "session " << session << ", log: " << log.text();
   }
+}
+
+// ============================================================
+// Urwany zapis i porzucenie plikow (#707) - uzasadnienie przy tych samych testach w test_faccposix.cpp
+// ============================================================
+
+TEST_F(ShadowFileTest, failed_append_restores_length_and_next_append_is_aligned) {
+  // covers: faccposixshd.posix-binary-file-with-shadow.16~1
+  const std::string path = sandboxPath("shd_enospc");
+  rdb::posixBinaryFileWithShadow file(path, makeDesc(4));
+  const std::vector<BYTE> first{1, 2, 3, 4};
+  const std::vector<BYTE> next{9, 10, 11, 12};
+  ASSERT_EQ(file.write(first.data()), EXIT_SUCCESS);
+  EXPECT_EQ(g_ftruncate_calls, 0);
+  EXPECT_EQ(g_fsync_calls, 0);
+
+  tearWrite(1, 3);
+  EXPECT_EQ(file.write(next.data()), ENOSPC);
+  EXPECT_EQ(readFile(path), first);
+
+  ASSERT_EQ(file.write(next.data()), EXIT_SUCCESS);
+  EXPECT_EQ(readFile(path), std::vector<BYTE>({1, 2, 3, 4, 9, 10, 11, 12}));
+}
+
+// Wpis cienia to pozycja i dane, zapisywane osobno. Urwanie w ktorejkolwiek czesci przesuneloby
+// nastepne wpisy, a merge() wpisalby wtedy smieci pod przypadkowe pozycje pliku glownego.
+TEST_F(ShadowFileTest, failed_update_restores_shadow_length_and_next_update_is_aligned) {
+  // covers: faccposixshd.posix-binary-file-with-shadow.16~1
+  struct Tear {
+    const char *part;
+    int onCall;
+    int error;
+  };
+  // Krotki zapis pozycji nie niesie errno, stad EIO.
+  for (const Tear &tear : {Tear{"pozycja", 1, EIO}, Tear{"dane", 2, ENOSPC}}) {
+    SCOPED_TRACE(tear.part);
+    const std::string path = sandboxPath(std::string("shd_update_") + tear.part);
+    rdb::posixBinaryFileWithShadow file(path, makeDesc(4));
+    for (const BYTE v : {BYTE{1}, BYTE{2}})
+      ASSERT_EQ(file.write(std::vector<BYTE>(4, v).data()), EXIT_SUCCESS);
+    ASSERT_EQ(file.write(std::vector<BYTE>(4, 10).data(), 0), EXIT_SUCCESS);
+    const auto shadow = readFile(path + ".shadow");
+    EXPECT_EQ(g_ftruncate_calls, 0);
+
+    tearWrite(tear.onCall, 3);
+    EXPECT_EQ(file.write(std::vector<BYTE>(4, 99).data(), 4), tear.error);
+    g_write_error_on_call = 0;  // przy urwanej pozycji drugiego write() juz nie ma
+    EXPECT_EQ(readFile(path + ".shadow"), shadow);
+
+    ASSERT_EQ(file.write(std::vector<BYTE>(4, 20).data(), 4), EXIT_SUCCESS);
+    std::vector<BYTE> got(4);
+    ASSERT_EQ(file.read(got.data(), 4), EXIT_SUCCESS);
+    EXPECT_EQ(got, std::vector<BYTE>(4, 20));
+    ASSERT_EQ(file.merge(), EXIT_SUCCESS);
+    EXPECT_EQ(readFile(path), std::vector<BYTE>({10, 10, 10, 10, 20, 20, 20, 20}));
+    g_ftruncate_calls = 0;
+  }
+}
+
+TEST_F(ShadowFileTest, failed_length_restore_blocks_writes_until_purge) {
+  // covers: faccposixshd.posix-binary-file-with-shadow.17~1
+  const std::vector<BYTE> first{1, 2, 3, 4};
+  const std::vector<BYTE> next{9, 10, 11, 12};
+  for (const bool update : {false, true}) {
+    SCOPED_TRACE(update ? "cien" : "plik glowny");
+    const std::string path = sandboxPath(update ? "shd_blocked_update" : "shd_blocked_append");
+    rdb::posixBinaryFileWithShadow file(path, makeDesc(4));
+    ASSERT_EQ(file.write(first.data()), EXIT_SUCCESS);
+
+    g_ftruncate_fail_count = 1;
+    tearWrite(update ? 2 : 1, 3);
+    EXPECT_EQ(update ? file.write(next.data(), 0) : file.write(next.data()), ENOSPC);
+    const auto main   = readFile(path);
+    const auto shadow = readFile(path + ".shadow");
+    ASSERT_EQ(main.size() + shadow.size(), update ? 4U + sizeof(size_t) + 3U : 7U);
+
+    EXPECT_EQ(file.write(next.data()), EIO);
+    EXPECT_EQ(file.write(next.data(), 0), EIO);
+    EXPECT_EQ(readFile(path), main);
+    EXPECT_EQ(readFile(path + ".shadow"), shadow);
+    std::vector<BYTE> got(4);
+    EXPECT_EQ(file.read(got.data(), 0), EXIT_SUCCESS);
+    EXPECT_EQ(got, first);
+
+    ASSERT_EQ(file.write(nullptr, 0), EXIT_SUCCESS);
+    EXPECT_EQ(file.write(next.data()), EXIT_SUCCESS);
+    EXPECT_EQ(readFile(path), next);
+  }
+}
+
+TEST_F(ShadowFileTest, unaligned_tail_that_cannot_be_trimmed_blocks_writes) {
+  // covers: faccposixshd.posix-binary-file-with-shadow.17~1
+  const std::vector<BYTE> next{9, 10, 11, 12};
+  for (const char *suffix : {"", ".shadow"}) {
+    SCOPED_TRACE(suffix);
+    const std::string path = sandboxPath(*suffix == '\0' ? "shd_open_main" : "shd_open_shadow");
+    std::ofstream(path + suffix, std::ios::binary) << "abcde";
+    g_ftruncate_fail_count = 1;
+    rdb::posixBinaryFileWithShadow file(path, makeDesc(4));
+    EXPECT_EQ(file.write(next.data()), EIO);
+    EXPECT_EQ(file.write(next.data(), 0), EIO);
+    EXPECT_EQ(filesize(path + suffix), std::ifstream::pos_type(5));
+  }
+}
+
+TEST_F(ShadowFileTest, discard_closes_without_fsync) {
+  // covers: faccposixshd.posix-binary-file-with-shadow.11~2, faccposixshd.posix-binary-file-with-shadow.15~1
+  const std::string path = sandboxPath("shd_discard");
+  BYTE data              = 0xAA;
+  {
+    rdb::posixBinaryFileWithShadow file(path, desc);
+    ASSERT_EQ(file.write(&data), EXIT_SUCCESS);
+    file.discard();
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_FALSE(std::filesystem::exists(path + ".shadow"));
+    EXPECT_EQ(file.write(&data), EBADF);
+  }
+  EXPECT_EQ(g_fsync_calls, 0);
+  {
+    rdb::posixBinaryFileWithShadow file(path, desc);
+    ASSERT_EQ(file.write(&data), EXIT_SUCCESS);
+  }
+  EXPECT_EQ(g_fsync_calls, 2);  // plik glowny i cien
+}
+
+// Archiwum rotacji (#707): aktualizacje z archiwum cienia wygrywaja, brak cienia to brak aktualizacji, a pliki - takze
+// urwane - zostaja bez zmian.
+TEST_F(ShadowFileTest, archive_is_read_with_its_shadow_and_never_changed) {
+  // covers: faccposixshd.posix-binary-file-with-shadow.18~1
+  const std::string path = sandboxPath("shd_archive");
+  const auto desc4       = makeDesc(4);
+  std::array<uint8_t, 4> record{'n', 'e', 'w', '!'};
+  {
+    rdb::posixBinaryFileWithShadow file(path, desc4, 3);
+    for (const char *text : {"aaaa", "bbbb"})
+      ASSERT_EQ(file.write(reinterpret_cast<const uint8_t *>(text)), EXIT_SUCCESS);
+    ASSERT_EQ(file.write(record.data(), 4), EXIT_SUCCESS);
+  }
+  const std::string shadow = path + ".shadow.old3";
+  ASSERT_TRUE(std::filesystem::exists(shadow));
+  std::ofstream(path + ".old3", std::ios::binary | std::ios::app) << "c";
+  std::ofstream(shadow, std::ios::binary | std::ios::app) << "c";
+  const auto shadowBytes = std::filesystem::file_size(shadow);
+
+  const auto expectRecord = [&](rdb::posixBinaryFileWithShadow &file, const size_t position, const std::string &text) {
+    ASSERT_EQ(file.read(record.data(), position), EXIT_SUCCESS);
+    EXPECT_EQ(std::string(record.begin(), record.end()), text);
+  };
+  {
+    rdb::posixBinaryFileWithShadow file(path, desc4, 7, false, 3);
+    ASSERT_EQ(file.initializationError(), "");
+    EXPECT_EQ(rdbtest::ok(file.count()), 2U);
+    expectRecord(file, 0, "aaaa");
+    expectRecord(file, 4, "new!");
+    EXPECT_EQ(file.write(record.data()), EROFS);
+    EXPECT_EQ(file.write(record.data(), 0), EROFS);
+    EXPECT_EQ(file.write(nullptr, 0), EROFS);
+    EXPECT_EQ(file.merge(), EROFS);
+  }
+  EXPECT_EQ(std::filesystem::file_size(path + ".old3"), 9U);
+  EXPECT_EQ(std::filesystem::file_size(shadow), shadowBytes);
+
+  std::filesystem::remove(shadow);
+  {
+    rdb::posixBinaryFileWithShadow file(path, desc4, -1, false, 3);
+    ASSERT_EQ(file.initializationError(), "");
+    expectRecord(file, 4, "bbbb");
+    EXPECT_EQ(file.write(record.data()), EROFS);
+  }
+  const rdb::posixBinaryFileWithShadow missing(path, desc4, -1, false, 4);
+  EXPECT_EQ(missing.initializationErrno(), ENOENT);
+
+  // Cien jest, ale nie wolno go otworzyc (dowiazanie, #374): to blad, a nie "brak aktualizacji".
+  std::filesystem::create_symlink(path + ".old3", shadow);
+  EXPECT_EQ(rdb::posixBinaryFileWithShadow(path, desc4, -1, false, 3).initializationErrno(), ELOOP);
+  std::filesystem::remove(shadow);
+
+  std::vector<std::string> left;
+  for (const auto &entry : std::filesystem::directory_iterator(std::filesystem::path(path).parent_path()))
+    left.push_back(entry.path().filename().string());
+  EXPECT_EQ(left, std::vector<std::string>{"shd_archive.old3"});
 }
 
 // NOLINTEND(modernize-avoid-c-arrays)

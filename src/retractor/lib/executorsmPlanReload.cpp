@@ -435,7 +435,7 @@ rdb::Result<> executorsm::applyPendingPlan(FlockServiceGuard &guard, bus::Bus &x
   // wczesniej: az dotad kolejne reservePlan() nadpisywaloby rezerwacje wlasnie aktywowana.
   planSwapInFlight.store(false, std::memory_order_release);
 
-  dropStalePlanArtifacts(*coreInstancePtr);
+  RDB_TRY(dropStalePlanArtifacts(*coreInstancePtr));
 
   for (const auto &it : *coreInstancePtr)
     if (it.id == ":ROTATION") {

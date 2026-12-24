@@ -216,6 +216,14 @@ TEST_F(PersistentCounterTest, second_instance_loads_saved_value) {
   EXPECT_EQ(pc2->getCount(), 1);
 }
 
+// Archiwizacja zastanych plikow strumienia ad hoc rezerwuje kolejny numer w tym samym pliku, a dyrektywy
+// :ROTATION w drzewie dzialajacego planu juz nie ma.
+TEST_F(PersistentCounterTest, filename_returns_the_path_given_to_create) {
+  // covers: persistentcounter.persistent-counter.8~1
+  const auto pc = rdbtest::ok(PersistentCounter::create(counterPath()));
+  EXPECT_EQ(pc->filename(), counterPath());
+}
+
 // ============================================================
 // Kolejne instancje akumulują licznik
 // ============================================================

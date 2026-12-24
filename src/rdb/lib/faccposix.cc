@@ -12,7 +12,6 @@
 #include <fmt/format.h>
 
 #include "rdb/storageFile.hpp"
-#include "rdb/storageRotation.hpp"
 
 namespace rdb {
 
@@ -23,10 +22,12 @@ constexpr mode_t kDefaultFileMode = 0644;
 posixBinaryFile::posixBinaryFile(const std::string_view fileName,  //
                                  const Descriptor &descriptor,     //
                                  int percounter,                   //
-                                 const bool followFinalLink)       //
-    : filename_(std::string(fileName)),
+                                 const bool followFinalLink,       //
+                                 const int archive)                //
+    : filename_(storedName(std::string(fileName), archive)),
       recordSize_(static_cast<ssize_t>(descriptor.getSizeInBytes())),
-      percounter_(percounter) {
+      percounter_(archive >= 0 ? -1 : percounter),
+      archive_(archive) {
   // Deskryptor zerowej szerokosci odrzuca storage::attachDescriptor (Errc::Config) - akcesor
   // zbudowany wprost dostaje ten sam status co przy nieudanym otwarciu, zamiast asercji.
   if (recordSize_ == 0) {
@@ -41,7 +42,7 @@ posixBinaryFile::posixBinaryFile(const std::string_view fileName,  //
     SPDLOG_WARN("Failed to check if {} exists: {}", filename_, fs_ec.message());
   }
 
-  fd = openStorageFile(filename_, O_RDWR | O_CREAT, kDefaultFileMode, followFinalLink);
+  fd = openStorageFile(filename_, archive_ >= 0 ? O_RDONLY : O_RDWR | O_CREAT, kDefaultFileMode, followFinalLink);
   if (fd < 0) {
     const int openErrno  = errno;  // przed skladaniem napisu - alokacja moze ruszyc errno
     initializationError_ = "cannot open output file '" + filename_ + "': " + strerror(openErrno);
@@ -50,7 +51,7 @@ posixBinaryFile::posixBinaryFile(const std::string_view fileName,  //
     return;
   }
 
-  if (fileExisted) {
+  if (fileExisted && archive_ < 0) {
     const off_t fileSize = ::lseek(fd, 0, SEEK_END);
     if (fileSize < 0) {
       SPDLOG_ERROR("::lseek {} failed during state restore: {}", filename_, strerror(errno));
@@ -61,6 +62,7 @@ posixBinaryFile::posixBinaryFile(const std::string_view fileName,  //
                     fileSize - alignedSize, alignedSize);
         if (::ftruncate(fd, alignedSize) != 0) {
           SPDLOG_ERROR("::ftruncate {} to {} failed during state restore: {}", filename_, alignedSize, strerror(errno));
+          writeBlocked_ = true;  // dopisane rekordy lezalyby przesuniete o te reszte
         }
       }
     }
@@ -69,7 +71,7 @@ posixBinaryFile::posixBinaryFile(const std::string_view fileName,  //
 
 posixBinaryFile::~posixBinaryFile() {
   if (fd >= 0) {
-    if (::fsync(fd) != 0) {
+    if (archive_ < 0 && ::fsync(fd) != 0) {
       SPDLOG_ERROR("::fsync {} failed before close: {}", filename_, strerror(errno));
     }
     if (::close(fd) != 0) {
@@ -87,7 +89,11 @@ posixBinaryFile::~posixBinaryFile() {
 // Plik usuniety celowo nie jest archiwum. Bez wylaczenia rotacji destruktor probowal
 // przemianowac nieistniejacy plik i logowal falszywe "Failed to rotate" - przy kazdym
 // segmencie groupFile usunietym przez retencje albo purge.
+// Deskryptor zamyka sie tu, bez fsync(): danych skasowanego pliku nikt nie przeczyta, a jedno
+// wywolanie to 4-5 ms w watku liczacym slot przy kazdej zmianie segmentu (#707).
 void posixBinaryFile::discard() {
+  if (fd >= 0 && ::close(fd) != 0) SPDLOG_ERROR("::close {} failed: {}", filename_, strerror(errno));
+  fd = -1;
   std::error_code ec;  // brak pliku nie jest bledem porzucenia - stad przeciazenie bez rzutu
   std::filesystem::remove(filename_, ec);
   percounter_ = -1;
@@ -111,8 +117,17 @@ Result<size_t> posixBinaryFile::count() {
   return static_cast<size_t>(stat_buf.st_size / recordSize_);
 }
 
+// Dopisanie urwane w polowie zostawia w pliku poczatek rekordu. Dlugosc sprzed zapisu zna juz lseek()
+// z dopisania, wiec udany zapis nie placi za to zadnym wywolaniem systemowym. Ujemna = nadpisanie w
+// miejscu, ktore dlugosci nie zmienia.
+ssize_t posixBinaryFile::undoAppend(const off_t length, const ssize_t error) {
+  if (length >= 0 && !restoreStorageLength(fd, length, filename_)) writeBlocked_ = true;
+  return error;
+}
+
 ssize_t posixBinaryFile::write(const uint8_t *ptrData, const std::vector<bool> & /*nullBitset*/, const size_t position) {
   if (fd < 0) return EBADF;
+  if (archive_ >= 0) return EROFS;
 
   if (ptrData == nullptr && position == 0) {
     // Purge oproznia plik W MIEJSCU. Dawniej kasowal go po nazwie, a deskryptor zostawal
@@ -120,11 +135,17 @@ ssize_t posixBinaryFile::write(const uint8_t *ptrData, const std::vector<bool> &
     // odczyt oddawal dane sprzed purge, a przy zamknieciu wszystko ginelo. Porzucenie pliku
     // razem z obiektem to discard().
     if (::ftruncate(fd, 0) != 0) return errno;
+    writeBlocked_ = false;  // pusty plik nie ma urwanego rekordu
     return EXIT_SUCCESS;
   }
+  if (writeBlocked_) {
+    SPDLOG_ERROR("write to {} refused: a torn record is left at its end", filename_);
+    return EIO;
+  }
+  off_t appendStart = -1;
   if (position == std::numeric_limits<size_t>::max()) {
-    auto result = ::lseek(fd, 0, SEEK_END);
-    if (result == -1) return errno;  // Error status
+    appendStart = ::lseek(fd, 0, SEEK_END);
+    if (appendStart == -1) return errno;  // Error status
   } else {
     auto result = ::lseek(fd, static_cast<off_t>(position), SEEK_SET);
     if (result == -1) return errno;  // Error status
@@ -136,7 +157,7 @@ ssize_t posixBinaryFile::write(const uint8_t *ptrData, const std::vector<bool> &
     ssize_t write_result = ::write(fd, ptrData, sizesh);
     if (write_result == 0) {
       SPDLOG_ERROR("::write {} made no progress", filename_);
-      return EIO;
+      return undoAppend(appendStart, EIO);
     }
     if (write_result > 0) {
       retries = 0;
@@ -147,11 +168,11 @@ ssize_t posixBinaryFile::write(const uint8_t *ptrData, const std::vector<bool> &
     if (errno != EINTR) {
       const int error = errno;
       SPDLOG_ERROR("::write {} failed: {}", filename_, strerror(error));
-      return error;
+      return undoAppend(appendStart, error);
     }
     if (++retries > maxRetries) {
       SPDLOG_ERROR("::write {} failed after {} EINTR retries", filename_, maxRetries);
-      return EINTR;
+      return undoAppend(appendStart, EINTR);
     }
   }
   return EXIT_SUCCESS;

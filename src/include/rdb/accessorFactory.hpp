@@ -11,6 +11,7 @@
 #include "fainterface.hpp"
 #include "memoryStore.hpp"
 #include "metaData.hpp"
+#include "storageRotation.hpp"
 
 namespace rdb {
 
@@ -53,6 +54,7 @@ namespace rdb {
 /// - [accessorfactory.make-accessor.2~1] dla MEMORY używać wskazanego Memory Store, a przy memory == nullptr MemoryStore::processDefault().
 /// - [accessorfactory.make-accessor.3~1] przekazywać followFinalLink wyłącznie akcesorom zapisywalnym, a źródłom deklarowanym czytanie z zawijaniem, gdy oneShot jest wyłączone.
 /// - [accessorfactory.make-accessor.4~1] zwracać Errc::Config dla pustej ścieżki, pustego typu i typu spoza listy, bez kończenia procesu.
+/// - [accessorfactory.make-accessor.5~1] dla numeru archiwum innego niż kLiveFile tworzyć akcesor tylko do odczytu plików tej rotacji: groupFile dla DEFAULT i DIRECT, posixBinaryFileWithShadow dla POSIXSHD, posixBinaryFile dla POSIX i GENERIC; dla typu, którego rotacja nie archiwizuje, zwracać Errc::Config.
 ///
 /// @note Descriptor jest nie-const, bo retention()/storagePolicy() nie są metodami const. followFinalLink
 ///       dotyczy tylko REF podanego przez wolajacego (#374, storageFile.hpp). Typ bierze sie takze wprost od
@@ -63,14 +65,17 @@ namespace rdb {
                                                                   bool oneShot,                    //
                                                                   int percounter,                  //
                                                                   bool followFinalLink = false,    //
-                                                                  MemoryStore *memory  = nullptr);
+                                                                  MemoryStore *memory  = nullptr,  //
+                                                                  int archive          = kLiveFile);
 
 /// Funkcja makeMetaIndex powinna:
 /// - [accessorfactory.make-meta-index.1~1] dla źródła deklarowanego zwracać inertny metaData bez pliku (pusta ścieżka, bez persystencji).
 /// - [accessorfactory.make-meta-index.2~1] dla magazynu z plikiem cienia danych zwracać storageShadow na metaIndexFile, a dla pozostałych bazowy metaData na metaIndexFile.
-[[nodiscard]] std::unique_ptr<metaData> makeMetaIndex(bool declared,                 //
-                                                      bool hasShadow,                //
-                                                      const Descriptor &descriptor,  //
-                                                      const std::string &metaIndexFile);
+/// - [accessorfactory.make-meta-index.3~1] dla readOnly zwracać ten sam wariant w trybie tylko do odczytu (metadata.meta-data.23).
+[[nodiscard]] std::unique_ptr<metaData> makeMetaIndex(bool declared,                     //
+                                                      bool hasShadow,                    //
+                                                      const Descriptor &descriptor,      //
+                                                      const std::string &metaIndexFile,  //
+                                                      bool readOnly = false);
 
 }  // namespace rdb

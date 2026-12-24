@@ -41,6 +41,7 @@
 #include "rdb/error.hpp"
 #include "rdb/payload.hpp"
 #include "rdb/storage.hpp"
+#include "rdb/storageRotation.hpp"
 
 /// @file
 /// @brief Modul rozszerzenia CPythona: odczyt magazynow i osadzony Engine.
@@ -136,6 +137,8 @@ struct RdbIOError : RdbError {
 /// - [module.bound-storage.2~1] wykonywac close idempotentnie, odmawiac odczytu zamknietego magazynu i pozostawiac zwrocone kopie rekordow wazne po close.
 /// - [module.bound-storage.3~1] utrzymywac lokalna kopie shared_ptr<State> na czas read z oddanym GIL i niszczyc store przed guard.
 ///   Nietestowalne: kontrola strukturalna lambd read/__getitem__ i odwrotnej kolejnosci pol State; brak deterministycznego punktu synchronizacji pomiedzy read a close.
+/// - [module.bound-storage.4~1] przy otwarciu magazynu, ktorego indeks NULL opisuje inna liczbe rekordow niz dane, zglaszac UserWarning z obiema liczbami i dopuszczac odczyt.
+/// - [module.bound-storage.5~1] dla file_name z przyrostkiem `.old<N>` czytac archiwum rotacji razem z jego indeksem i cieniami, bez tworzenia i zmiany plikow.
 struct BoundStorage {
   /// @requirements-exempt State: Agregat wspoldzielonego stanu magazynu i jego blokady, bez wlasnych operacji.
   struct State {
@@ -677,7 +680,8 @@ NB_MODULE(_core, m) {
                throw RdbConfigError("unsupported storage_type '" + storage_type + "'");
              }
 
-             const auto offline = engineCall([&] { return rdb::embed::offlinePolicy(lock_dir, config); });
+             const auto archived = rdb::parseArchiveName(file_name);
+             const auto offline  = engineCall([&] { return rdb::embed::offlinePolicy(lock_dir, config); });
              engineCall([&] { return rdb::embed::checkOffline(offline); });
              // Bez lock_dir i paths.lock_dir katalog blokad serwisu jest zgadywany (TMPDIR tego procesu,
              // a serwis spod systemd blokuje zwykle w /tmp). Cisza dawalaby falszywe poczucie ochrony:
@@ -697,12 +701,21 @@ NB_MODULE(_core, m) {
                const std::filesystem::path directory(state.guard->directory());
                engineCall([&] { return state.guard->checkPath((directory / (qry_id + ".desc")).string()); });
                engineCall([&] { return state.guard->checkPath((directory / (qry_id + ".meta")).string()); });
+               const auto file = archived.value_or(rdb::ArchivedFile{.file = file_name});
                for (const auto &suffix : {"", ".shadow", ".meta", ".meta.shadow"})
-                 engineCall([&] { return state.guard->checkPath((directory / file_name).string() + suffix); });
+                 engineCall([&] {
+                   return state.guard->checkPath(rdb::storedName((directory / file.file).string() + suffix, file.number));
+                 });
              }
-             state.store = engineCall([&] { return rdb::storage::create(qry_id, file_name, storage_param, storage_type); });
+             state.store = engineCall([&] {
+               return archived ? rdb::storage::openArchive(qry_id, archived->file, archived->number, storage_param, storage_type)
+                               : rdb::storage::create(qry_id, file_name, storage_param, storage_type);
+             });
              if (!state.store->descriptorFileExist()) throw RdbNoSuchStream("no descriptor file for stream: " + qry_id);
              engineCall([&] { return state.store->attachDescriptor(nullptr); });
+             // Odczyt zostaje mozliwy, ale NULL moze wrocic jako zwykla wartosc - notatnik ma to zobaczyc.
+             if (const std::string warning = state.store->indexWarning(); !warning.empty())
+               if (PyErr_WarnEx(PyExc_UserWarning, ("Storage: " + warning).c_str(), 1) != 0) throw nb::python_error();
              return created;
            }),
            nb::arg("qry_id"), nb::arg("file_name"), nb::arg("storage_param") = "", nb::arg("storage_type") = "DEFAULT",
@@ -710,7 +723,8 @@ NB_MODULE(_core, m) {
            "Open storage offline. lock_dir must match the service's paths.lock_dir; config names a TOML file read "
            "only when given (paths.lock_dir, embedded.lenient_lock_dirs), and lock_dir wins over it. Without either "
            "the check looks into TMPDIR. Listed lock directories, or the system temporary directory without the key, "
-           "are checked leniently, like xtrdb. The startup check does not exclude a later daemon start. Owned "
+           "are checked leniently, like xtrdb. A file_name ending in .old<N> opens that rotation archive. The startup check "
+           "does not exclude a later daemon start. Owned "
            "embedded directories stay locked until close().")
       .def_prop_ro("descriptor", [](const BoundStorage &self) { return self.require()->store->descriptor; })
       .def_prop_ro("record_count",

@@ -25,6 +25,7 @@
 
 #include "appConfig.hpp"
 #include "bus.hpp"
+#include "cmdArgs.hpp"
 #include "cmdDropFile.hpp"
 #include "cmdFieldAccess.hpp"
 #include "cmdMeta.hpp"
@@ -181,7 +182,7 @@ int main(int argc, char *argv[]) {
   std::unique_ptr<rdb::storage> dacc;
   std::string file;
   std::string storageParam;
-  bool rox                = true;
+  bool rox                = false;
   std::string_view prompt = cliNoPrompt ? "" : ".";
   std::string_view ok     = cliNoPrompt ? "" : "ok\n";
 
@@ -238,7 +239,10 @@ int main(int argc, char *argv[]) {
       continue;
     }
     if (cmd == "quitdrop" || cmd == "qd") {
-      if (dacc) dacc->setDisposable(true);
+      if (dacc && dacc->isArchive())
+        std::print("{}{}: a rotation archive is read-only, nothing removed\n{}", colors.RED, cmd, colors.RESET);
+      else if (dacc)
+        dacc->setDisposable(true);
       break;
     }
     if (cmd == "echo") {
@@ -248,12 +252,19 @@ int main(int argc, char *argv[]) {
       continue;
     }
     if (cmd == "storage") {
-      std::cin >> storageParam;
+      if (const auto path = cmdArgs::nextWord())
+        storageParam = *path;
+      else
+        cmdArgs::refuse(ctx, "storage: missing path");
       continue;
     }
     if (cmd == "policy") {
-      std::cin >> storagePolicy;
-      std::ranges::transform(storagePolicy, storagePolicy.begin(), ::toupper);
+      if (const auto name = cmdArgs::nextWord()) {
+        storagePolicy = *name;
+        std::ranges::transform(storagePolicy, storagePolicy.begin(), ::toupper);
+      } else {
+        cmdArgs::refuse(ctx, "policy: missing name");
+      }
       continue;
     }
 

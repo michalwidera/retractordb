@@ -51,6 +51,20 @@ std::string openFilesHint(const std::size_t streams) {
       text(limit.rlim_cur), text(limit.rlim_max), streams);
 }
 
+// Indeks logiczny rekordu to jego pozycja w magazynie plus baza policzona dla strumienia PUSTEGO, a pozycje
+// magazyn liczy od rekordow zastanych w pliku. Z niepustym magazynem kazde siegniecie w historie zrodla
+// trafialoby poza nia i dawalo NULL bez zadnego bledu (#707). Zastane pliki sprzata wolajacy
+// (dropStalePlanArtifacts, dropStaleAdHocArtifacts); droga, ktora to pominie, ma odmowic, a nie liczyc.
+std::string keptRecordsRefusal(const query &qry, const streamInstance &runtime) {
+  if (qry.isDeclaration()) return {};
+  const auto records = runtime.outputPayload->getRecordsCount();
+  if (records == 0) return {};
+  return fmt::format(
+      "stream '{}': its store already holds {} record(s) of an earlier session; remove the stream's files to "
+      "start it afresh",
+      qry.id, records);
+}
+
 }  // namespace
 
 // ctest -R '^ut-dataModel' -V
@@ -94,6 +108,8 @@ rdb::Result<std::unique_ptr<dataModel>> dataModel::create(qTree &coreInstance, r
       if (runtime.error().err() == EMFILE) message += openFilesHint(coreInstance.size());
       return rdb::fail(rdb::Error(runtime.error().code(), message, runtime.error().err()));
     }
+    if (std::string refusal = keptRecordsRefusal(qry, **runtime); !refusal.empty())
+      return rdb::fail(rdb::Errc::IO, "dataModel: " + refusal, EEXIST);
     (*runtime)->logicalIndexBase = qry.logicalOrigin;
     self->qSet.emplace(qry.id, std::move(*runtime));
   }
@@ -128,6 +144,7 @@ std::string dataModel::addQueriesToModel(const std::vector<std::string> &ids) {
   for (query *node : nodes) {
     auto created = streamInstance::create(coreInstance_, *node, directive_[":STORAGE"], memory_);
     if (!created) return "stream '" + node->id + "': " + created.error().message();
+    if (std::string refusal = keptRecordsRefusal(*node, **created); !refusal.empty()) return refusal;
     auto runtime = std::move(*created);
     runtime->outputPayload->setDisposable(node->isDisposable);
     // SELECT dodany do działającego planu nie zaczyna w historycznym origin całego systemu.

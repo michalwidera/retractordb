@@ -2,9 +2,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <ctime>
+#include <format>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <print>
 #include <sstream>
 #include <utility>
@@ -178,30 +182,75 @@ void Formatter::renderGnuplotOhlc(const ptree &row, int count, const std::string
   }
 }
 
+namespace {
+
+/// Napis w line protocol: w cudzyslowie, z ucieczka `"` i `\`. Nowa linia konczylaby wiersz, wiec idzie
+/// jako dwa znaki `\n`.
+std::string influxString(const std::string &text) {
+  std::string quoted = "\"";
+  for (const char c : text) {
+    if (c == '\n') {
+      quoted += "\\n";
+      continue;
+    }
+    if (c == '"' || c == '\\') quoted += '\\';
+    quoted += c;
+  }
+  return quoted + '"';
+}
+
+/// Cala tresc `text` jako liczba dziesietna; strtod sam przyjmuje takze zapis szesnastkowy i spacje z przodu.
+std::optional<double> decimalNumber(const std::string &text) {
+  if (text.empty() || text.find_first_not_of("+-.0123456789eE") != std::string::npos) return std::nullopt;
+  char *end          = nullptr;
+  const double value = std::strtod(text.c_str(), &end);
+  if (*end != '\0') return std::nullopt;
+  return value;
+}
+
+/// Liczba dla line protocol i Graphite albo nullopt, gdy format nie ma dla niej zapisu: NaN, nieskonczonosc, tekst.
+/// RATIONAL przychodzi jako `n/d` i jest dzielony tutaj, bo na ulamku baza nie policzy sredniej (#707).
+std::optional<std::string> finiteNumber(const std::string &text) {
+  const auto slash     = text.find('/');
+  const auto numerator = decimalNumber(text.substr(0, slash));
+  if (!numerator) return std::nullopt;
+  if (slash == std::string::npos) return std::isfinite(*numerator) ? std::optional(text) : std::nullopt;
+  const auto denominator = decimalNumber(text.substr(slash + 1));
+  if (!denominator || !std::isfinite(*numerator / *denominator)) return std::nullopt;
+  return std::format("{}", *numerator / *denominator);
+}
+
+}  // namespace
+
 void Formatter::renderGraphite(const ptree &row, const std::string &nullmap, const std::string &input, const ptree &schema) {
   int i{0};
   for (const auto &column : columns(schema)) {
-    if (!isNullAt(nullmap, i)) {
+    // Odbiorca czyta wartosc jako liczbe i odrzuca kazdy inny wiersz.
+    const auto value = finiteNumber(row.get(std::to_string(i), ""));
+    if (!isNullAt(nullmap, i) && value) {
       // Element tablicy dostaje wlasny czlon sciezki: w graphite kropka JEST separatorem
       // hierarchii, wiec numbers.v.0 jest tam naturalna nazwa metryki. Pole jednoelementowe
       // zostaje bez sufiksu -- inaczej kazdy istniejacy strumien skalarny zmienilby nazwy
       // metryk, a nie o to w tej poprawce chodzi.
       const std::string metric = column.width > 1 ? column.field + "." + std::to_string(column.index) : column.field;
-      std::println("{}.{} {} {}", input, metric, row.get(std::to_string(i), ""), (unsigned long long)time(nullptr));
+      std::println("{}.{} {} {}", input, metric, *value, (unsigned long long)time(nullptr));
     }
     ++i;
   }
 }
 
 void Formatter::renderInfluxDB(const ptree &row, const std::string &nullmap, const std::string &input, const ptree &schema) {
-  // https://docs.influxdata.com/influxdb/v1.5/write_protocols/line_protocol_tutorial/
+  // https://docs.influxdata.com/influxdb/v1/write_protocols/line_protocol_reference/
   using namespace std::chrono;
   int i{0};
   bool firstValNoComma(true);
   std::stringstream line;
   line << input << " ";
   for (const auto &column : columns(schema)) {
-    if (!isNullAt(nullmap, i)) {
+    // Bez db.field_type (starszy serwer) wartosc liczy sie jak liczba.
+    const auto text  = row.get(std::to_string(i), "");
+    const auto value = schema.get("db.field_type." + column.field, "") == "STRING" ? influxString(text) : finiteNumber(text);
+    if (!isNullAt(nullmap, i) && value) {
       if (firstValNoComma)
         firstValNoComma = false;
       else
@@ -209,7 +258,7 @@ void Formatter::renderInfluxDB(const ptree &row, const std::string &nullmap, con
       // Podkreslenie, nie kropka i nie nawias: w line protocol kropka rozdziela pomiar od
       // klucza pola, a nawiasy w kluczu wymagaja escapowania. v_0 przechodzi bez obrobki.
       const std::string key = column.width > 1 ? column.field + "_" + std::to_string(column.index) : column.field;
-      line << key << "=" << row.get(std::to_string(i), "");
+      line << key << "=" << *value;
     }
     ++i;
   }

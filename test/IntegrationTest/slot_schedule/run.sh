@@ -18,7 +18,20 @@
 #     Na Linuksie sygnal procesu trafia do watku glownego; gdzie indziej moze trafic do watku
 #     komunikacyjnego, ktory snu nie przerwie - tam sprawdzana jest tylko gorna granica.
 # Progi sa luzne wobec jitteru i obciazenia CI, a kilkukrotnie ponizej efektu snu wzglednego.
+#
+# Test mierzy harmonogram silnika, a nie dysk, wiec magazyny, log i pliki pomocnicze leza w pamieci (/dev/shm),
+# jesli system ja ma, a po przebiegu wracaja do katalogu work. Slot sam zapisuje swoj rekord, wiec gdy ext4 stanie
+# na kilkaset ms, silnik czeka razem z kazdym, kto pisze na ten dysk. Pod kopiowaniem duzego drzewa plikow punkt 5
+# padal na ext4 10 razy na 96, z odchyleniem rownym przestojowi dysku (~1,1 s), a w pamieci ani razu na 104.
 set -e
+if [ -z "$RDB_SLOT_RAM" ] && [ -d /dev/shm ] && RDB_SLOT_RAM=$(mktemp -d /dev/shm/rdb_slot.XXXXXX); then
+  trap 'rm -rf "${RDB_SLOT_RAM:?}"' EXIT
+  export RDB_SLOT_RAM
+  status=0
+  TMPDIR=$RDB_SLOT_RAM bash "$0" || status=$?
+  rm -rf work && cp -R "$RDB_SLOT_RAM" work
+  exit "$status"
+fi
 . "$(dirname "$0")/../serverlib.sh"
 
 # Odpytywanie w tle konczy plik `stop`; przy porazce w polowie zabija je sprzatanie.
@@ -31,7 +44,12 @@ slot_cleanup() {
 }
 trap slot_cleanup EXIT INT TERM
 
-rm -rf work && mkdir work && cd work
+timing=$PWD/timing.py
+if [ -n "$RDB_SLOT_RAM" ]; then
+  cd "$RDB_SLOT_RAM"
+else
+  rm -rf work && mkdir work && cd work
+fi
 
 # Rekordy INTEGER o wartosciach od $2 do $3 w kolejnosci bajtow maszyny.
 write_ints() {
@@ -39,7 +57,7 @@ write_ints() {
 }
 watch_start() {
   rm -f stop times.txt
-  python3 ../timing.py watch stop 4 times.txt "$@" </dev/null >/dev/null 2>&1 &
+  python3 "$timing" watch stop 4 times.txt "$@" </dev/null >/dev/null 2>&1 &
   watcher=$!
 }
 watch_stop() {
@@ -47,7 +65,7 @@ watch_stop() {
   wait "$watcher"
   watcher=""
 }
-check() { python3 ../timing.py "$@"; }
+check() { python3 "$timing" "$@"; }
 # same_records <a> <b> - artefakty INTEGER bajtowo rowne; przy roznicy oba rozpisane na wartosci,
 # bo z CI (macOS, #408) zostaje tylko log, a samo `cmp` mowi jedynie, ze sie roznia.
 same_records() {

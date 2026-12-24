@@ -9,6 +9,8 @@
 #include "qTree.hpp"
 #include "rdb/error.hpp"
 
+class PersistentCounter;
+
 /// @brief Wczytanie zestawu RQL z TEKSTU i sprzatanie artefaktow poprzedniego planu.
 ///
 /// Obie czynnosci sa wspolne dla dwoch drog, ktorymi plan trafia do silnika: startu
@@ -45,15 +47,36 @@ struct PlanSource {
 /// - [plansource.drop-stale-plan-artifacts.1~1] pomijać dyrektywy kompilatora i brać katalog z dyrektywy `:STORAGE` planu, bez katalogu domyślnego (pusty = katalog roboczy).
 /// - [plansource.drop-stale-plan-artifacts.2~1] dla deklaracji kasować wyłącznie `<id>.desc` zapisany przed #346 z TYPE DEVICE, gdy plan deklaruje TYPE BINFILE, a REF i sloty się zgadzają; każdy inny `.desc` deklaracji, także przy błędzie jego sprawdzenia lub odczytu, zostawiać.
 /// - [plansource.drop-stale-plan-artifacts.3~1] dla pozostałych węzłów, także pośrednich i instancji generatora, kasować pełną rodzinę plików: `<id>.desc`, plik danych (nazwa z `FILE` albo id) z cieniem `.shadow`, `.meta` z cieniem oraz segmenty retencji `<nazwa>_segment_N` z cieniami.
-/// - [plansource.drop-stale-plan-artifacts.4~1] przy dyrektywie `:ROTATION` zostawiać pliki węzłów plikowych i kasować tylko rodziny strumieni MEMORY (`VOLATILE` albo `STORAGE memory`).
+/// - [plansource.drop-stale-plan-artifacts.4~2] przy dyrektywie `:ROTATION` przenosić pliki węzłów plikowych do archiwum, zostawiając ich `<id>.desc`, a rodziny strumieni MEMORY (`VOLATILE` albo `STORAGE memory`) kasować.
 /// - [plansource.drop-stale-plan-artifacts.5~1] błąd usunięcia pliku logować ostrzeżeniem i iść dalej, a błąd odczytu katalogu kończyć tylko szukanie segmentów.
 ///   Zakres testow: `PlanSource.cleanup_errors_leave_files_but_do_not_stop_the_start` (pominiety pod root; tresci ostrzezenia nie sprawdza, bo Release wycina SPDLOG_WARN).
+/// - [plansource.drop-stale-plan-artifacts.6~1] archiwizować pod numerem przerwanej sesji, o jeden mniejszym od zapisanego w pliku licznika, a gdy numeru 0 jeszcze nie rozdano albo archiwum któregoś z plików już go nosi - pod pierwszym wolnym numerem zarezerwowanym w liczniku; istniejącego archiwum nie nadpisywać.
+/// - [plansource.drop-stale-plan-artifacts.7~1] zwracać błąd licznika albo przemianowania, a pliki tej archiwizacji zostawiać wtedy pod dawnymi nazwami.
 ///
-/// @note Katalog domyslny konfiguracji dopisuje do planu wolajacy. Przy `:ROTATION` poprzednie przebiegi
-///       sa danymi, a `.desc` i `.meta` strumienia MEMORY to konfiguracja POPRZEDNIEGO przebiegu (magazyn
-///       bierze TYPE i RETMEMORY z pliku). Do 2026-09-27 znikaly tylko `<id>`, `<id>.desc` i `<id>.meta`:
-///       stare segmenty wracaly pod swieze metadane ("record count mismatch"), a pliki wezlow posrednich rosly.
-void dropStalePlanArtifacts(const qTree &plan);
+/// @note Katalog domyslny konfiguracji dopisuje do planu wolajacy. Wolac przed otwarciem licznika sesji:
+///       numer zarezerwowany dla zastanych plikow ma byc mniejszy od numeru nowej sesji. Do 0.1.16 przy
+///       `:ROTATION` pliki zostawaly na miejscu: nowa sesja dopisywala do nich, archiwum mieszalo dwie sesje,
+///       a strumien siegajacy w historie dostawal same NULL (#707). Numer przerwanej sesji jest dokladny, gdy
+///       pliki zostaly po ostatniej sesji; starszych, spoza jej planu, nie da sie przypisac.
+///       `.desc` strumienia MEMORY to konfiguracja POPRZEDNIEGO przebiegu (magazyn bierze TYPE i RETMEMORY z
+///       pliku). Do 2026-09-27 znikaly tylko `<id>`, `<id>.desc` i `<id>.meta`: stare segmenty wracaly pod
+///       swieze metadane ("record count mismatch"), a pliki wezlow posrednich rosly.
+[[nodiscard]] rdb::Result<> dropStalePlanArtifacts(const qTree &plan);
+
+/// Funkcja dropStaleAdHocArtifacts powinna:
+/// - [plansource.drop-stale-ad-hoc-artifacts.1~1] dla węzłów wynikowych z listy nazw stosować regułę startu planu: bez otwartego licznika sesji kasować pełną rodzinę plików, a z licznikiem przenosić pliki węzłów plikowych do archiwum; pozostałych węzłów, dyrektyw i deklaracji nie dotykać.
+/// - [plansource.drop-stale-ad-hoc-artifacts.2~1] wybierać numer archiwum jak dropStalePlanArtifacts, licząc przerwaną sesję od numeru bieżącej, który pozostaje bez zmian.
+/// - [plansource.drop-stale-ad-hoc-artifacts.3~2] zanim zmieni jakikolwiek plik, odmawiać według reguły checkFileOwners dla węzłów z listy, z plikiem otwartego licznika sesji w miejscu dyrektywy `:ROTATION`; dla pustej listy nie robić nic.
+///
+/// @param storageDir katalog magazynu dzialajacego planu - dyrektyw `:STORAGE` i `:ROTATION` w drzewie juz nie ma
+/// @param session licznik biezacej sesji albo nullptr, gdy plan nie ma `:ROTATION`
+///
+/// @note Wolac po ostatniej kontroli, ktora moze odrzucic zapytanie, i przed otwarciem magazynow: odmowa nie
+///       moze zmieniac plikow. Strumien ad hoc nie nalezy do planu, wiec start jego plikow nie sprzata, a to
+///       samo zapytanie po restarcie albo po `--reset` dopisywalo do nich i dostawalo same NULL (#707).
+[[nodiscard]] rdb::Result<> dropStaleAdHocArtifacts(const qTree &plan, std::string_view storageDir,
+                                                    const std::vector<std::string> &streamNames,
+                                                    const PersistentCounter *session);
 
 /// Funkcja checkKeptStores powinna:
 /// - [plansource.check-kept-stores.1~1] dla planu bez dyrektywy `:ROTATION` zwracać pustą odmowę.
@@ -72,19 +95,19 @@ void dropStalePlanArtifacts(const qTree &plan);
                                            const std::vector<std::string> &streamNames = {});
 
 /// Funkcja checkDescriptorFiles powinna:
-/// - [plansource.check-descriptor-files.1~1] pomijać dyrektywy; przy pustej liście nazw badać deklaracje zawsze, a węzły wynikowe tylko przy `:ROTATION` i poza strumieniami MEMORY; przy niepustej liście badać każdy węzeł z listy.
+/// - [plansource.check-descriptor-files.1~2] pomijać dyrektywy; deklaracje badać zawsze, a węzły wynikowe tylko przy `:ROTATION` i poza strumieniami MEMORY; przy niepustej liście nazw tylko węzły z listy.
 /// - [plansource.check-descriptor-files.2~1] pomijać węzeł bez pliku `<id>.desc` w katalogu planStorageDir(plan, defaultStorageDir), a `.desc` niebędący zwykłym plikiem ani dowiązaniem, błąd lstat i błąd wczytania zgłaszać jak checkKeptStores.
 /// - [plansource.check-descriptor-files.3~1] odrzucać z klasą Plan TYPE z pliku spoza typów deklaracji (dla deklaracji) albo spoza typów zapisywalnych (dla węzła wynikowego).
 /// - [plansource.check-descriptor-files.4~1] dla TYPE TEXTSOURCE odrzucać z klasą Plan pole o niezerowej długości typu innego niż BYTE, INTEGER, UINT, FLOAT, DOUBLE i STRING.
-/// - [plansource.check-descriptor-files.5~1] odrzucać z klasą Plan rozjazd schematu, porównując deskryptor planu z deskryptorem pliku w kierunku plan == plik.
+/// - [plansource.check-descriptor-files.5~2] odrzucać z klasą Plan rozjazd schematu: dla deklaracji porównując deskryptor planu z deskryptorem pliku w kierunku plan == plik, a dla węzła wynikowego także wtedy, gdy pola danych różnią się liczbą, typem, rozmiarem albo krotnością; nazwy pól pomijać.
 /// - [plansource.check-descriptor-files.6~1] dla węzła wynikowego odrzucać z klasą Plan każde niepuste REF w pliku.
 /// - [plansource.check-descriptor-files.7~1] dla deklaracji przepuszczać tylko dawny TYPE DEVICE (sprzed #346) zwykłego pliku binarnego, gdy plan deklaruje TYPE BINFILE, a REF i sloty się zgadzają, a poza nim odrzucać z klasą Plan różnicę TYPE albo REF między plikiem a planem.
 /// - [plansource.check-descriptor-files.8~1] zwracać pierwszą znalezioną odmowę, a pustą, gdy wszystkie pliki zgadzają się z planem.
 ///
 /// @note Magazyn bierze TYPE i REF z pliku, nie z planu (#346): do tej zmiany plan wskazywal `w.txt`, a silnik
 ///       czytal `v.txt` sprzed zmiany. Przepuszczony dawny TYPE DEVICE zastepuje dropStalePlanArtifacts().
-///       Ad-hoc przekazuje tylko nowo dodawane strumienie, ktorych deskryptory zostaja takze bez ROTATION i dla
-///       MEMORY (#473). REF w `.desc` wyniku przenioslby zapis tam, gdzie plan nie pisze (#278).
+///       Ad-hoc przekazuje tylko nowo dodawane strumienie, a ich zastane pliki traktuje jak start planu: bez
+///       ROTATION i dla MEMORY kasuje (#707). REF w `.desc` wyniku przenioslby zapis tam, gdzie plan nie pisze (#278).
 ///       Descriptor::operator== jest asymetryczny, stad kierunek jak w rdb::verifyDescriptorMatch.
 [[nodiscard]] rdb::Refusal checkDescriptorFiles(qTree &plan, std::string_view defaultStorageDir,
                                                 const std::vector<std::string> &streamNames = {});
@@ -110,8 +133,25 @@ void dropStalePlanArtifacts(const qTree &plan);
 /// - [plansource.check-storage-directory.4~1] dla ścieżki, która nie jest katalogiem (także ENOTDIR ze stat), zwracać odmowę klasy Plan, a dla innego błędu stat odmowę klasy Environment, w obu przypadkach z errno.
 [[nodiscard]] rdb::Refusal checkStorageDirectory(const qTree &plan, std::string_view defaultStorageDir);
 
+/// Funkcja checkFileOwners powinna:
+/// - [plansource.check-file-owners.1~1] odrzucać z klasą Plan plan, w którym plik zapisywany przez jeden węzeł należy też do innego: jest jego plikiem albo źródłem jego deklaracji, podając strumień, plik i właściciela.
+/// - [plansource.check-file-owners.2~1] za pliki zapisywane uważać `<id>.desc` każdego węzła, a dla węzła wynikowego, także pośredniego i MEMORY, całą rodzinę kasowaną przez start: plik danych (nazwa z `FILE` albo id) z cieniem `.shadow`, `.meta` z cieniem i segmenty retencji z cieniami, niezależnie od RETENTION w planie.
+/// - [plansource.check-file-owners.3~1] odrzucać zapis do pliku licznika z dyrektywy `:ROTATION`.
+/// - [plansource.check-file-owners.4~1] porównywać ścieżki rozwiązane względem katalogu roboczego i dowiązań, bez rozróżniania wielkości liter; w ścieżce wyniku nie rozwiązywać ostatniego członu.
+/// - [plansource.check-file-owners.5~1] przyjmować źródło wspólne dla kilku deklaracji, także gdy leży w katalogu magazynu.
+/// - [plansource.check-file-owners.6~1] przy niepustej liście nazw badać tylko pliki zapisywane przez węzły z listy, porównując je ze wszystkimi węzłami planu.
+/// - [plansource.check-file-owners.7~1] nie zmieniać ani nie otwierać żadnego pliku.
+///
+/// @note #708: magistrala porownuje pliki tylko miedzy instancjami. Do 0.1.16 dwa wyniki w jednym pliku konczyly
+///       proces bledem krytycznym przy pierwszym zapisie, a wynik wskazujacy zrodlo - przez `FILE` albo sama
+///       nazwe strumienia - kasowal plik uzytkownika w dropStalePlanArtifacts. Segmenty licza sie zawsze, bo
+///       start kasuje je takze po poprzednim planie: strumienie `x` i `x_segment_0` nie moga stac obok siebie.
+///       Ad-hoc moze zadeklarowac zrodlo, ktore dzialajacy plan wlasnie pisze - niczego to nie kasuje.
+[[nodiscard]] rdb::Refusal checkFileOwners(const qTree &plan, std::string_view defaultStorageDir,
+                                           const std::vector<std::string> &streamNames = {});
+
 /// Funkcja checkPlanStorage powinna:
-/// - [plansource.check-plan-storage.1~1] wykonywać kolejno checkStorageDirectory, checkKeptStores, checkDescriptorFiles, checkDeclaredSources i checkOutputFilesOpenable z tymi samymi argumentami i zwracać pierwszą niepustą odmowę.
+/// - [plansource.check-plan-storage.1~2] wykonywać kolejno checkStorageDirectory, checkFileOwners, checkKeptStores, checkDescriptorFiles, checkDeclaredSources i checkOutputFilesOpenable z tymi samymi argumentami i zwracać pierwszą niepustą odmowę.
 /// - [plansource.check-plan-storage.2~1] nie sprawdzać licznika rotacji, który wołający sprawdza osobno przez checkRotationCounter.
 ///
 /// @note Wspolny preflight czterech drog (#473), przed kasowaniem plikow, importem i rezerwacja. Pusta lista
@@ -198,8 +238,9 @@ struct CounterCheck {
 ///       `FILE`, wiec dwa plany o rozlacznych nazwach moga wskazywac jeden magazyn. Deklaracje sa zrodlami
 ///       TYLKO DO ODCZYTU (wiele serwerow czytajacych jeden plik jest poprawne - it_multiserver_uniqueness),
 ///       a `rdb::memoryFile` nie dotyka systemu plikow. Powtorzenie nie wnosi nic, bo roszczenie porownuje
-///       wylacznie instancje. ZNANY LIMIT: REF (rdb::StoragePaths::relocateFromRef) z planu nie widac, a
-///       czytanie deskryptorow przy roszczeniu byloby operacja dyskowa w sciezce atomowej i krotkiej.
+///       wylacznie instancje; dwa strumienie jednego planu przy jednym pliku odrzuca checkFileOwners.
+///       ZNANY LIMIT: REF (rdb::StoragePaths::relocateFromRef) z planu nie widac, a czytanie deskryptorow
+///       przy roszczeniu byloby operacja dyskowa w sciezce atomowej i krotkiej.
 [[nodiscard]] std::vector<std::string> planStorePaths(const qTree &plan, std::string_view defaultStorageDir);
 
 /// Funkcja checkOutputFilesOpenable powinna:
