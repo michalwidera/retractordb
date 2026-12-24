@@ -78,6 +78,7 @@ class dataModel;
 /// - [executorsm.executorsm.22~1] obsługiwać komendę horizon: nazwa strumienia o najszybszym interwale, ten interwał, bieżąca chwila osi, horyzont osi i czas do niego w sekundach czasu logicznego (przed budową osi epoki chwila 0 i horyzont z planu), a przy braku planu i w trakcie zamykania odpowiedź jak na get.
 /// - [executorsm.executorsm.23~1] w adhoc odrzucać przed roszczeniem nazw zapytanie, po którym horyzont osi planu leżałby przed bieżącą chwilą powiększoną o najszybszy interwał osi albo podstawa osi wyszłaby poza int64, z komunikatem podającym ten horyzont, i liczyć dalej dotychczasowy plan.
 /// - [executorsm.executorsm.24~1] przy `timing.horizon = "restart"` po osiągnięciu horyzontu osi w epoce z co najmniej jednym slotem kończyć epokę rozesłaniem znacznika końca pracy i zaczynać nową z tekstu planu bieżącej epoki (bez zapytań ad hoc i bez kontroli DO SYSTEM), a bez tej opcji albo przed pierwszym slotem kończyć pracę błędem silnika z nazwą strumienia wyznaczającego horyzont.
+/// - [executorsm.executorsm.25~1] w adhoc sprawdzać przed roszczeniem nazw zastane pliki nowych wyników tak jak start planu: przy otwartym liczniku sesji odmawiać, gdy ich `.desc` różni się od zapytania typami pól albo konfiguracją magazynu, a bez licznika i dla MEMORY nie badać ich, bo import je kasuje.
 struct executorsm {
   /// Odmowa budowy modelu wraca do launchera, ktory dla K2 woluje refusePlan (#474).
   rdb::Refusal initializationError;

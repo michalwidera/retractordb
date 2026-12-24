@@ -6,8 +6,16 @@
 get_filename_component(TestID ${CMAKE_CURRENT_SOURCE_DIR} NAME)
 set(TestID "it_${TestID}")
 
-foreach(scenario rotation_killed rotation_added adhoc_restart adhoc_reset
-                 adhoc_rotation)
+foreach(
+  scenario
+  rotation_killed
+  rotation_added
+  adhoc_restart
+  adhoc_reset
+  adhoc_rotation
+  adhoc_type
+  adhoc_retention)
+  # covers: executorsm.executorsm.25~1
   add_test(
     NAME ${TestID}-${scenario}
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}

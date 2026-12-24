@@ -337,7 +337,7 @@ rdb::Result<> dropStaleAdHocArtifacts(const qTree &plan, const std::string_view 
   const std::filesystem::path dir = storageDir;
   // Magistrala porownuje pliki tylko MIEDZY instancjami, wiec `FILE` moze wskazac plik, na ktorym wlasnie
   // pracuje ten plan. Bez tej odmowy sprzatanie skasowaloby dane zywego strumienia albo jego zrodlo.
-  // checkPlanStorage() sprawdza to wczesniej, ale na kopii planu bez dyrektyw, wiec bez licznika sesji.
+  // getAdHoc() sprawdza to juz przed importem (checkPlanStorage); tu ostatni raz przed kasowaniem.
   if (std::string conflict = fileConflict(plan, dir, streamNames, session == nullptr ? std::string{} : session->filename());
       !conflict.empty())
     return rdb::fail(rdb::Errc::Config, std::move(conflict));
@@ -385,9 +385,9 @@ rdb::Refusal checkDescriptorFiles(qTree &plan, const std::string_view defaultSto
   const std::filesystem::path dir = planStorageDir(plan, defaultStorageDir);
   for (auto &q : plan) {
     if (q.isCompilerDirective()) continue;
-    // Wymiana planu kasuje wyniki bez ROTATION i MEMORY. Import ad-hoc ich nie kasuje,
-    // wiec dla listy nowych nazw badamy kazdy zachowany deskryptor (#473).
-    if (streamNames.empty() && !q.isDeclaration() && (!rotation || isMemoryStream(q))) continue;
+    // Start planu i import ad-hoc kasuja pliki wynikow bez ROTATION i MEMORY, zanim otworza magazyn (clearStore),
+    // wiec ich `.desc` niczego nie przesadza. Do #707 import je zachowywal i badal kazdy z nich (#473).
+    if (!q.isDeclaration() && (!rotation || isMemoryStream(q))) continue;
     if (!streamNames.empty() && std::ranges::find(streamNames, q.id) == streamNames.end()) continue;
     const std::filesystem::path descFile = dir / (q.id + ".desc");
     bool exists                          = false;

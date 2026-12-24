@@ -253,6 +253,14 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
   const auto deviceReport = deviceTimeoutReport(coreInstanceCopy, cfgSourcesTimeout, noClockMode, adHocStreams);
 
   if (!adHocStreams.empty()) {
+    // Drzewo dzialajacego planu nie ma juz dyrektyw, a od `:ROTATION` zalezy, czy import zachowa zastane pliki
+    // nowych wynikow, czyli czy ich `.desc` musi zgadzac sie z zapytaniem (#707). importFrom() dyrektyw nie bierze.
+    if (pCounterPtr) {
+      query rotation;
+      rotation.id       = ":ROTATION";
+      rotation.filename = pCounterPtr->filename();
+      coreInstanceCopy.push_back(rotation);
+    }
     if (const rdb::Refusal refusal = checkPlanStorage(coreInstanceCopy, activeStorageDir, adHocStreams);
         !refusal.message.empty()) {
       ptRetval.put("db", "Rejected: " + refusal.message);

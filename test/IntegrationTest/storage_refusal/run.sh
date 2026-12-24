@@ -16,8 +16,10 @@ cp fake_restart.sh fakebin/systemctl
 cp fake_restart.sh fakebin/launchctl
 chmod +x fakebin/systemctl fakebin/launchctl
 # Samo zrodlo nadal czyta i nadaje wiersze, lecz nie zapisuje metadanych wyniku
-# miedzy migawkami dysku. Kazdy kandydat doklada juz wlasny SELECT.
-cat > base.rql <<'RQL'
+# miedzy migawkami dysku. Kazdy kandydat doklada juz wlasny SELECT. Zapytanie ad hoc nie niesie dyrektyw,
+# wiec ROTATION, pod ktora zastany .desc wyniku zostaje i jest sprawdzany, ma tam dzialajacy plan.
+cat > base.rql <<RQL
+$([ "$mode" != adhoc ] || echo "ROTATION 'counter.txt'")
 STORAGE 'store'
 DECLARE a DOUBLE STREAM src, 1/8 TEXTFILE 'data.txt'
 RQL
@@ -157,14 +159,13 @@ for kind in missing_directory not_directory output_parent output_directory outpu
       expected="is a FIFO"
       ;;
     select_syntax|select_schema|select_type)
-      # Start/reset zachowuja wynik tylko z ROTATION; ad-hoc zachowuje go takze bez niej.
+      # Zastany .desc wyniku liczy sie tylko z ROTATION; bez niej start, reset i ad-hoc go kasuja.
       rotation="ROTATION 'counter.txt'"
       case "$kind" in
         select_syntax) printf '{ INTEGER }' >"store/$out.desc"; expected="descriptor parse failed" ;;
         select_schema) printf '{ STRING v[64] }' >"store/$out.desc"; expected="descriptor schema mismatch" ;;
         select_type) printf '{ DOUBLE v TYPE UNKNOWN }' >"store/$out.desc"; expected="written with STORAGE UNKNOWN" ;;
       esac
-      if [ "$mode" = adhoc ] && [ "$kind" = select_type ]; then expected="unsupported storage type"; fi
       ;;
   esac
   printf '%s\n' "$rotation" "STORAGE '$dir'" \

@@ -95,7 +95,7 @@ struct PlanSource {
                                            const std::vector<std::string> &streamNames = {});
 
 /// Funkcja checkDescriptorFiles powinna:
-/// - [plansource.check-descriptor-files.1~1] pomijać dyrektywy; przy pustej liście nazw badać deklaracje zawsze, a węzły wynikowe tylko przy `:ROTATION` i poza strumieniami MEMORY; przy niepustej liście badać każdy węzeł z listy.
+/// - [plansource.check-descriptor-files.1~2] pomijać dyrektywy; deklaracje badać zawsze, a węzły wynikowe tylko przy `:ROTATION` i poza strumieniami MEMORY; przy niepustej liście nazw tylko węzły z listy.
 /// - [plansource.check-descriptor-files.2~1] pomijać węzeł bez pliku `<id>.desc` w katalogu planStorageDir(plan, defaultStorageDir), a `.desc` niebędący zwykłym plikiem ani dowiązaniem, błąd lstat i błąd wczytania zgłaszać jak checkKeptStores.
 /// - [plansource.check-descriptor-files.3~1] odrzucać z klasą Plan TYPE z pliku spoza typów deklaracji (dla deklaracji) albo spoza typów zapisywalnych (dla węzła wynikowego).
 /// - [plansource.check-descriptor-files.4~1] dla TYPE TEXTSOURCE odrzucać z klasą Plan pole o niezerowej długości typu innego niż BYTE, INTEGER, UINT, FLOAT, DOUBLE i STRING.
@@ -106,8 +106,8 @@ struct PlanSource {
 ///
 /// @note Magazyn bierze TYPE i REF z pliku, nie z planu (#346): do tej zmiany plan wskazywal `w.txt`, a silnik
 ///       czytal `v.txt` sprzed zmiany. Przepuszczony dawny TYPE DEVICE zastepuje dropStalePlanArtifacts().
-///       Ad-hoc przekazuje tylko nowo dodawane strumienie, ktorych deskryptory zostaja takze bez ROTATION i dla
-///       MEMORY (#473). REF w `.desc` wyniku przenioslby zapis tam, gdzie plan nie pisze (#278).
+///       Ad-hoc przekazuje tylko nowo dodawane strumienie, a ich zastane pliki traktuje jak start planu: bez
+///       ROTATION i dla MEMORY kasuje (#707). REF w `.desc` wyniku przenioslby zapis tam, gdzie plan nie pisze (#278).
 ///       Descriptor::operator== jest asymetryczny, stad kierunek jak w rdb::verifyDescriptorMatch.
 [[nodiscard]] rdb::Refusal checkDescriptorFiles(qTree &plan, std::string_view defaultStorageDir,
                                                 const std::vector<std::string> &streamNames = {});

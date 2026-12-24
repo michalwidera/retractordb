@@ -948,7 +948,7 @@ TEST(PlanSource, declared_descriptor_must_match_the_source_kind_and_path) {
 // Ad-hoc sprawdza tylko nowo dodawane strumienie (#278): niezgodny `.desc` strumienia spoza listy
 // nie blokuje importu, a dodawanego - tak, tym samym komunikatem co przy starcie.
 TEST(PlanSource, descriptor_check_can_be_limited_to_named_streams) {
-  // covers: plansource.check-descriptor-files.1~1, plansource.check-descriptor-files.8~1
+  // covers: plansource.check-descriptor-files.1~2, plansource.check-descriptor-files.8~1
   namespace fs       = std::filesystem;
   const fs::path dir = "descriptor_check_names";
   fs::remove_all(dir);
@@ -978,7 +978,7 @@ TEST(PlanSource, descriptor_check_can_be_limited_to_named_streams) {
 // w dowolne miejsce (#278). Pod :ROTATION, gdy pliki zostaja, jest to odmowa przed startem. Bez
 // rotacji start i tak kasuje `.desc` wezla.
 TEST(PlanSource, kept_select_descriptor_must_not_move_the_data_file) {
-  // covers: plansource.check-descriptor-files.1~1, plansource.check-descriptor-files.6~1
+  // covers: plansource.check-descriptor-files.1~2, plansource.check-descriptor-files.6~1
   namespace fs       = std::filesystem;
   const fs::path dir = "kept_select_ref";
   fs::remove_all(dir);
@@ -1169,38 +1169,36 @@ TEST(PlanSource, output_preflight_distinguishes_plan_and_environment_without_cre
   fs::remove_all(dir);
 }
 
-// Ad-hoc nie usuwa .desc wynikow: bez ROTATION oraz dla MEMORY musza przejsc kontrole.
-TEST(PlanSource, adhoc_checks_retained_select_descriptors_and_only_the_new_streams) {
-  // covers: plansource.check-descriptor-files.1~1, plansource.check-descriptor-files.3~1, plansource.check-descriptor-files.5~2
-  // covers: plansource.check-plan-storage.1~2
+// Zastany .desc nowego wyniku ad hoc liczy sie tylko wtedy, gdy import zachowa pliki: pod ROTATION i poza
+// MEMORY. W pozostalych przypadkach import je kasuje, tak samo jak start planu, wiec niczego nie przesadzaja.
+// Do 0.1.16 import zachowywal pliki, wiec niezgodny .desc byl odmowa takze bez ROTATION (#473, #707).
+TEST(PlanSource, adhoc_checks_only_the_kept_descriptors_of_the_new_streams) {
+  // covers: plansource.check-descriptor-files.1~2, plansource.check-descriptor-files.5~2, plansource.check-plan-storage.1~2
   namespace fs       = std::filesystem;
   const fs::path dir = "preflight_adhoc_descriptor";
   fs::remove_all(dir);
   fs::create_directory(dir);
   std::ofstream(dir / "input.txt") << "1\n";
-  qTree plan;
-  ASSERT_EQ(parsePlanText(plan,
-                          "STORAGE 'preflight_adhoc_descriptor'\n"
-                          "DECLARE a DOUBLE STREAM src, 1 TEXTFILE 'preflight_adhoc_descriptor/input.txt'\n"
-                          "SELECT a STREAM disk FROM src\n"
-                          "SELECT a STREAM mem FROM src VOLATILE\n"
-                          "SELECT a STREAM fresh FROM src VOLATILE\n")
-                .status,
-            "OK");
-  compiler cm(plan);
-  ASSERT_EQ(cm.compile(), "OK");
-  for (const std::string name : {"disk", "mem"}) {
-    std::ofstream(dir / (name + ".desc")) << "{ STRING v[32] TYPE MEMORY RETMEMORY 1 }";
-    const auto mismatch = checkPlanStorage(plan, {}, {name});
-    EXPECT_EQ(mismatch.cls, rdb::ErrorClass::Plan);
-    EXPECT_TRUE(mismatch.message.contains("schema mismatch"));
-    std::ofstream(dir / (name + ".desc")) << "{ DOUBLE v TYPE UNKNOWN }";
-    const auto type = checkPlanStorage(plan, {}, {name});
-    EXPECT_EQ(type.cls, rdb::ErrorClass::Plan);
-    EXPECT_TRUE(type.message.contains("unsupported storage type"));
+  for (const std::string name : {"disk", "mem"})
+    std::ofstream(dir / (name + ".desc")) << "{ STRING v[32] }";
+  for (const bool rotation : {false, true}) {
+    qTree plan;
+    ASSERT_EQ(parsePlanText(plan, std::string(rotation ? "ROTATION 'preflight_adhoc_descriptor/counter'\n" : "") +
+                                      "STORAGE 'preflight_adhoc_descriptor'\n"
+                                      "DECLARE a DOUBLE STREAM src, 1 TEXTFILE 'preflight_adhoc_descriptor/input.txt'\n"
+                                      "SELECT a STREAM disk FROM src\n"
+                                      "SELECT a STREAM mem FROM src VOLATILE\n"
+                                      "SELECT a STREAM fresh FROM src\n")
+                  .status,
+              "OK");
+    compiler cm(plan);
+    ASSERT_EQ(cm.compile(), "OK");
+    const std::string kept = rotation ? "storage: descriptor schema mismatch in 'preflight_adhoc_descriptor/disk.desc'" : "";
+    EXPECT_EQ(checkPlanStorage(plan, {}, {"disk"}).message, kept);
+    EXPECT_EQ(checkPlanStorage(plan, {}).message, kept) << "ta sama regula przy starcie";
+    EXPECT_EQ(checkPlanStorage(plan, {}, {"mem"}).message, "");
+    EXPECT_EQ(checkPlanStorage(plan, {}, {"fresh"}).message, "") << "strumien spoza listy nie jest badany";
   }
-  EXPECT_TRUE(checkPlanStorage(plan, {}, {"fresh"}).message.empty());
-  EXPECT_TRUE(checkPlanStorage(plan, {}).message.empty()) << "start usunie te deskryptory";
   fs::remove_all(dir);
 }
 
@@ -1403,7 +1401,7 @@ TEST(PlanSource, kept_store_check_scope_and_error_classes) {
 // przy pustej liscie, TYPE spoza typow deklaracji, klasa K2 rozjazdu TYPE, REF i REF wyniku oraz
 // `.desc` niebedacy plikiem i blad lstat.
 TEST(PlanSource, descriptor_file_check_scope_and_error_classes) {
-  // covers: plansource.check-descriptor-files.1~1, plansource.check-descriptor-files.2~1, plansource.check-descriptor-files.3~1
+  // covers: plansource.check-descriptor-files.1~2, plansource.check-descriptor-files.2~1, plansource.check-descriptor-files.3~1
   // covers: plansource.check-descriptor-files.6~1, plansource.check-descriptor-files.7~1, plansource.check-descriptor-files.8~1
   namespace fs       = std::filesystem;
   const fs::path dir = "desc_scope";
@@ -1426,8 +1424,10 @@ TEST(PlanSource, descriptor_file_check_scope_and_error_classes) {
 
   std::ofstream(dir / "vol.desc") << "{ DOUBLE v TYPE UNKNOWN }";
   EXPECT_EQ(checkDescriptorFiles(plan, {}).message, "") << "MEMORY pod rotacja znika przy starcie";
-  EXPECT_TRUE(checkDescriptorFiles(plan, {}, {"vol"}).message.contains("unsupported storage type"));
+  EXPECT_EQ(checkDescriptorFiles(plan, {}, {"vol"}).message, "") << "i przy imporcie ad hoc";
   fs::remove(dir / "vol.desc");
+  std::ofstream(dir / "one.desc") << "{ INTEGER one_0 TYPE UNKNOWN }";
+  EXPECT_TRUE(checkDescriptorFiles(plan, {}, {"one"}).message.contains("unsupported storage type"));
 
   std::ofstream(dir / "two.desc") << "{ INTEGER two_0 REF \"elsewhere\" }";
   std::ofstream(dir / "one.desc") << "{ INTEGER one_0 REF \"elsewhere\" }";

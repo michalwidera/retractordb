@@ -11,6 +11,8 @@
 #   adhoc_restart    to samo zapytanie ad hoc po restarcie, w tym odmowa, ktora nie rusza plikow
 #   adhoc_reset      to samo zapytanie ad hoc po `xqry --reset`, bez restartu
 #   adhoc_rotation   jak adhoc_restart, ale pod ROTATION: stare pliki ida do archiwum
+#   adhoc_type       jak adhoc_restart, ale stare pliki maja inny typ pola: znikaja tak samo jak przy starcie
+#   adhoc_retention  jak adhoc_rotation, ale z inna RETENTION niz w zachowanym .desc: odmowa jak przy starcie
 #
 # Kazda sesja czyta inny zakres wartosci, wiec check.py rozpoznaje sesje po samych danych.
 set -e
@@ -192,6 +194,44 @@ case "$1" in
     python3 check.py temp/ah.old0 temp/ah.meta.old0 100 199 20
     cmp temp/ah.old0 saved/ah
     only_archives
+    ;;
+
+  adhoc_type)
+    source_values 100 199
+    server_start plain.rql
+    xqry -a 'SELECT src[0]*0.5 STREAM ah FROM src>2' > adhoc.txt 2>&1 || fail "zapytanie ad hoc odrzucone: $(cat adhoc.txt)"
+    wait_records temp/ah 20
+    grep -q FLOAT temp/ah.desc || fail "pierwszy ah nie jest FLOAT: $(cat temp/ah.desc)"
+    xqry -k
+    server_wait_exit
+
+    source_values 1000 1999
+    server_start plain.rql
+    adhoc
+    adhoc_rows 20
+    xqry -k
+    server_wait_exit
+    python3 check.py temp/ah temp/ah.meta 1000 1999 20
+    ;;
+
+  adhoc_retention)
+    source_values 100 199
+    server_start rotation.rql
+    xqry -a "$ADHOC RETENTION 10 2" > adhoc.txt 2>&1 || fail "zapytanie ad hoc odrzucone: $(cat adhoc.txt)"
+    wait_records temp/ah_segment_1 10
+    xqry -k
+    server_wait_exit
+    for file in temp/ah*; do cp "$file" saved/; done
+
+    server_start rotation.rql
+    # Do 0.1.16 zapytanie przechodzilo, a silnik po cichu bral RETENTION z zachowanego .desc.
+    if xqry -a "$ADHOC RETENTION 100 3" > refused.txt 2>&1; then fail "przyjeta RETENTION inna niz w zachowanym .desc"; fi
+    grep -q "keeps its files under ROTATION" refused.txt || fail "inna odmowa: $(cat refused.txt)"
+    [ "$(ls temp | grep -c '^ah')" -eq "$(ls saved | wc -l)" ] || fail "odmowa zmienila zestaw plikow strumienia ah"
+    for file in saved/*; do cmp "$file" "temp/$(basename "$file")" || fail "odmowa zmienila pliki strumienia ah"; done
+    xqry -a "$ADHOC RETENTION 10 2" > adhoc.txt 2>&1 || fail "ta sama RETENTION odrzucona: $(cat adhoc.txt)"
+    xqry -k
+    server_wait_exit
     ;;
 
   *)
