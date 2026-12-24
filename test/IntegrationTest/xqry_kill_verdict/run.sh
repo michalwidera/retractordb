@@ -23,12 +23,16 @@ rm -rf temp && mkdir -p temp
 
 # Test, ktory padnie przy zamrozonym serwerze, nie moze zostawic go zamrozonego: server_cleanup czekaloby wtedy
 # na odpowiedz na `kill`. Kod testu trzeba przekazac dalej, bo server_cleanup konczy test kodem zastanym w `$?`.
+# Bez `set +e` niezerowy kod przerywa pulapke przed server_cleanup: serwer zostaje, trzyma wyjscie testu az do
+# limitu ctest i odbiera polecenia nastepnego testu w tej samej przestrzeni nazw.
 thaw_and_cleanup() {
   local status=$?
-  [ -z "$_server_pid" ] || kill -CONT "$_server_pid" 2>/dev/null || true
-  return "$status"
+  set +e
+  [ -z "$_server_pid" ] || kill -CONT "$_server_pid" 2>/dev/null
+  (exit "$status")
+  server_cleanup
 }
-trap 'thaw_and_cleanup; server_cleanup' EXIT
+trap thaw_and_cleanup EXIT INT TERM
 
 # expect <nazwa> <oczekiwany kod> <kod> <plik stderr>
 expect() {
@@ -87,7 +91,7 @@ start_client() {
 server_start query.rql -k -r
 refused() {
   local rc=0
-  timeout 20 xqry "$@" </dev/null >refused.out 2>refused.err || rc=$?
+  run_timeout 20 xqry "$@" </dev/null >refused.out 2>refused.err || rc=$?
   expect "E ($*)" "$(errno_value EINVAL)" "$rc" refused.err
   expect_text "E ($*)" "xqry: --kill works alone or with --select and --elimitqry" refused.err
 }
@@ -109,10 +113,17 @@ if grep -q adhoc streams.out; then
 fi
 
 # --- A: serwer zabity ---
-kill -KILL "$_server_pid"
-server_wait_status >/dev/null
-rc=0
-xqry -k --config short.toml >killed.out 2>killed.err || rc=$?
+# Kazdy serwer na maszynie usuwa przy wyjsciu obiekty IPC zabitych instancji (sweepAbandonedResources), takze serwer
+# testu, ktory biegnie obok. Gdy zdazy przed klientem, klient mowi o braku obiektow, a nie o braku odpowiedzi.
+# Taka proba niczego nie rozstrzyga, wiec trzeba ja powtorzyc.
+for attempt in 1 2 3 4 5; do
+  [ "$attempt" -eq 1 ] || server_start query.rql -k -r
+  kill -KILL "$_server_pid"
+  server_wait_status >/dev/null
+  rc=0
+  xqry -k --config short.toml >killed.out 2>killed.err || rc=$?
+  if [ "$rc" -eq "$etimedout" ] || [ -n "$(shm_list "\.$RDB_NAMESPACE\$")" ]; then break; fi
+done
 expect A "$etimedout" "$rc" killed.err
 expect_text A "xqry: server did not answer within the timeout" killed.err
 
