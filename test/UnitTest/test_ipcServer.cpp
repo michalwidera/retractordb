@@ -105,7 +105,11 @@ void abandonQueueLock(const std::string &queueName) {
       IPC::shared_memory_object shm(IPC::open_only, queueName.c_str(), IPC::read_write);
       IPC::mapped_region region(shm, IPC::read_write);
       auto *header = reinterpret_cast<Header *>(static_cast<char *>(region.get_address()) + Impl::ManagedOpenOrCreateUserOffset);
-      header->m_mutex.lock();
+      // try_lock w petli, nie lock(): w buildzie z limitem czasu zajecia (#410) lock() na zajetym
+      // muteksie konczy sie wyjatkiem po tym limicie, a potomek ma czekac do skutku - jego czekanie
+      // ogranicza rodzic (abandonQueueLock_times_out_when_mutex_is_busy).
+      while (!header->m_mutex.try_lock())
+        std::this_thread::sleep_for(ipc::kQueuePollInterval);
       const char byte = 1;
       ssize_t written;
       do {
@@ -168,8 +172,12 @@ void abandonQueueLock(const std::string &queueName) {
   EXPECT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL) << "potomek: status " << status;
 }
 
-/// Kontrola dodatnia dla abandonQueueLock: kolejka po niej rzuca not_recoverable. Uchwyt
-/// otwarty PRZED porzuceniem - serwer moze juz odtworzyc kolejke pod ta sama nazwa.
+/// Kontrola dodatnia dla abandonQueueLock: kolejka po niej zglasza porzucony muteks. Z robust
+/// mutexem jest to not_recoverable, od razu. Bez niego (Darwin, RDB_IPC_GENERIC_EMULATION) muteks
+/// jest spin_mutexem i porzucenie wychodzi jako timeout_when_locking_error dopiero po limicie czasu
+/// zajecia z glownego CMakeLists.txt (#410); build ze spin_mutexem bez tego limitu zawisa tutaj, bo
+/// kazde zajecie po smierci wlasciciela kreci sie bez konca. Uchwyt otwarty PRZED porzuceniem -
+/// serwer moze juz odtworzyc kolejke pod ta sama nazwa.
 bool queueLockIsAbandoned(IPC::message_queue &mq) {
   try {
     std::array<char, ipc::kResponseQueueMaxMessageSize> buffer{};
@@ -178,19 +186,9 @@ bool queueLockIsAbandoned(IPC::message_queue &mq) {
     (void)mq.try_receive(buffer.data(), buffer.size(), received, priority);
     return false;
   } catch (const IPC::interprocess_exception &ex) {
-    return ex.get_error_code() == IPC::not_recoverable;
+    return ex.get_error_code() == IPC::not_recoverable || ex.get_error_code() == IPC::timeout_when_locking_error;
   }
 }
-
-/// Czy martwy wlasciciel muteksu kolejki jest w ogole wykrywalny. Boost ustawia
-/// BOOST_INTERPROCESS_MUTEX_USE_POSIX, gdy interprocess_mutex jest robust pthread mutexem; w przeciwnym
-/// razie (Darwin, FORCE_GENERIC_EMULATION) to spin_mutex, na ktorym kazde zajecie po smierci wlasciciela
-/// kreci sie bez konca - takze sama kontrola dodatnia queueLockIsAbandoned. Issue #410.
-#if defined(BOOST_INTERPROCESS_MUTEX_USE_POSIX)
-constexpr bool kDeadQueueOwnerDetectable = true;
-#else
-constexpr bool kDeadQueueOwnerDetectable = false;
-#endif
 
 bool segmentExists(const std::string &name) {
   try {
@@ -409,9 +407,10 @@ TEST_F(IpcServerQueues, exit_handler_does_not_touch_other_servers_segment) {
 // Klient zabity w srodku try_receive na swojej kolejce odpowiedzi. try_send rzucal wtedy
 // lock_exception(not_recoverable) poza broadcast() - az za petle przetwarzania, czyli jeden
 // klient konczyl serwer wszystkim. Kolejka martwego ma zniknac jak przepelniona, emisja trwac.
+// Bez robust mutexa try_send nie rzucal, tylko stal w slocie bez konca (#410); z limitem czasu
+// zajecia porzucony muteks wychodzi jako timeout_when_locking_error i wynik ma byc ten sam.
 TEST_F(IpcServerQueues, broadcast_drops_queue_abandoned_by_dead_client) {
   // covers: ipcserver.ipc-server.8~2, ipcserver.ipc-server.18~1, ipcserver.ipc-server.22~2
-  if (!kDeadQueueOwnerDetectable) GTEST_SKIP() << "#410: zamek kolejki to spin_mutex - martwy wlasciciel = wieczny spin";
   IpcServer server;
   ASSERT_TRUE(server.subscribe(kClientA, "strumien", 16, server.subscriptionEpoch()));
   ASSERT_TRUE(server.subscribe(kClientB, "strumien", 16, server.subscriptionEpoch()));
@@ -668,7 +667,6 @@ TEST_F(IpcServerQueues, out_of_business_to_full_queue_drops_the_marker_and_remov
 // mimo to czyszczony, wiec kolejki nie usuwalo potem nawet removeAllObjects - zostawala w /dev/shm.
 TEST_F(IpcServerQueues, out_of_business_removes_queue_abandoned_by_dead_client) {
   // covers: ipcserver.ipc-server.11~1, ipcserver.ipc-server.12~1
-  if (!kDeadQueueOwnerDetectable) GTEST_SKIP() << "#410: zamek kolejki to spin_mutex - martwy wlasciciel = wieczny spin";
   IpcServer server;
   const auto epoch = server.subscriptionEpoch();
   ASSERT_TRUE(server.subscribe(kClientA, "strumien", 16, epoch));
@@ -942,7 +940,6 @@ TEST_F(IpcServerQueues, abandoned_queue_larger_than_one_batch_is_drained_over_se
 // Wpis niegotowy, ktorego muteks porzucil proces zabity miedzy porcjami, zwalnia kolejny obrot.
 TEST_F(IpcServerQueues, dead_mutex_between_drain_batches_releases_the_pool_entry) {
   // covers: ipcserver.ipc-server.27~1
-  if (!kDeadQueueOwnerDetectable) GTEST_SKIP() << "#410: zamek kolejki to spin_mutex - martwy wlasciciel = wieczny spin";
   IpcServer server;
   ASSERT_NO_FATAL_FAILURE(abandonAndRelease(server, kClientA, kMultiBatchCapacity));
   ASSERT_TRUE(segmentExists(poolNameFor(0)));
@@ -1448,9 +1445,10 @@ TEST(IpcServerLoop, response_slot_takes_client_start_time_from_command) {
 // Klient zabity w srodku send z muteksem kolejki komend w reku. try_receive rzucal potem
 // not_recoverable przy kazdym obrocie, a wyjatek konczyl watek komunikacyjny: serwer liczyl
 // dalej, ale nie przyjmowal juz zadnej komendy. Ma odtworzyc kolejke i obsluzyc nastepna.
+// Bez robust mutexa try_receive krecil sie bez konca (#410); z limitem czasu zajecia porzucony
+// muteks wychodzi jako timeout_when_locking_error i kolejka ma zostac odtworzona tak samo.
 TEST(IpcServerLoop, command_queue_abandoned_by_dead_client_is_recreated) {
-  // covers: ipcserver.ipc-server.5~1
-  if (!kDeadQueueOwnerDetectable) GTEST_SKIP() << "#410: zamek kolejki to spin_mutex - martwy wlasciciel = wieczny spin";
+  // covers: ipcserver.ipc-server.5~2
   RunningServer server;
   ASSERT_TRUE(server.ready()) << "watek komunikacyjny nie zbudowal zasobow IPC";
 

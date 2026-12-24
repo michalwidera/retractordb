@@ -7,6 +7,7 @@ production_cmake_args=(
     -DRDB_OPT_FACTOR_MATCHED_HASH_TIMEMOVES=ON
     -DRDB_OPT_SIMPLIFY_EXPRESSIONS=ON
     -DRDB_BENCH_PROBE=OFF
+    -DRDB_IPC_GENERIC_EMULATION=OFF
 )
 
 require_pristine_source_tree() {
