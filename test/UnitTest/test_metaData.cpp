@@ -16,6 +16,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <random>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -872,6 +874,82 @@ TEST_F(FoldMetaFixture, nieudana_podmiana_jest_ponawiana_po_podwojeniu) {
     appendInRing(meta, record);
   expectRetained(meta, 3 * kWritten, kRing);
   EXPECT_LE(meta.segments().size(), (2 * kRing) + rdb::MetaIndexStore::kMinFoldedEntries);
+}
+
+// ── Indeks bez pliku (#711) ─────────────────────────────────────────
+//
+// Wzorcem jest indeks z plikiem po tych samych operacjach: segmenty, wzorce i przerwy maja byc rowne po kazdej z nich.
+TEST_F(FoldMetaFixture, indeks_bez_pliku_dziala_jak_indeks_z_plikiem) {
+  // covers: metadata.meta-data.24~1, metaindexstore.meta-index-store.11~1
+  const auto segmentsOf = [](const rdb::metaData &meta) {
+    std::vector<std::vector<std::byte>> retVal;
+    for (const auto &segment : meta.segments())
+      retVal.push_back(segment.serialize());
+    return retVal;
+  };
+  rdb::metaData withFile(descriptor, controlFile);
+  rdb::metaData inMemory(descriptor, rdb::kInMemoryIndex);
+  std::mt19937 random(711);
+  size_t folds = 0;
+  for (int step = 0; step < 2000; ++step) {
+    const bool isNull   = random() % 2 == 0;
+    const auto choice   = random() % 1000;
+    const size_t total  = withFile.totalRecords();
+    const size_t record = total - 1 - (random() % kRing);  // tylko przy total >= kRing
+    const size_t before = withFile.segments().size();
+    for (rdb::metaData *meta : {&withFile, &inMemory}) {
+      if (choice == 0)
+        meta->reset();
+      else if (choice < 50)
+        meta->onTransmissionGap(1 + (choice % 7));
+      else if (choice < 200 && total >= kRing)
+        ASSERT_RDB_OK(meta->onRecordModified(record, {isNull}));
+      else
+        append(*meta, isNull);
+      if (meta->foldable() && meta->totalRecords() > kRing) meta->foldRecordsBefore(meta->totalRecords() - kRing);
+    }
+    if (choice != 0 && withFile.segments().size() < before) ++folds;
+    ASSERT_EQ(inMemory.totalRecords(), withFile.totalRecords()) << step;
+    ASSERT_EQ(segmentsOf(inMemory), segmentsOf(withFile)) << step;
+    for (size_t back = 1; back <= std::min(kRing, withFile.totalRecords()); ++back) {
+      const size_t retained = withFile.totalRecords() - back;
+      ASSERT_EQ(inMemory.nullBitsetFor(retained), withFile.nullBitsetFor(retained)) << step;
+      ASSERT_EQ(inMemory.isGapBefore(retained), withFile.isGapBefore(retained)) << step;
+    }
+  }
+  EXPECT_GT(folds, 5U) << "przebieg ma obejmowac scalanie";
+}
+
+TEST_F(FoldMetaFixture, indeks_bez_pliku_ma_te_sama_granice_i_nie_dotyka_dysku) {
+  // covers: metadata.meta-data.24~1, metaindexstore.meta-index-store.11~1
+  const auto listing = [] {
+    std::set<std::string> names;
+    for (const auto &entry : std::filesystem::directory_iterator("."))
+      names.insert(entry.path().filename().string());
+    return names;
+  };
+  constexpr size_t kWritten = 3000;
+  const auto before         = listing();
+  LogCapture log;
+  g_disk_room = 0;
+  {
+    rdb::metaData meta(descriptor, rdb::kInMemoryIndex);
+    for (size_t record = 0; record < kWritten; ++record) {
+      appendInRing(meta, record);
+      ASSERT_LE(meta.segments().size(), (2 * kRing) + rdb::MetaIndexStore::kMinFoldedEntries) << record;
+    }
+    expectRetained(meta, kWritten, kRing);
+    EXPECT_EQ(listing(), before);
+  }
+  g_disk_room = -1;
+  EXPECT_EQ(listing(), before);
+  EXPECT_EQ(log.text(), "") << "zapis bez miejsca na dysku zostawilby blad";
+
+  rdb::MetaIndexStore store(rdb::kInMemoryIndex, kEntry);
+  store.appendEntry({.nullBitset = {true}, .recordCount = 1});
+  store.abandon();
+  store.appendEntry({.nullBitset = {false}, .recordCount = 1});
+  EXPECT_EQ(store.readAll().size(), 1U) << "po abandon() kazda operacja jest no-opem, jak dla magazynu z plikiem";
 }
 
 TEST_F(TornMetaFixture, uszkodzony_wpis_przed_koncowka_nadal_jest_odmowa) {

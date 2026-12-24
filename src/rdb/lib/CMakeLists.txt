@@ -34,6 +34,11 @@ target_include_directories(
 # ze libdescparser.a stoi ZA nim.
 target_link_libraries(${PROJECT_NAME} PUBLIC descparser antlr4_static)
 
+# PUBLIC, bo testy jednostkowe sprawdzaja zachowanie wlasciwe dla tego buildu.
+target_compile_definitions(
+  ${PROJECT_NAME}
+  PUBLIC RDB_MEMORY_INDEX_IN_RAM=$<BOOL:${RDB_MEMORY_INDEX_IN_RAM}>)
+
 # Rdzen bez wyjatkow (RDB_NOEXCEPT_CHECK, korzen CMakeLists.txt) z dwiema
 # wyspami. DESCParser.cc steruje parserem ANTLR, ktory przerywa parsowanie
 # wyjatkiem, i sam lapie go na granicy: parserDESCString() zwraca status.

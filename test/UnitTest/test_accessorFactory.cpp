@@ -140,6 +140,20 @@ TEST(AccessorFactoryTest, meta_index_variant_selection) {
   EXPECT_EQ(dynamic_cast<rdb::storageShadow *>(plain.get()), nullptr);
 }
 
+TEST(AccessorFactoryTest, memory_stream_index_has_a_file_only_without_the_build_option) {
+  // covers: accessorfactory.make-meta-index.4~1
+  const std::string file = "af_memory.meta";
+  std::filesystem::remove(file);
+  auto index = rdb::makeMetaIndex(false, false, testDescriptor(), file, false, true);
+  index->onRecordAppended({true});
+  index->flushCurrentEntry();
+  EXPECT_EQ(index->nullBitsetFor(0), std::vector<bool>{true});
+  EXPECT_EQ(std::filesystem::exists(file), !RDB_MEMORY_INDEX_IN_RAM);
+  index.reset();
+  EXPECT_EQ(std::filesystem::exists(file), !RDB_MEMORY_INDEX_IN_RAM);
+  std::filesystem::remove(file);
+}
+
 // ---------------------------------------------------------------------------
 // Faza 1, plaster 2a: nieznany typ magazynu jest bledem (dzis Errc::Config), nie koncem procesu.
 //

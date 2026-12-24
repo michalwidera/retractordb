@@ -203,6 +203,17 @@ option(RDB_OPT_SIMPLIFY_EXPRESSIONS
 option(aggressive_expr_optimization
        "Aggressive field-expression rewrites (rule D: a*a -> a^2)" OFF)
 
+# Indeks NULL strumieni VOLATILE i STORAGE MEMORY tylko w pamieci, bez pliku
+# `.meta` (#711): bez otwarcia, zapisu i zamkniecia pliku przy kazdym rekordzie.
+# Domyslnie OFF, czyli plik powstaje jak dotad. Poza rodzina RDB_OPT_* i poza
+# `xretractor --build-info` z tego samego powodu co opcja wyzej.
+#
+# Opcja jest tymczasowa. Przy usuwaniu starego zachowania zostaje galaz ON, a
+# wszystkie miejsca wskazuje `git grep RDB_MEMORY_INDEX_IN_RAM`.
+option(RDB_MEMORY_INDEX_IN_RAM
+       "Keep the NULL index of in-memory streams in RAM, without a .meta file"
+       OFF)
+
 if(NOT RDB_OPT_SHARE_EQUIVALENT_SELECTS AND RDB_OPT_COMMUTATIVE_ADD)
   message(
     FATAL_ERROR
@@ -249,6 +260,7 @@ message(
 )
 message(STATUS "RDB_OPT_SIMPLIFY_EXPRESSIONS=${RDB_OPT_SIMPLIFY_EXPRESSIONS}")
 message(STATUS "RDB_BENCH_PROBE=${RDB_BENCH_PROBE}")
+message(STATUS "RDB_MEMORY_INDEX_IN_RAM=${RDB_MEMORY_INDEX_IN_RAM}")
 
 # mold jest domyślnym linkerem (szybszy niż ld/lld), ale na platformach z
 # ograniczoną pamięcią (np. RPi) potrafi zgłaszać błędy alokacji przy

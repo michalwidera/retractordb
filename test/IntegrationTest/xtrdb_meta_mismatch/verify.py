@@ -3,8 +3,10 @@
 import shutil
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
+INDEX_IN_RAM = sys.argv[1] == "1"  # RDB_MEMORY_INDEX_IN_RAM: strumien w pamieci nie ma pliku .meta (#711)
 RECORDS, RECORD_SIZE = 40, 4
 HEADER, ENTRY = 8, 18  # naglowek i wpis dla jednego pola: flaga, dwa size_t, bajt bitsetu
 STREAMS = {"g": "g", "s": "s", "r": "r_segment_3"}  # strumien -> plik z ostatnim rekordem
@@ -101,15 +103,21 @@ restore()
 (root / "g").write_bytes(b"")
 expect_warning("g: puste dane", "g", 0, RECORDS)
 
-# Strumien VOLATILE nigdy nie ma danych na dysku, wiec nie ma o czym ostrzegac. Indeks zostaje do odczytu.
+# Strumien VOLATILE nigdy nie ma danych na dysku, wiec nie ma o czym ostrzegac.
 restore()
-before = (root / "v.meta").read_bytes()
-out, err = xtrdb("open v", "size", "meta", "append", "status")
-check(err == "", "v: ostrzezenie", err)
-check(f"total records: {RECORDS}\n" in out and "stored" not in out, "v: indeks albo zapis", out)
-check((root / "v.meta").read_bytes() == before, "v: open zmienil .meta")
-out, _ = xtrdb("open v", "purge", "append", "status")
-check("stored" in out, "v: purge nie odblokowal zapisu", out)
+if INDEX_IN_RAM:
+    out, err = xtrdb("open v", "size", "meta", "append", "status")
+    check(err == "", "v: ostrzezenie", err)
+    check("0 Record(s)" in out and "meta file not found" in out and "stored" in out, "v: indeks albo zapis", out)
+    check(not (root / "v.meta").exists(), "v: powstal .meta")
+else:  # Indeks zostaje do odczytu.
+    before = (root / "v.meta").read_bytes()
+    out, err = xtrdb("open v", "size", "meta", "append", "status")
+    check(err == "", "v: ostrzezenie", err)
+    check(f"total records: {RECORDS}\n" in out and "stored" not in out, "v: indeks albo zapis", out)
+    check((root / "v.meta").read_bytes() == before, "v: open zmienil .meta")
+    out, _ = xtrdb("open v", "purge", "append", "status")
+    check("stored" in out, "v: purge nie odblokowal zapisu", out)
 
 # `xtrdb -s` nie otwiera magazynu: kod 0 i nic poza stdout, jak dotad.
 restore()

@@ -11,6 +11,12 @@
 
 namespace rdb {
 
+/// Wybiera konstruktor indeksu bez pliku (#711).
+struct InMemoryIndex {
+  explicit InMemoryIndex() = default;
+};
+inline constexpr InMemoryIndex kInMemoryIndex{};
+
 /// @brief Surowe I/O formatu pliku indeksu `.meta`: 8-bajtowy nagłówek ZAREZERWOWANY,
 ///        po którym następują wpisy IndexRecord o stałym rozmiarze.
 ///
@@ -44,12 +50,15 @@ namespace rdb {
 ///   pierwszym zachowanym rekordem,
 /// - [metaindexstore.meta-index-store.10~1] odkładać scalanie, dopóki zbędnych wpisów nie jest co najmniej kMinFoldedEntries i tyle co
 ///   potrzebnych; liczba wpisów zostaje wtedy poniżej dwukrotności potrzebnych powiększonej o kMinFoldedEntries, a koszt
-///   podmiany pliku rozkłada się na zapisane rekordy; nieudaną podmianę ponawiać dopiero po podwojeniu liczby wpisów.
+///   podmiany pliku rozkłada się na zapisane rekordy; nieudaną podmianę ponawiać dopiero po podwojeniu liczby wpisów,
+/// - [metaindexstore.meta-index-store.11~1] utworzony z kInMemoryIndex trzymać te same wpisy co magazyn z plikiem, razem ze scalaniem
+///   i jego limitem, ale nie otwierać, nie tworzyć ani nie zmieniać żadnego pliku.
 /// @note saveHeader(), appendEntry() i overwriteLast() nie zwracają błędu I/O - indeks jest wtórny wobec danych;
 ///       nieudany zapis zostawia wpis ERROR w logu.
 class MetaIndexStore {
  public:
   MetaIndexStore(std::string metaFilePath, size_t entrySize);
+  MetaIndexStore(InMemoryIndex, size_t entrySize);
 
   [[nodiscard]] const std::optional<Error> &initializationError() const { return initializationError_; }
 
@@ -96,12 +105,18 @@ class MetaIndexStore {
   [[nodiscard]] Result<> rewrite(const std::vector<IndexRecord> &entries);
 
   /// @brief Detach from the file path - all subsequent operations become no-ops.
-  void abandon() { metaFilePath_.clear(); }
+  void abandon() {
+    metaFilePath_.clear();
+    inMemory_ = false;
+  }
 
  private:
   std::string metaFilePath_;
   size_t entrySize_;
+  bool inMemory_{false};  ///< wpisy tylko w pamieci; metaFilePath_ jest wtedy pusta
+  [[nodiscard]] bool inert() const { return metaFilePath_.empty() && !inMemory_; }
   void remember(IndexRecord entry) const;
+  void adopt(std::vector<IndexRecord> entries);
   void catchUp();
 
   mutable std::vector<IndexRecord> entriesCache_;
