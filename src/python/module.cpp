@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -39,6 +40,7 @@
 #include "rdb/embed/engine.hpp"
 #include "rdb/embed/storageGuard.hpp"
 #include "rdb/error.hpp"
+#include "rdb/facchost.hpp"
 #include "rdb/payload.hpp"
 #include "rdb/storage.hpp"
 #include "rdb/storageRotation.hpp"
@@ -73,6 +75,8 @@
 ///   |     +- CorruptDescriptor         odmowa deskryptora (#473)
 ///   +- IOError (+OSError)              K4: Errc::IO
 ///   +- InternalError                   K1: Errc::Logic / Errc::Eval
+///   +- InputPending                    slot czeka na rekordy hosta (#718); plan bez zmian
+///   +- InputFull                       blok ponad limit kolejki wejscia (#718); kolejka bez zmian
 /// Trzy decyzje uzytecznosci: GIL jest zwalniany na czas compile/step/run/_block,
 /// run() sprawdza sygnaly co kSignalCheckInterval, a logi silnika ida do modulu
 /// `logging` (PythonLoggingCallback), nie na stdout.
@@ -112,6 +116,18 @@ struct RdbInternalError : RdbError {
 /// K3: zly argument wywolania, ktory silnik zglosilby jako K1 (ConfigError).
 /// @requirements-exempt RdbConfigError: Znacznik kategorii bledu konfiguracji; bez wlasnej logiki wyjatku.
 struct RdbConfigError : RdbError {
+  using RdbError::RdbError;
+};
+
+/// Slot czeka na rekordy z push() (#718). Osobny typ, bo None ze step() znaczy wylacznie koniec wejscia.
+/// @requirements-exempt RdbInputPending: Znacznik kategorii braku rekordu wejscia; bez wlasnej logiki wyjatku.
+struct RdbInputPending : RdbError {
+  using RdbError::RdbError;
+};
+
+/// Blok nie miesci sie w kolejce wejscia (#718); ten sam blok moze przejsc po wykonaniu slotow.
+/// @requirements-exempt RdbInputFull: Znacznik kategorii pelnej kolejki wejscia; bez wlasnej logiki wyjatku.
+struct RdbInputFull : RdbError {
   using RdbError::RdbError;
 };
 
@@ -494,6 +510,37 @@ std::uint64_t runEngine(rdb::embed::Engine &self, const std::optional<std::uint6
   return done;
 }
 
+/// Jeden slot dla Pythona. Brak danych nie moze wygladac jak koniec wejscia, wiec dostaje wyjatek;
+/// plan stoi wtedy przed tym samym slotem.
+std::optional<std::uint64_t> stepEngine(rdb::embed::Engine &self) {
+  const auto slot = engineCall([&] { return self.step(); });
+  if (slot.has_value()) return slot;
+  std::string names;
+  for (const std::string &name : engineCall([&] { return self.pendingInputs(); }))
+    names += (names.empty() ? "" : ", ") + name;
+  if (!names.empty()) throw RdbInputPending("the next slot waits for records of: " + names);
+  return slot;
+}
+
+using ByteArray = nb::ndarray<const std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+/// Rekordy z Pythona do kolejki wejscia. Bajty i maske uklada retractordb/records.py.
+///
+/// GIL zostaje przy wywolaniu: kopiujemy pamiec tablicy, a inny watek Pythona nie moze jej wtedy zmienic.
+///
+/// Poza engineCall, bo to jedyne wejscie do rdzenia, w ktorym brak pamieci nie jest K1: kolejka rezerwuje
+/// miejsce, zanim cokolwiek zmieni (hostQueueRO::append), wiec po bad_alloc stoi jak przed wywolaniem.
+/// nanobind zamienia bad_alloc na MemoryError.
+void pushBytes(rdb::embed::Engine &self, const std::string &stream, const ByteArray &records,
+               const std::optional<ByteArray> &nulls) {
+  using Bytes      = std::span<const std::uint8_t>;
+  const Bytes mask = nulls ? Bytes(nulls->data(), nulls->size()) : Bytes();
+  if (auto pushed = self.pushRecords(stream, Bytes(records.data(), records.size()), mask); !pushed) {
+    if (pushed.error().err() == ENOBUFS) throw RdbInputFull(pushed.error().message());
+    throw std::move(pushed).error();
+  }
+}
+
 /// Splaszczony blok double z silnika -> tablica numpy (rows x cols) w zadanym typie, z WLASNA
 /// pamiecia (kapsula zwalnia ja, gdy tablica ginie). Kopia jest zamierzona: "kopiuj, nie
 /// przypinaj": https://documentation.retractordb.com/appendices/python-jupyter-api.html#memory-ownership-numpy-and-dlpack
@@ -555,6 +602,8 @@ NB_MODULE(_core, m) {
   [[maybe_unused]] const nb::object noSuchStreamError = nb::exception<RdbNoSuchStream>(m, "NoSuchStream", baseError);
   [[maybe_unused]] const nb::object storageError      = nb::exception<RdbStorageError>(m, "StorageError", baseError);
   const nb::object internalError                      = nb::exception<RdbInternalError>(m, "InternalError", baseError);
+  [[maybe_unused]] const nb::object inputPendingError = nb::exception<RdbInputPending>(m, "InputPending", baseError);
+  [[maybe_unused]] const nb::object inputFullError    = nb::exception<RdbInputFull>(m, "InputFull", baseError);
 
   // Typy o dwoch bazach i hierarchia bledow planu (decyzja w #491): `except ValueError` lapie K2
   // i K3, `except OSError` - K4, `except RetractorDBError` - wszystko z modulu.
@@ -571,6 +620,10 @@ NB_MODULE(_core, m) {
   // Po nb::exception: tlumacze ida w kolejnosci odwrotnej, wiec ten - z RdbInternalError, ktory
   // skaza modul - jest probowany pierwszy.
   nb::register_exception_translator(translateEngineErrors);
+
+  // Wariant silnika w tym module (#718): kolo ma ON, a build z xretractorem OFF.
+  m.attr("HOST_INPUT")                = static_cast<bool>(RDB_HOST_INPUT);
+  m.attr("DEFAULT_INPUT_LIMIT_BYTES") = rdb::hostQueueRO::kDefaultLimitBytes;
 
   // Most logow instalowany raz, przy imporcie: od tej chwili kazdy zapis silnika przez spdlog trafia
   // do logging.getLogger("retractordb"). Poziom loggera spdloga zdejmujemy do trace, bo filtrowanie
@@ -791,28 +844,49 @@ NB_MODULE(_core, m) {
            "(paths.lock_dir, embedded.lenient_lock_dirs), and lock_dir wins over it.")
       // string_view wskazuje bufor UTF-8 obiektu str, ktory zyje przez cale wywolanie, wiec
       // zwolnienie GIL-a na czas parsowania i kompilacji jest bezpieczne. Ostrzezenia K6 ida z
-      // powrotem z GIL-em; stacklevel 1 przypisuje je ramce, ktora wolala compile().
+      // powrotem z GIL-em; stacklevel 1 przypisuje je ramce, ktora wolala compile(), a nakladka z
+      // retractordb/engine.py podaje 2, zeby trafily do kodu uzytkownika.
       .def(
           "compile",
-          [](rdb::embed::Engine &self, const std::string_view rql, const bool untilEof) {
+          [](rdb::embed::Engine &self, const std::string_view rql, const bool untilEof, const std::vector<std::string> &inputs,
+             const std::size_t inputLimitBytes, const Py_ssize_t stacklevel) {
             {
               const nb::gil_scoped_release release;
-              engineCall([&] { return self.compile(rql, untilEof); });
+              engineCall([&] { return self.compile(rql, untilEof, inputs, inputLimitBytes); });
             }
             for (const std::string &warning : self.warnings())
-              if (PyErr_WarnEx(PyExc_DeprecationWarning, warning.c_str(), 1) != 0) throw nb::python_error();
+              if (PyErr_WarnEx(PyExc_DeprecationWarning, warning.c_str(), stacklevel) != 0) throw nb::python_error();
           },
-          nb::arg("rql"), nb::arg("until_eof") = true, nb::call_guard<UntaintedGuard>(),
+          nb::arg("rql"), nb::arg("until_eof") = true, nb::kw_only(), nb::arg("inputs") = std::vector<std::string>{},
+          nb::arg("input_limit_bytes") = rdb::hostQueueRO::kDefaultLimitBytes, nb::arg("stacklevel") = 1,
+          nb::call_guard<UntaintedGuard>(),
           "Parse, compile and build the plan. Raises RQLSyntaxError or CompileError (both PlanError). With "
           "until_eof=True (the default) declared sources are read once, without wrapping, and step() reports end "
-          "of input. Deprecated RQL forms are reported as DeprecationWarning.")
-      .def(
-          "step", [](rdb::embed::Engine &self) { return engineCall([&] { return self.step(); }); },
-          nb::call_guard<UntaintedGuard, nb::gil_scoped_release>(),
-          "Advance one time slot. Returns the slot index, or None at end of input.")
+          "of input. Deprecated RQL forms are reported as DeprecationWarning. inputs names the declared streams whose "
+          "records the host gives; it needs an engine built with RDB_HOST_INPUT=ON (HOST_INPUT).")
+      .def("step", &stepEngine, nb::call_guard<UntaintedGuard, nb::gil_scoped_release>(),
+           "Advance one time slot. Returns the slot index, or None at end of input. Raises InputPending when the "
+           "slot waits for records of an input; the plan is unchanged.")
       .def("run", &runEngine, nb::arg("slots") = nb::none(), nb::call_guard<UntaintedGuard>(),
-           "Advance up to `slots` slots (all, until end of input, when None). Returns the number of slots "
-           "processed. Releases the GIL and honours KeyboardInterrupt.")
+           "Advance up to `slots` slots (all, until end of input or until an input has no record, when None). "
+           "Returns the number of slots processed. Releases the GIL and honours KeyboardInterrupt.")
+      .def("_push", &pushBytes, nb::call_guard<UntaintedGuard>(), nb::arg("stream"), nb::arg("records"),
+           nb::arg("nulls") = nb::none(),
+           "Copy packed records into the queue of an input: the whole block or nothing. nulls holds one byte per data "
+           "field of every record, row by row; non-zero means NULL.")
+      .def(
+          "_input_room",
+          [](const rdb::embed::Engine &self, const std::string &stream) {
+            return engineCall([&] { return self.inputRoom(stream); });
+          },
+          nb::call_guard<UntaintedGuard>(), nb::arg("stream"), "Records the queue of an input takes now.")
+      .def(
+          "close_input",
+          [](rdb::embed::Engine &self, const std::string &stream) { engineCall([&] { return self.closeInput(stream); }); },
+          nb::call_guard<UntaintedGuard>(), nb::arg("stream"), "No more records will come for this input. Idempotent.")
+      .def_prop_ro(
+          "pending_inputs", [](const rdb::embed::Engine &self) { return engineCall([&] { return self.pendingInputs(); }); },
+          "Inputs whose records the next slot waits for, after step() raised InputPending or run() returned.")
       .def_prop_ro("has_plan", &rdb::embed::Engine::hasPlan)
       .def_prop_ro("storage_dir", &rdb::embed::Engine::storageDir)
       .def_prop_ro("slots_done", &rdb::embed::Engine::slotsDone)

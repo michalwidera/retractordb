@@ -1022,14 +1022,18 @@ TEST_F(embedEngineInput, compile_refuses_inputs_it_cannot_serve) {
 }
 
 TEST_F(embedEngineInput, refused_push_changes_nothing) {
-  // covers: engine.engine.29~1, engine.engine.34~1
+  // covers: engine.engine.29~1, engine.engine.34~1, engine.engine.38~1
   auto engine = rdbtest::ok(rdb::embed::Engine::create());
   EXPECT_RDB_ERROR(engine->pushRecords("src", integers({1})), rdb::Errc::Config, "no plan");
   EXPECT_RDB_ERROR(engine->closeInput("src"), rdb::Errc::Config, "no plan");
+  EXPECT_RDB_ERROR(engine->inputRoom("src"), rdb::Errc::Config, "no plan");
   EXPECT_TRUE(engine->pendingInputs().empty());
 
   ASSERT_RDB_OK(engine->compile(kHostPlan, true, {"src"}, 3 * 5));
+  EXPECT_EQ(rdbtest::ok(engine->inputRoom("src")), 3U);
+  EXPECT_RDB_ERROR(engine->inputRoom("dst"), rdb::Errc::Config, "not one of the inputs");
   ASSERT_RDB_OK(engine->pushRecords("src", integers({1, 2})));
+  EXPECT_EQ(rdbtest::ok(engine->inputRoom("src")), 1U);
   EXPECT_RDB_ERROR(engine->pushRecords("nosuch", integers({1})), rdb::Errc::Config, "no stream 'nosuch'");
   EXPECT_RDB_ERROR(engine->pushRecords("dst", integers({1})), rdb::Errc::Config, "not one of the inputs");
   EXPECT_RDB_ERROR(engine->pushRecords("src", Bytes(5, 0)), rdb::Errc::Config, "stream 'src'");
@@ -1041,8 +1045,12 @@ TEST_F(embedEngineInput, refused_push_changes_nothing) {
 
   // Po slocie ten sam blok przechodzi.
   EXPECT_TRUE(rdbtest::ok(engine->step()));
+  EXPECT_EQ(rdbtest::ok(engine->inputRoom("src")), 2U);
   ASSERT_RDB_OK(engine->pushRecords("src", integers({3, 4})));
+  EXPECT_EQ(rdbtest::ok(engine->inputRoom("src")), 0U);
+  EXPECT_TRUE(rdbtest::ok(engine->step()));
   ASSERT_RDB_OK(engine->closeInput("src"));
+  EXPECT_EQ(rdbtest::ok(engine->inputRoom("src")), 0U) << "zamkniete wejscie nie przyjmuje, choc miejsce jest";
   while (rdbtest::ok(engine->step())) {}
   EXPECT_EQ(rdbtest::ok(engine->project("dst", {0}, 0, 4)), (std::vector<double>{2, 4, 6, 8}));
 }

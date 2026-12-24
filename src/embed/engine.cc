@@ -354,6 +354,12 @@ Result<> Engine::pushRecords(const std::string &stream, const std::span<const st
   return {};
 }
 
+Result<std::size_t> Engine::inputRoom(const std::string &stream) const {
+  RDB_TRY_ASSIGN(const hostQueueRO *const queue, hostInput(stream, "inputRoom"));
+  if (queue->closed()) return 0;
+  return queue->recordLimit() - std::min(queue->recordLimit(), queue->pendingRecords());
+}
+
 Result<> Engine::closeInput(const std::string &stream) {
   RDB_TRY_ASSIGN(hostQueueRO *const queue, hostInput(stream, "closeInput"));
   queue->close();
