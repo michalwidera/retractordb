@@ -72,10 +72,16 @@ namespace rdb {
 /// - [accessorfactory.make-meta-index.1~1] dla źródła deklarowanego zwracać inertny metaData bez pliku (pusta ścieżka, bez persystencji).
 /// - [accessorfactory.make-meta-index.2~1] dla magazynu z plikiem cienia danych zwracać storageShadow na metaIndexFile, a dla pozostałych bazowy metaData na metaIndexFile.
 /// - [accessorfactory.make-meta-index.3~1] dla readOnly zwracać ten sam wariant w trybie tylko do odczytu (metadata.meta-data.23).
+/// - [accessorfactory.make-meta-index.4~1] dla inMemory w buildzie z RDB_MEMORY_INDEX_IN_RAM=ON zwracać metaData bez pliku
+///   (kInMemoryIndex); przy OFF inMemory niczego nie zmienia.
+///
+/// @note Indeks bez pliku nalezy do jednego obiektu storage: drugi magazyn otwarty nad zywym strumieniem MEMORY widzi jego
+///       rekordy, ale nie wzorce NULL, i nie przyjmuje zapisu. Silnik i xtrdb nie otwieraja takiego strumienia dwa razy.
 [[nodiscard]] std::unique_ptr<metaData> makeMetaIndex(bool declared,                     //
                                                       bool hasShadow,                    //
                                                       const Descriptor &descriptor,      //
                                                       const std::string &metaIndexFile,  //
-                                                      bool readOnly = false);
+                                                      bool readOnly = false,             //
+                                                      bool inMemory = false);
 
 }  // namespace rdb

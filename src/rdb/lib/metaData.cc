@@ -18,6 +18,12 @@
 
 namespace rdb {
 
+namespace {
+size_t entrySizeOf(const Descriptor &descriptor) {
+  return sizeof(uint8_t) + (2 * sizeof(size_t)) + packedByteCount(descriptor.size());
+}
+}  // namespace
+
 // ── Private helpers ──────────────────────────────────────────────────
 
 void metaData::createNullBitsetTemplate() {
@@ -78,7 +84,7 @@ std::pair<std::optional<size_t>, size_t> metaData::locateRecord(size_t recordInd
 // ── Construction / destruction ───────────────────────────────────────
 
 metaData::metaData(const Descriptor &descriptor, std::string metaFilePath, const bool readOnly)
-    : store_(std::move(metaFilePath), sizeof(uint8_t) + (2 * sizeof(size_t)) + packedByteCount(descriptor.size())),
+    : store_(std::move(metaFilePath), entrySizeOf(descriptor)),
       descriptorRef_(std::make_shared<Descriptor>(descriptor)) {
   createNullBitsetTemplate();
   loadIndex();
@@ -86,6 +92,12 @@ metaData::metaData(const Descriptor &descriptor, std::string metaFilePath, const
     store_.abandon();
   else if (!store_.empty() && !store_.fileExists())
     store_.saveHeader();
+}
+
+metaData::metaData(const Descriptor &descriptor, InMemoryIndex)
+    : store_(kInMemoryIndex, entrySizeOf(descriptor)),
+      descriptorRef_(std::make_shared<Descriptor>(descriptor)) {
+  createNullBitsetTemplate();
 }
 
 metaData::~metaData() {

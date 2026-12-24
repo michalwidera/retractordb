@@ -155,7 +155,8 @@ Result<> storage::attachStorage() {
   }
 
   // Wstrzyknięcie wariantu metadanych - dobór wariantu (inertny/cień indeksu/bazowy) realizuje fabryka.
-  metaData_ = makeMetaIndex(isDeclared(), accessor_->hasShadow(), descriptor, paths_.metaIndexFile(), isArchive());
+  metaData_ = makeMetaIndex(isDeclared(), accessor_->hasShadow(), descriptor, paths_.metaIndexFile(), isArchive(),
+                            isMemoryBackedStorage());
   if (metaData_->initializationError()) return fail(*metaData_->initializationError());
 
   if (isDeclared()) return {};

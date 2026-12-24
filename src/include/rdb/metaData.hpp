@@ -66,7 +66,9 @@ namespace rdb {
 ///   przy zamknięciu i przed rotacją, tak aby po zwolnieniu miejsca plik zawierał wszystkie rekordy,
 /// - [metadata.meta-data.22~1] przez foldRecordsBefore() ograniczać indeks do rekordów zachowanych w magazynie; numeracja rekordów, łączna
 ///   ich liczba i wzorce rekordów zachowanych pozostają bez zmian,
-/// - [metadata.meta-data.23~1] w trybie tylko do odczytu wczytywać indeks i odłączać się od pliku: nie tworzyć go, nie zmieniać ani nie uzupełniać.
+/// - [metadata.meta-data.23~1] w trybie tylko do odczytu wczytywać indeks i odłączać się od pliku: nie tworzyć go, nie zmieniać ani nie uzupełniać,
+/// - [metadata.meta-data.24~1] utworzony z kInMemoryIndex zwracać te same wzorce, przerwy i segmenty co indeks z plikiem po tych samych
+///   operacjach, bez żadnego I/O; stan znika razem z obiektem.
 /// @note appendEntry(), overwriteLast() i saveHeader() nie propagują błędów I/O; flushCurrentEntry()
 ///       aktualizuje stan w pamięci bez potwierdzenia zapisu, więc nie gwarantuje odtworzenia po awarii.
 /// @note Indeks przechowuje metadane o wartościach null niezależnie od binarnej zawartości rekordów w storage.
@@ -96,6 +98,9 @@ class metaData {
   /// @param metaFilePath path of the file to save/load the meta index
   /// @param readOnly     indeks archiwum rotacji: tylko odczyt, brak pliku to indeks bez rekordow
   explicit metaData(const Descriptor &descriptor, std::string metaFilePath, bool readOnly = false);
+
+  /// @brief Indeks bez pliku, dla strumieni, ktorych dane tez nie trafiaja na dysk (#711).
+  metaData(const Descriptor &descriptor, InMemoryIndex);
 
   /// @brief Destructor – flushes the pending entry to file.
   virtual ~metaData();

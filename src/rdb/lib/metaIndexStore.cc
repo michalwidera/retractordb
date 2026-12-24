@@ -36,6 +36,8 @@ MetaIndexStore::MetaIndexStore(std::string metaFilePath, size_t entrySize)
       entrySize_(entrySize),
       tail_(headerBytes(), entrySize) {}
 
+MetaIndexStore::MetaIndexStore(InMemoryIndex, size_t entrySize) : MetaIndexStore(std::string{}, entrySize) { inMemory_ = true; }
+
 bool MetaIndexStore::fileExists() const {
   std::error_code ec;
   return !metaFilePath_.empty() && std::filesystem::exists(metaFilePath_, ec);
@@ -45,6 +47,14 @@ void MetaIndexStore::remember(IndexRecord entry) const {
   const size_t before = recordEnds_.empty() ? 0 : recordEnds_.back();
   recordEnds_.push_back(before + (entry.isGap ? 0 : entry.recordCount));
   entriesCache_.push_back(std::move(entry));
+}
+
+void MetaIndexStore::adopt(std::vector<IndexRecord> entries) {
+  entriesCache_.clear();
+  recordEnds_.clear();
+  for (auto &entry : entries)
+    remember(std::move(entry));
+  cacheValid_ = true;
 }
 
 void MetaIndexStore::catchUp() {
@@ -57,10 +67,11 @@ void MetaIndexStore::settle() {
 }
 
 void MetaIndexStore::saveHeader() {
-  if (metaFilePath_.empty()) return;
+  if (inert()) return;
   entriesCache_.clear();
   recordEnds_.clear();
   cacheValid_ = true;
+  if (inMemory_) return;
   const StorageFd out(metaFilePath_, O_WRONLY | O_CREAT | O_TRUNC);
   if (out.isOpen() && out.write(headerBytes()))
     tail_.matches(0);
@@ -119,9 +130,10 @@ size_t MetaIndexStore::firstRecordOf(const size_t entry) const { return entry ==
 // Pamiec dostaje wpis przed plikiem i niezaleznie od niego: metaData liczy rekordy sama, wiec wpis pominiety
 // po bledzie zapisu rozszedlby sie z jej licznikiem (#700).
 void MetaIndexStore::appendEntry(const IndexRecord &entry) {
-  if (metaFilePath_.empty()) return;
+  if (inert()) return;
   if (!cacheValid_) (void)readAll();
   remember(entry);
+  if (inMemory_) return;
   if (!tail_.inSync()) return catchUp();
   const StorageFd out(metaFilePath_, O_WRONLY | O_CREAT | O_APPEND);
   if (out.isOpen() && out.write(entry.serialize()))
@@ -131,7 +143,7 @@ void MetaIndexStore::appendEntry(const IndexRecord &entry) {
 }
 
 void MetaIndexStore::overwriteLast(const IndexRecord &entry) {
-  if (metaFilePath_.empty()) return;
+  if (inert()) return;
   if (!cacheValid_) (void)readAll();
   if (entriesCache_.empty()) return;
   // Przypisanie w miejscu, nie remember(): ta sciezka biegnie co rekord, dopoki uklad NULL sie nie zmienia, i nie
@@ -139,6 +151,7 @@ void MetaIndexStore::overwriteLast(const IndexRecord &entry) {
   const size_t before  = entriesCache_.size() - 1;
   entriesCache_.back() = entry;
   recordEnds_.back()   = firstRecordOf(before) + (entry.isGap ? 0 : entry.recordCount);
+  if (inMemory_) return;
   if (!tail_.inSync()) {
     tail_.changedFrom(before);
     return catchUp();
@@ -152,7 +165,7 @@ void MetaIndexStore::overwriteLast(const IndexRecord &entry) {
 
 void MetaIndexStore::foldRecordsBefore(const size_t firstRetained) {
   const size_t total = entriesCache_.size();
-  if (metaFilePath_.empty() || total < std::max(kMinFoldedEntries, nextFoldEntries_)) return;
+  if (inert() || total < std::max(kMinFoldedEntries, nextFoldEntries_)) return;
 
   // Ostatni wpis zostaje zawsze: metaData moze go jeszcze wydluzyc (lazy overwrite).
   size_t needless = std::min(entryOf(firstRetained), total - 1);
@@ -174,7 +187,11 @@ void MetaIndexStore::foldRecordsBefore(const size_t firstRetained) {
 }
 
 Result<> MetaIndexStore::rewrite(const std::vector<IndexRecord> &entries) {
-  if (metaFilePath_.empty()) return {};
+  if (inert()) return {};
+  if (inMemory_) {
+    adopt(entries);  // kopia: wolajacy moze podac readAll()
+    return {};
+  }
   const std::string tmpPath = std::format("{}.tmp", metaFilePath_);
   std::error_code ec;
   {
@@ -201,13 +218,8 @@ Result<> MetaIndexStore::rewrite(const std::vector<IndexRecord> &entries) {
     std::filesystem::remove(tmpPath, ec);
     return fail(Errc::IO, std::format("MetaIndexStore::rewrite: cannot replace {}: {}", metaFilePath_, cause), err);
   }
-  std::vector<IndexRecord> written(entries);  // kopia: wolajacy moze podac readAll()
-  entriesCache_.clear();
-  recordEnds_.clear();
-  for (auto &entry : written)
-    remember(std::move(entry));
+  adopt(entries);  // kopia: wolajacy moze podac readAll()
   tail_.matches(entriesCache_.size());
-  cacheValid_ = true;
   return {};
 }
 
