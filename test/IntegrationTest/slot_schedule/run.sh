@@ -36,9 +36,11 @@ fi
 
 # Odpytywanie w tle konczy plik `stop`; przy porazce w polowie zabija je sprzatanie.
 watcher=""
+# Bez `set +e` niezerowy kod testu przerywa pulapke przed server_cleanup i serwer zostaje.
 slot_cleanup() {
   local status=$?
-  if [ -n "$watcher" ]; then kill "$watcher" 2>/dev/null || true; fi
+  set +e
+  if [ -n "$watcher" ]; then kill "$watcher" 2>/dev/null; fi
   (exit "$status")
   server_cleanup
 }
