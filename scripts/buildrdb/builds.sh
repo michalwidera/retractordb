@@ -9,6 +9,7 @@ production_cmake_args=(
     -DRDB_BENCH_PROBE=OFF
     -DRDB_MEMORY_INDEX_IN_RAM=OFF
     -DRDB_HOST_INPUT=OFF
+    -DRDB_IPC_GENERIC_EMULATION=OFF
 )
 
 require_pristine_source_tree() {

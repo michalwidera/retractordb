@@ -49,6 +49,19 @@ bool hasInfoDirective(std::string_view text) {
   return false;
 }
 
+// Czy wyjatek zajecia wewnetrznego muteksu kolejki znaczy, ze muteks porzucil proces, ktory z nim
+// umarl. Robust mutex zglasza to od razu jako not_recoverable. Bez robust mutexa Boost bierze
+// spin_mutex, ktory wlasciciela nie zna i jego smierci nie wykrywa: zajecie krecilo sie bez konca
+// (#410). Tam glowny CMakeLists.txt buduje Boosta z limitem czasu zajecia (RDB_IPC_LOCK_TIMEOUT_MS)
+// i porzucony muteks wychodzi po tym limicie jako timeout_when_locking_error. Limit nie odroznia
+// martwego od zatrzymanego: klient stojacy z muteksem w reku dluzej niz limit (SIGSTOP, debugger)
+// traci kolejke tak samo. Muteks jest trzymany tylko na czas kopiowania komunikatu, wiec poza
+// zatrzymaniem z zewnatrz zywy klient limitu nie przekracza.
+bool queueLockAbandoned(const IPC::interprocess_exception &ex) {
+  const auto code = ex.get_error_code();
+  return code == IPC::not_recoverable || code == IPC::timeout_when_locking_error;
+}
+
 }  // namespace
 
 void IpcServer::setServerName(std::string_view serverName) { names_ = ipc::names(serverName); }
@@ -269,7 +282,8 @@ IpcServer::DrainStep IpcServer::drainBatch(IPC::message_queue &queue, IPC::messa
     SPDLOG_WARN("response queue '{}' not empty after receiving its capacity; not reused", queueName);
     return DrainStep::failed;
   } catch (const IPC::interprocess_exception &ex) {
-    // Takze not_recoverable: muteks porzucony przez zmarly proces - taka kolejka nie nadaje sie do puli.
+    // Takze not_recoverable i timeout_when_locking_error: muteks porzucony przez zmarly proces - taka
+    // kolejka nie nadaje sie do puli.
     SPDLOG_WARN("response queue '{}' not drained for reuse: {}", queueName, ex.what());
     return DrainStep::failed;
   }
@@ -432,12 +446,18 @@ bool IpcServer::subscribe(int clientId, const std::string &streamName, int maxEl
 /// broadcast() az za petle przetwarzania, czyli jeden klient zabity w zlej chwili konczyl caly
 /// serwer. Taka kolejka nalezy do martwego klienta, wiec traktujemy ja jak kolejke przepelniona:
 /// falsz, a wolajacy ja kasuje i wypisuje klienta.
+///
+/// Bez robust mutexa (Darwin) to samo zdarzenie nie dawalo wyjatku, tylko zajecie bez konca:
+/// try_send stal w slocie i silnik przestawal liczyc (#410). Z limitem czasu zajecia wychodzi po
+/// nim jako timeout_when_locking_error i konczy sie tak samo - patrz queueLockAbandoned. Slot
+/// placi za martwego klienta jeden raz, dlugoscia limitu: po tym wywolaniu klient jest wypisany
+/// i jego kolejki emisja juz nie dotyka.
 bool IpcServer::trySendOrAbandoned(IPC::message_queue &queue, const std::string &row, int clientId) {
   try {
     return queue.try_send(row.c_str(), row.length(), 0);
   } catch (const IPC::interprocess_exception &ex) {
-    if (ex.get_error_code() != IPC::not_recoverable) throw;
-    SPDLOG_ERROR("response queue of client {} abandoned by a process that died holding its lock", clientId);
+    if (!queueLockAbandoned(ex)) throw;
+    SPDLOG_ERROR("response queue of client {} abandoned by a process that died holding its lock: {}", clientId, ex.what());
     return false;
   }
 }
@@ -590,12 +610,17 @@ void IpcServer::commandLoop() {
     // dalej, ale nie przyjmowal juz zadnej komendy, takze 'kill'. Kolejke zakladamy wtedy od
     // nowa pod ta sama nazwa. Komendy, ktore w niej czekaly, przepadaja: ich klienci koncza sie
     // limitem czasu, a kazdy nastepny otwiera juz nowa kolejke.
+    //
+    // Bez robust mutexa try_receive nie rzucal, tylko krecil sie bez konca, a z nim kazdy nowy
+    // klient wysylajacy komende (#410). Z limitem czasu zajecia porzucony muteks wychodzi jako
+    // timeout_when_locking_error i kolejka jest odtwarzana tak samo - patrz queueLockAbandoned.
     const auto tryReceive = [&] {
       try {
         return mq->try_receive(message.data(), ipc::kQueryQueueMaxMessageSize, recvd_size, priority);
       } catch (const IPC::interprocess_exception &ex) {
-        if (ex.get_error_code() != IPC::not_recoverable) throw;
-        SPDLOG_ERROR("command queue '{}' abandoned by a process that died holding its lock; recreating it", names_.queryQueue);
+        if (!queueLockAbandoned(ex)) throw;
+        SPDLOG_ERROR("command queue '{}' abandoned by a process that died holding its lock; recreating it: {}",
+                     names_.queryQueue, ex.what());
         mq.reset();
         if (!ipc::security::removeOwned(names_.queryQueue))
           throw ipc::security::Rejected("command queue recovery refused: unsafe existing object");
