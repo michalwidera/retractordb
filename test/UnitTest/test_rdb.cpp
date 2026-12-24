@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -185,7 +186,7 @@ TEST(xrdb, test_storage) {
 // plik .meta, bo appendEntry() otwiera plik trybem ios::app.
 // ---------------------------------------------------------------------------
 TEST(xrdb, test_storage_disposal_removes_all_files) {
-  // covers: storage.storage.2~1
+  // covers: storage.storage.2~2
   const std::string qryId = "disposal-fstream";
   auto desc               = makeDesc(AREA_SIZE);
 
@@ -206,6 +207,57 @@ TEST(xrdb, test_storage_disposal_removes_all_files) {
   EXPECT_FALSE(std::filesystem::exists(qryId));
   EXPECT_FALSE(std::filesystem::exists(qryId + ".desc"));
   EXPECT_FALSE(std::filesystem::exists(qryId + ".meta"));
+}
+
+// Cien i segmenty retencji naleza do magazynu tak samo jak plik danych. Do 0.1.16 zostawaly po `quitdrop`: cien
+// nadpisywal rekordy nowej bazy o tej samej nazwie, a segmenty wracaly do niej razem z danymi (#707).
+TEST(xrdb, disposable_storage_leaves_no_file_of_any_type) {
+  // covers: storage.storage.2~2, fagrp.group-file.16~1, fainterface.file-interface.9~1
+  namespace fs       = std::filesystem;
+  const fs::path dir = "disposable_storage";
+  const auto field   = rdb::Descriptor("a", 4, 1, rdb::INTEGER);
+
+  const auto use = [&](const std::string &type, const rdb::Descriptor &descriptor, const bool disposable) {
+    SCOPED_TRACE(type + (descriptor == field && descriptor.size() == field.size() ? "" : " RETENTION"));
+    rdb::Descriptor schema = descriptor + rdb::Descriptor(type, 0, 0, rdb::TYPE);
+    auto owner             = rdbtest::ok(rdb::storage::create("o", "o", dir.string()));
+    rdb::storage &s        = *owner;
+    ASSERT_RDB_OK(s.attachDescriptor(&schema));
+    EXPECT_EQ(s.getRecordsCount(), 0U) << "rekordy poprzedniej bazy";
+    s.setDisposable(disposable);
+    for (int value = 1; value <= 5; ++value) {
+      s.getPayload()->setItem(0, value);
+      ASSERT_EQ(rdbtest::ok(s.write()), rdb::WriteStatus::Ok);
+    }
+    ASSERT_EQ(rdbtest::ok(s.read(4)), rdb::ReadStatus::Ok);
+    EXPECT_EQ(std::any_cast<int>(s.getPayload()->getItem(0).value()), 5) << "wartosc z cienia poprzedniej bazy";
+    s.getPayload()->setItem(0, 9);
+    ASSERT_EQ(rdbtest::ok(s.write(4)), rdb::WriteStatus::Ok);
+  };
+  const auto left = [&dir] {
+    std::set<std::string> names;
+    for (const auto &entry : fs::directory_iterator(dir))
+      names.insert(entry.path().filename().string());
+    return names;
+  };
+
+  for (const std::string type : {"DEFAULT", "DIRECT", "POSIX", "POSIXSHD", "GENERIC", "MEMORY"}) {
+    for (const bool retention : {false, true}) {
+      if (retention && type != "DEFAULT" && type != "DIRECT") continue;
+      fs::remove_all(dir);
+      fs::create_directory(dir);
+      // Pliki o podobnych nazwach nie naleza do tego magazynu.
+      const std::set<std::string> foreign = {"o_segment_x", "oo", "oo_segment_0", retention ? "o.old1" : "o_segment_7"};
+      for (const auto &name : foreign)
+        std::ofstream(dir / name) << "obcy";
+      const auto descriptor = retention ? field + rdb::Descriptor("", 3, 2, rdb::RETENTION) : field;
+      use(type, descriptor, true);
+      EXPECT_EQ(left(), foreign) << type << " retention=" << retention;
+      use(type, descriptor, true);
+      EXPECT_EQ(left(), foreign) << type << " retention=" << retention << ", druga baza";
+    }
+  }
+  fs::remove_all(dir);
 }
 
 TEST(crdb, genericBinaryFile_byte) {
@@ -938,7 +990,7 @@ struct RefScene {
 
 // Odczyt zewnetrznego zrodla dziala jak dotad, ale `rox` nie usuwa pliku, ktorego instancja nie posiada.
 TEST(xrdb, storage_ref_outside_store_reads_but_is_not_removed) {
-  // covers: storage.storage.2~1
+  // covers: storage.storage.2~2
   RefScene scene;
   const std::string source = scene.outside + "/source.txt";
   std::ofstream(source) << "1\n2\n";

@@ -181,6 +181,8 @@ storage::~storage() {
     const bool keepDataFiles = !refFromCaller_ && paths_.refLeavesAllowedDirs();
     if (keepDataFiles)
       SPDLOG_WARN("storage: keeping {} - it lies outside the storage directory and storage.ref_dirs", paths_.storageFile());
+    else if (accessor_)
+      accessor_->discard();  // cien i segmenty: zostawione wracaly do nowej bazy o tej samej nazwie (#707)
     paths_.removeAllFiles(keepDataFiles);
   } else if (metaData_ && percounter_ >= 0 && !isDeclared() && !isMemoryBackedStorage()) {
     // Ten sam numer i ten sam koniec sesji co w destruktorze akcesora danych.

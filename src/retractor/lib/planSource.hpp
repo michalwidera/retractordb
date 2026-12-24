@@ -99,7 +99,7 @@ struct PlanSource {
 /// - [plansource.check-descriptor-files.2~1] pomijać węzeł bez pliku `<id>.desc` w katalogu planStorageDir(plan, defaultStorageDir), a `.desc` niebędący zwykłym plikiem ani dowiązaniem, błąd lstat i błąd wczytania zgłaszać jak checkKeptStores.
 /// - [plansource.check-descriptor-files.3~1] odrzucać z klasą Plan TYPE z pliku spoza typów deklaracji (dla deklaracji) albo spoza typów zapisywalnych (dla węzła wynikowego).
 /// - [plansource.check-descriptor-files.4~1] dla TYPE TEXTSOURCE odrzucać z klasą Plan pole o niezerowej długości typu innego niż BYTE, INTEGER, UINT, FLOAT, DOUBLE i STRING.
-/// - [plansource.check-descriptor-files.5~1] odrzucać z klasą Plan rozjazd schematu, porównując deskryptor planu z deskryptorem pliku w kierunku plan == plik.
+/// - [plansource.check-descriptor-files.5~2] odrzucać z klasą Plan rozjazd schematu: dla deklaracji porównując deskryptor planu z deskryptorem pliku w kierunku plan == plik, a dla węzła wynikowego także wtedy, gdy pola danych różnią się liczbą, typem, rozmiarem albo krotnością; nazwy pól pomijać.
 /// - [plansource.check-descriptor-files.6~1] dla węzła wynikowego odrzucać z klasą Plan każde niepuste REF w pliku.
 /// - [plansource.check-descriptor-files.7~1] dla deklaracji przepuszczać tylko dawny TYPE DEVICE (sprzed #346) zwykłego pliku binarnego, gdy plan deklaruje TYPE BINFILE, a REF i sloty się zgadzają, a poza nim odrzucać z klasą Plan różnicę TYPE albo REF między plikiem a planem.
 /// - [plansource.check-descriptor-files.8~1] zwracać pierwszą znalezioną odmowę, a pustą, gdy wszystkie pliki zgadzają się z planem.

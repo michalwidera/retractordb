@@ -790,7 +790,7 @@ TEST(PlanSource, invalid_declared_descriptor_is_rejected_before_plan_activation)
 // (plan == plik). Descriptor::operator== jest asymetryczny: odwrocony kierunek odrzucal plan, ktory
 // silnik przyjmuje, i przepuszczal taki, na ktorym silnik konczyl sie FatalError-em.
 TEST(PlanSource, declared_descriptor_check_uses_the_runtime_direction) {
-  // covers: plansource.check-descriptor-files.5~1
+  // covers: plansource.check-descriptor-files.5~2
   namespace fs       = std::filesystem;
   const fs::path dir = "declared_descriptor_direction";
   fs::remove_all(dir);
@@ -1007,6 +1007,42 @@ TEST(PlanSource, kept_select_descriptor_must_not_move_the_data_file) {
   fs::remove_all(dir);
 }
 
+// Rekord wyniku ma uklad z zachowanego `.desc`, a wartosci licza programy planu, wiec pola musza byc te same. Do
+// 0.1.16 szerszy typ w planie przechodzil przez kontrole: INTEGER na miejscu BYTE i tablica zamiast osobnych pol
+// konczyly proces na pierwszym rekordzie, a dluzszy STRING byl po cichu ucinany do starej dlugosci (#707).
+TEST(PlanSource, kept_select_descriptor_must_have_the_planned_fields) {
+  // covers: plansource.check-descriptor-files.5~2
+  namespace fs       = std::filesystem;
+  const fs::path dir = "kept_select_fields";
+  fs::remove_all(dir);
+  fs::create_directory(dir);
+
+  const auto check = [&dir](const std::string &type, const std::string &keptDesc) {
+    qTree plan;
+    EXPECT_EQ(parsePlanText(plan, "ROTATION 'kept_select_fields_counter.txt'\nSTORAGE 'kept_select_fields'\nDECLARE a " + type +
+                                      " STREAM src, 1 TEXTFILE 'data.txt'\nSELECT * STREAM out FROM src\n")
+                  .status,
+              "OK");
+    compiler cm(plan);
+    EXPECT_EQ(cm.compile(), "OK");
+    std::ofstream(dir / "out.desc") << keptDesc;
+    return checkDescriptorFiles(plan, {}).message;
+  };
+  const std::string refusal = "storage: descriptor schema mismatch in 'kept_select_fields/out.desc'";
+
+  EXPECT_EQ(check("INTEGER", "{ INTEGER other_name }"), "");
+  EXPECT_EQ(check("INTEGER", "{ BYTE out_0 }"), refusal);
+  EXPECT_EQ(check("DOUBLE", "{ INTEGER out_0 }"), refusal);
+  EXPECT_EQ(check("BYTE", "{ INTEGER out_0 }"), refusal);
+  EXPECT_EQ(check("STRING[8]", "{ STRING out_0[8] }"), "");
+  EXPECT_EQ(check("STRING[8]", "{ STRING out_0[4] }"), refusal);
+  EXPECT_EQ(check("INTEGER[3]", "{ INTEGER out_0 INTEGER out_1 INTEGER out_2 }"), "");
+  EXPECT_EQ(check("INTEGER[3]", "{ INTEGER out_0[3] }"), refusal);
+  EXPECT_EQ(check("INTEGER[3]", "{ INTEGER out_0 INTEGER out_1[2] }"), refusal);
+
+  fs::remove_all(dir);
+}
+
 // Ostrzezenia o formie przestarzalej ida w kolejnosci wierszy planu, choc kompilator sortuje
 // wezly po interwale. Wiersz to pierwszy wiersz instrukcji takze przy kontynuacji `\`.
 TEST(PlanSource, deprecated_file_warnings_follow_the_plan_lines) {
@@ -1135,7 +1171,7 @@ TEST(PlanSource, output_preflight_distinguishes_plan_and_environment_without_cre
 
 // Ad-hoc nie usuwa .desc wynikow: bez ROTATION oraz dla MEMORY musza przejsc kontrole.
 TEST(PlanSource, adhoc_checks_retained_select_descriptors_and_only_the_new_streams) {
-  // covers: plansource.check-descriptor-files.1~1, plansource.check-descriptor-files.3~1, plansource.check-descriptor-files.5~1
+  // covers: plansource.check-descriptor-files.1~1, plansource.check-descriptor-files.3~1, plansource.check-descriptor-files.5~2
   // covers: plansource.check-plan-storage.1~2
   namespace fs       = std::filesystem;
   const fs::path dir = "preflight_adhoc_descriptor";

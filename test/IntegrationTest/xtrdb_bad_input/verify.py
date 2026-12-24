@@ -1,6 +1,6 @@
 """Bledne argumenty polecen xtrdb: komunikat, czytanie dalej, rekordy i bufor bez zmian (#707)."""
 # covers: xtrdb.command.refused-argument~1, xtrdb.args.next-word~1, xtrdb.args.integer~1, xtrdb.args.field-value~1
-# covers: xtrdb.args.refuse~1, xtrdb.position.flat~1, xtrdb.dropfile.closed-list~1, xtrdb.dropfile.remove-error~1
+# covers: xtrdb.args.refuse~1, xtrdb.position.flat~1, xtrdb.read.history~1, xtrdb.dropfile.closed-list~1, xtrdb.dropfile.remove-error~1
 import os
 import shutil
 import subprocess
@@ -114,6 +114,14 @@ cases = [
      ["unrecognized or missing file:{", "unconnected", *SIZE]),
     # Przy pojemnosci 1 `rread 1` jest odmowa, wiec odczyt dowodzi, ze `cap 3` zadzialalo.
     (["open d", "cap 3", "rread 0", "rread 0", "rread 1", "status"], ["fetched"]),
+    # `rread N` cofa sie w historii i jej nie zmienia, takze po odmowie; do 0.1.16 kazdy odczyt dokladal do niej rekord.
+    (["open d", "cap 3", "rread 0", "rread 0", "rread 0", "rread 1", "printt", "rread 2", "printt", "rread 0", "printt",
+      "rread 1", "printt", "size", "rlist 3"],
+     ["{ a:2 }", "{ a:1 }", "{ a:1 }", "{ a:null }", "4 Record(s)", "4 Byte(s) per record.", "{ a:1 }", "{ a:null }", "{ a:2 }"]),
+    (["open d", "cap 3", "rread 0", "read 0", "status", "rread 9", "status", "rlist 1", "size"],
+     ["read: storage::read: cannot read directly from a declared (DEVICE/TEXTSOURCE) storage", "error",
+      "read: storage::revRead: recordIndexFromBack 9 >= circularBuffer_.capacity() 3 in 'src.txt'", "error",
+      "{ a:1 }", "1 Record(s)", "4 Byte(s) per record."]),
     (["open d", "cap 65536", "cap 0", "rread 0", "printt"], ["{ a:1 }"]),
     (["open d", "rread 0", "rread 0", "rread 0", "printt", "getpos 0", "set a 5", "getpos 0"], ["{ a:null }", "a: null", "5"]),
     # Poprawne argumenty dzialaja jak dotad, takze gdy nastepne polecenie stoi w tej samej linii.

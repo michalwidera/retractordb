@@ -20,10 +20,11 @@ enum class formatMode : std::uint8_t { RAW, GRAPHITE, INFLUXDB, GNUPLOT };
 ///   db.field_count.<pole> (domyślnie 1), jako pole[i] dla tablic, a przy krótszym schemacie używać col<i>;
 ///   w nazwach tytułów zamieniać podkreślenia na myślniki.
 /// - [formatters.formatter.6~1] przez renderGnuplotOhlc traktować cztery pierwsze wartości jako open, high, low i close, a dalsze jako próbki świecy, rysować świece z pominięciem niepełnych i próbki na wspólnej osi, a dla wiersza bez próbek jednorazowo zgłaszać na stderr niewłaściwy kształt strumienia i nic nie rysować.
-/// - [formatters.formatter.7~1] przez renderGraphite rozwijać pola db.field w kolumny według krotności db.field_count.<pole> (domyślnie 1)
-///   i dla każdej wartości nieoznaczonej jako null, także pustego tekstu, wypisywać wiersz
+/// - [formatters.formatter.7~2] przez renderGraphite rozwijać pola db.field w kolumny według krotności db.field_count.<pole> (domyślnie 1)
+///   i dla każdej wartości nieoznaczonej jako null, której zapis jest skończoną liczbą, wypisywać wiersz
 ///   <strumień>.<metryka> <wartość> <czas uniksowy>, z metryką pole.<i> dla elementów tablic i nazwą pola
-///   dla skalarów; wartości wiersza poza kolumnami schematu pomijać.
+///   dla skalarów; n/d wypisywać jako iloraz, a każdą inną liczbę bez zmiany zapisu. Pozostałe wartości (NaN,
+///   nieskończoność, tekst) i wartości wiersza poza kolumnami schematu pomijać.
 /// - [formatters.formatter.8~2] przez renderInfluxDB rozwijać pola db.field w kolumny według krotności db.field_count.<pole> (domyślnie 1)
 ///   i wypisywać jeden wiersz line protocol z wartościami tych kolumn nieoznaczonymi jako null, jako pole=wartość,
 ///   z kluczem pole_<i> dla elementów tablic i znacznikiem czasu w nanosekundach. Pole, którego db.field_type.<pole>

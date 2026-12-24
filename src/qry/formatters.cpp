@@ -182,21 +182,6 @@ void Formatter::renderGnuplotOhlc(const ptree &row, int count, const std::string
   }
 }
 
-void Formatter::renderGraphite(const ptree &row, const std::string &nullmap, const std::string &input, const ptree &schema) {
-  int i{0};
-  for (const auto &column : columns(schema)) {
-    if (!isNullAt(nullmap, i)) {
-      // Element tablicy dostaje wlasny czlon sciezki: w graphite kropka JEST separatorem
-      // hierarchii, wiec numbers.v.0 jest tam naturalna nazwa metryki. Pole jednoelementowe
-      // zostaje bez sufiksu -- inaczej kazdy istniejacy strumien skalarny zmienilby nazwy
-      // metryk, a nie o to w tej poprawce chodzi.
-      const std::string metric = column.width > 1 ? column.field + "." + std::to_string(column.index) : column.field;
-      std::println("{}.{} {} {}", input, metric, row.get(std::to_string(i), ""), (unsigned long long)time(nullptr));
-    }
-    ++i;
-  }
-}
-
 namespace {
 
 /// Napis w line protocol: w cudzyslowie, z ucieczka `"` i `\`. Nowa linia konczylaby wiersz, wiec idzie
@@ -223,9 +208,9 @@ std::optional<double> decimalNumber(const std::string &text) {
   return value;
 }
 
-/// Liczba w line protocol albo nullopt, gdy format nie ma dla niej zapisu: NaN, nieskonczonosc, pusta wartosc.
+/// Liczba dla line protocol i Graphite albo nullopt, gdy format nie ma dla niej zapisu: NaN, nieskonczonosc, tekst.
 /// RATIONAL przychodzi jako `n/d` i jest dzielony tutaj, bo na ulamku baza nie policzy sredniej (#707).
-std::optional<std::string> influxNumber(const std::string &text) {
+std::optional<std::string> finiteNumber(const std::string &text) {
   const auto slash     = text.find('/');
   const auto numerator = decimalNumber(text.substr(0, slash));
   if (!numerator) return std::nullopt;
@@ -237,6 +222,23 @@ std::optional<std::string> influxNumber(const std::string &text) {
 
 }  // namespace
 
+void Formatter::renderGraphite(const ptree &row, const std::string &nullmap, const std::string &input, const ptree &schema) {
+  int i{0};
+  for (const auto &column : columns(schema)) {
+    // Odbiorca czyta wartosc jako liczbe i odrzuca kazdy inny wiersz.
+    const auto value = finiteNumber(row.get(std::to_string(i), ""));
+    if (!isNullAt(nullmap, i) && value) {
+      // Element tablicy dostaje wlasny czlon sciezki: w graphite kropka JEST separatorem
+      // hierarchii, wiec numbers.v.0 jest tam naturalna nazwa metryki. Pole jednoelementowe
+      // zostaje bez sufiksu -- inaczej kazdy istniejacy strumien skalarny zmienilby nazwy
+      // metryk, a nie o to w tej poprawce chodzi.
+      const std::string metric = column.width > 1 ? column.field + "." + std::to_string(column.index) : column.field;
+      std::println("{}.{} {} {}", input, metric, *value, (unsigned long long)time(nullptr));
+    }
+    ++i;
+  }
+}
+
 void Formatter::renderInfluxDB(const ptree &row, const std::string &nullmap, const std::string &input, const ptree &schema) {
   // https://docs.influxdata.com/influxdb/v1/write_protocols/line_protocol_reference/
   using namespace std::chrono;
@@ -247,7 +249,7 @@ void Formatter::renderInfluxDB(const ptree &row, const std::string &nullmap, con
   for (const auto &column : columns(schema)) {
     // Bez db.field_type (starszy serwer) wartosc liczy sie jak liczba.
     const auto text  = row.get(std::to_string(i), "");
-    const auto value = schema.get("db.field_type." + column.field, "") == "STRING" ? influxString(text) : influxNumber(text);
+    const auto value = schema.get("db.field_type." + column.field, "") == "STRING" ? influxString(text) : finiteNumber(text);
     if (!isNullAt(nullmap, i) && value) {
       if (firstValNoComma)
         firstValNoComma = false;

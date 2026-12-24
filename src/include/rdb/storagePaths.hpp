@@ -25,7 +25,7 @@ namespace rdb {
 /// - [storagepaths.storage-paths.5~1] przy relokacji ustalać, czy REF wyprowadza plik danych poza katalogi dozwolone przez operatora
 ///   (katalog magazynu i allowRefDirs()) - decyzję, co z tym zrobić, podejmuje storage, bo tylko on wie,
 ///   czy REF pochodzi od wołającego, czy wyłącznie z wczytanego pliku .desc,
-/// - [storagepaths.storage-paths.6~1] usuwać komplet plików magazynu (removeAllFiles()) dla magazynów dysponowalnych: plik danych, deskryptor,
+/// - [storagepaths.storage-paths.6~1] usuwać pliki magazynu o ścieżkach z tego obiektu (removeAllFiles()) dla magazynów dysponowalnych: plik danych, deskryptor,
 ///   indeks .meta oraz cień indeksu .meta.shadow; na żądanie z zachowaniem pliku danych i jego indeksów,
 /// - [storagepaths.storage-paths.7~1] nie wykonywać żadnego innego I/O poza sprawdzeniem katalogu storageParam, rozwiązaniem ścieżki REF
 ///   i kasowaniem plików.

@@ -59,9 +59,10 @@ enum class WriteStatus : std::uint8_t {
 ///
 /// Obiekt klasy storage powinien:
 /// - [storage.storage.1~1] utrzymywać Descriptor oraz powiązane obiekty payload używane do odczytu, zapisu i buforowania danych,
-/// - [storage.storage.2~1] delegować wyliczanie i spójność ścieżek plików magazynu (deskryptor .desc, plik danych, indeks .meta)
+/// - [storage.storage.2~2] delegować wyliczanie i spójność ścieżek plików magazynu (deskryptor .desc, plik danych, indeks .meta)
 ///   do obiektu StoragePaths (storagePaths.hpp), łącznie z relokacją wg pola REF deskryptora
-///   oraz kasowaniem kompletu plików magazynów dysponowalnych,
+///   oraz kasowaniem plików magazynów dysponowalnych; pliki cienia danych i segmenty retencji kasuje przez FileInterface::discard(),
+///   tak że po magazynie dysponowalnym nie zostaje żaden jego plik,
 /// - [storage.storage.3~1] tworzyć odpowiednią implementację FileInterface na podstawie konfiguracji i typu magazynu zakodowanego w Descriptor,
 ///   delegując samo odwzorowanie typu magazynu na konkretną klasę akcesora oraz dobór wariantu indeksu metadanych
 ///   do fabryki (accessorFactory.hpp) - storage zna wyłącznie abstrakcyjny FileInterface,

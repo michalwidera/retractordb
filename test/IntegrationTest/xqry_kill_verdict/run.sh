@@ -1,5 +1,5 @@
 #!/bin/bash
-# covers: qry.qry.20~1
+# covers: qry.qry.20~1, qry.kill-combination.1~1
 # Kod wyjscia `xqry -k` mowi, czy serwer potwierdzil zatrzymanie (#707).
 #
 # Do 0.1.16 klient pomijal wynik komendy `kill`: przy serwerze zawieszonym albo zabitym wypisywal `server not
@@ -10,6 +10,8 @@
 # B: serwer zamrozony SIGSTOP.
 # C: `-s -k -m 2`, serwer zamrozony po dostarczeniu danych.
 # D: `-s -k -m 2`, serwer zamkniety po dostarczeniu danych.
+# E: `-k` z innym poleceniem. Do 0.1.16 klient wykonywal tylko jedno z dwoch, np. `-k -a "..."` zatrzymywalo
+#    serwer bez dodania zapytania i konczylo sie zerem.
 #
 # W C i D klient ma jednorazowy zastoj petli renderowania (hak RDB_FAULT_RENDER_STALL_MS), zeby `kill` wyszedl
 # dopiero po zmianie stanu serwera.
@@ -81,8 +83,32 @@ start_client() {
   sleep 0.5
 }
 
-# --- A: serwer zabity ---
+# --- E: odmowa przed kontaktem z serwerem, wiec serwer dziala dalej ---
 server_start query.rql -k -r
+refused() {
+  local rc=0
+  timeout 20 xqry "$@" </dev/null >refused.out 2>refused.err || rc=$?
+  expect "E ($*)" "$(errno_value EINVAL)" "$rc" refused.err
+  expect_text "E ($*)" "xqry: --kill works alone or with --select and --elimitqry" refused.err
+}
+refused -k -a "SELECT src[0] STREAM adhoc FROM src"
+refused -k -m 2 -a "SELECT src[0] STREAM adhoc FROM src"
+refused -k -d
+refused -k -t num
+refused -k -v
+refused -k --horizon
+refused -k --reset query.rql
+refused -k --hello
+refused -k -b
+refused -k -s num
+refused -k -m 2
+xqry -d >streams.out
+if grep -q adhoc streams.out; then
+  echo "FAIL E: odmowione polecenie dodalo strumien"
+  exit 1
+fi
+
+# --- A: serwer zabity ---
 kill -KILL "$_server_pid"
 server_wait_status >/dev/null
 rc=0

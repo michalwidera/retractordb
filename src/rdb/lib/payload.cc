@@ -701,22 +701,19 @@ std::ostream &operator<<(std::ostream &os, const payload &rhs) {
     os << r.rname;
     os << ":";
     const int flatCountForField = rdb::flatElementCount(r);
-    const auto firstValue       = rhs.getItem(flatIndex);
-    if (!firstValue.has_value()) {
+    if (rhs.nullBitset_[idx] || r.rtype == rdb::NULLTYPE) {
       os << "null";
-      flatIndex += flatCountForField;
-    } else if (r.rtype == rdb::STRING || r.rtype == rdb::NULLTYPE) {
-      writeValue(os, *firstValue, r.rtype, rhs.hexFormat_);
-      flatIndex += flatCountForField;
     } else {
       for (int i = 0; i < flatCountForField; ++i) {
-        const auto value = rhs.getItem(flatIndex + i);
-        RDB_ASSERT(value.has_value(), "payload: non-null array field returned no value for flat element");
-        writeValue(os, *value, r.rtype, rhs.hexFormat_);
-        if (i < flatCountForField - 1) os << " ";
+        if (i > 0) os << " ";
+        // Pole bez znacznika NULL moze miec element bez wartosci: RATIONAL z uszkodzonego pliku (readRational).
+        if (const auto value = rhs.getItem(flatIndex + i))
+          writeValue(os, *value, r.rtype, rhs.hexFormat_);
+        else
+          os << "null";
       }
-      flatIndex += flatCountForField;
     }
+    flatIndex += flatCountForField;
     if (!isSingleLineOutput(os)) os << '\n';
   }
   if (rhs.descriptor.empty()) {

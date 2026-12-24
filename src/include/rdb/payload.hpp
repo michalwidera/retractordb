@@ -28,7 +28,8 @@
 ///   zerami; getItem() zwraca tekst do pierwszego bajtu zerowego albo do końca pola, jeśli nie ma zera,
 /// - [payload.payload.7~1] zwalniać własną pamięć przy niszczeniu obiektu,
 ///   Nietestowalne: brak publicznego pomiaru zwalnianej pamięci; cykle kopiowania i przenoszenia payload sprawdza ut_payload-valgrind.
-/// - [payload.payload.8~2] udostępniać tekstową reprezentację danych przez operator<<,
+/// - [payload.payload.8~3] udostępniać tekstową reprezentację danych przez operator<<; element tablicy RATIONAL z mianownikiem
+///   niedodatnim wypisywać jako "null", a pozostałe elementy tej tablicy bez zmian,
 /// - [payload.payload.9~1] umożliwiać formatowanie tekstowej reprezentacji wartości numerycznych w trybie dziesiętnym lub szesnastkowym,
 /// - [payload.payload.10~1] wspierać kopiowanie stanu obiektu przez konstruktor kopiujący i operator=,
 /// - [payload.payload.11~1] wspierać przenoszenie stanu obiektu przez konstruktor przenoszący i operator=(payload&&), zachowując regułę zgodności deskryptorów obowiązującą przy przypisaniu,

@@ -34,7 +34,7 @@ TEST(StoragePathsTest, basic_paths_without_storage_dir) {
 // osadzane w katalogu, niezmiennik .meta podąża za plikiem danych.
 // ---------------------------------------------------------------------------
 TEST(StoragePathsTest, storage_dir_prefixes_paths) {
-  // covers: storage.storage.2~1, storagepaths.storage-paths.2~1
+  // covers: storage.storage.2~2, storagepaths.storage-paths.2~1
   const std::filesystem::path dir{"storage_paths_dir"};
   std::filesystem::create_directory(dir);
 
@@ -52,7 +52,7 @@ TEST(StoragePathsTest, storage_dir_prefixes_paths) {
 // indeks .meta przenosi się razem z nim.
 // ---------------------------------------------------------------------------
 TEST(StoragePathsTest, relocate_from_ref_moves_data_and_meta) {
-  // covers: storage.storage.2~1, storagepaths.storage-paths.3~2, storagepaths.storage-paths.4~1, storagepaths.descriptor-ref.1~1
+  // covers: storage.storage.2~2, storagepaths.storage-paths.3~2, storagepaths.storage-paths.4~1, storagepaths.descriptor-ref.1~1
   auto paths = rdbtest::ok(rdb::StoragePaths::make("qry1", "data1", ""));
 
   auto desc = rdb::Descriptor("other.bin", 0, 0, rdb::REF) +  //
@@ -83,7 +83,7 @@ TEST(StoragePathsTest, relocate_without_ref_keeps_paths) {
 // indeksu .meta.shadow - porządkowanie magazynów dysponowalnych.
 // ---------------------------------------------------------------------------
 TEST(StoragePathsTest, remove_all_files_deletes_whole_set) {
-  // covers: storage.storage.2~1, storagepaths.storage-paths.6~1
+  // covers: storage.storage.2~2, storagepaths.storage-paths.6~1
   auto paths = rdbtest::ok(rdb::StoragePaths::make("qry_rm", "data_rm", ""));
 
   for (const auto &file : {std::string("data_rm"), std::string("qry_rm.desc"),  //

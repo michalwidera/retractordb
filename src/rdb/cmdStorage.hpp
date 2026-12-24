@@ -1,6 +1,8 @@
 #pragma once
 #include "ICommand.hpp"
 
+/// Polecenie rread na źródle deklarowanym powinno:
+/// - [xtrdb.read.history~1] tylko z numerem 0 pobierać następny rekord ze źródła i dopisywać go do historii, a z każdym innym czytać z historii o pojemności cap, bez zmiany jej i liczby rekordów; nieudany odczyt, także read, też ich nie zmienia.
 class ReadCmd : public ICommand {
   bool reverse_;
 
@@ -82,6 +84,8 @@ class CapCmd : public ICommand {
   bool execute(CommandContext &ctx) override;
 };
 
+/// Polecenie rox powinno:
+/// - [xtrdb.rox.flip~1] przełączać usuwanie plików bazy przy jej zamknięciu; każde open zaczyna od wyłączonego, więc pierwsze rox włącza je, a drugie wyłącza.
 class RoxCmd : public ICommand {
  private:
   [[nodiscard]] std::pair<std::string, std::vector<std::string>> usage() const override;

@@ -121,6 +121,8 @@ groupFile<T>::groupFile(const std::string_view fileName,  //
       restoredSegments.erase(restoredSegments.begin(),
                              restoredSegments.begin() + (restoredSegments.size() - retention_.segments));
     }
+    skippedSegments_.assign(existingSegments.begin(),
+                            existingSegments.end() - static_cast<std::ptrdiff_t>(restoredSegments.size()));
 
     removedSegments_ = restoredSegments.front();
     for (const auto i : restoredSegments) {
@@ -162,12 +164,23 @@ auto groupFile<T>::name() -> std::string & {
 }
 
 template <typename T>
-ssize_t groupFile<T>::purge() {
-  // discard(), a nie purge segmentu: pliki grupy znikaja razem z segmentami i nie sa archiwum
-  // do rotacji. Purge segmentu tylko oproznia plik, wiec destruktor zrobilby z niego .old<N>.
+void groupFile<T>::discard() {
   for (auto &v : vec_) {
     v->discard();
   }
+  // Pominiety segment jest otwierany tylko po to, zeby usunac go razem z cieniem. Zostawiony bylby po tej grupie
+  // najnowszym segmentem nastepnej: wracalyby z nim stare rekordy, a nowe bylyby niewidoczne (#707).
+  for (const auto i : skippedSegments_) {
+    T(filename_ + "_segment_" + std::to_string(i), descriptor_, percounter_, followFinalLink_, archive_).discard();
+  }
+  skippedSegments_.clear();
+}
+
+template <typename T>
+ssize_t groupFile<T>::purge() {
+  // discard(), a nie purge segmentu: pliki grupy znikaja razem z segmentami i nie sa archiwum
+  // do rotacji. Purge segmentu tylko oproznia plik, wiec destruktor zrobilby z niego .old<N>.
+  discard();
   vec_.clear();
 
   // Reset state

@@ -117,12 +117,18 @@ void cleanup() {
   spdlog::shutdown();  // flush logs on disk
 }
 
+/// Funkcja killCombinationAllowed powinna:
+/// - [qry.kill-combination.1~1] dopuszczać `--kill` samo albo z `--select` i dodatnim `--elimitqry`; każde inne połączenie z poleceniem albo z limitem elementów klient odrzuca z EINVAL i komunikatem, przed kontaktem z serwerem.
+static bool killCombinationAllowed(const boost::program_options::variables_map &vm, const std::size_t commandCount,
+                                   const int elemLimit) {
+  return (commandCount == 0 && elemLimit == 0) || (vm.contains("select") && elemLimit > 0);
+}
+
 /// Rozstrzyga instancję docelową dla komendy, która nie dostała jawnego `--server`.
 ///
 /// Kolejność warunków odpowiada kolejności wysyłki w `main()`. To nie jest kosmetyka: gdyby
 /// się rozjechały, routing rozstrzygałby według innej komendy niż ta, która faktycznie
-/// poleci do serwera - np. `xqry -k -a "..."` zabija serwer, więc musi być rozstrzygany
-/// jak `-k`, a nie jak zapytanie ad-hoc.
+/// poleci do serwera.
 ///
 /// Przy dokładnie jednej żywej instancji zwracamy jej nazwę BEZ sprawdzania strumienia.
 /// Diagnostyka "nie ma takiego strumienia" należy wtedy do serwera, dokładnie tak jak przed
@@ -332,15 +338,18 @@ int main(int argc, char *argv[]) {
     // literowka `-yaml` to dla parsera `-y -a ml`, czyli zapytanie ad-hoc "ml" wyslane do
     // serwera zamiast zadanego detalu -- a bledne zapytanie ad-hoc konczy zycie serwera
     // (listener parsera RQL wola exit()). Odmowa zatrzymuje literowke po stronie klienta.
-    //
-    // `-k` do zbioru NIE nalezy: `-s <strumien> -k -m N` (ubij po budzecie elementow) i
-    // `-k -a "..."` to celowe kombinacje, uzywane w testach integracyjnych.
     const auto commandCount = vm.count("select") + vm.count("detail") + vm.count("adhoc") + vm.count("dir") + vm.count("bus") +
                               vm.count("hello") + vm.count("reset") + vm.count("vars") + vm.count("horizon");
     if (commandCount > 1) {
       std::println(
           std::cerr,
           "xqry: only one command at a time (--select, --detail, --adhoc, --reset, --dir, --vars, --horizon, --bus, --hello)");
+      return system::errc::invalid_argument;
+    }
+    // `-k` ma jedno celowe polaczenie: `-s <strumien> -k -m N`, czyli zatrzymaj serwer po N elementach. Z innym poleceniem
+    // klient wykonywal tylko jedno z dwoch, np. `-k -a "..."` zatrzymywalo serwer bez zapytania i z kodem 0 (#707).
+    if (vm.contains("kill") && !killCombinationAllowed(vm, commandCount, elemLimit)) {
+      std::println(std::cerr, "xqry: --kill works alone or with --select and --elimitqry");
       return system::errc::invalid_argument;
     }
     // `-y` jest modyfikatorem formatu, nie komenda: sam z siebie nie wybiera niczego do

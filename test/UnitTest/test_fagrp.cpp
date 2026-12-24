@@ -8,6 +8,8 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -358,6 +360,67 @@ TEST_F(GroupFileTest, test_fagrp_purge_is_not_a_rotation_failure) {
   // archiwum widac tylko w logu.
   EXPECT_EQ(log.text().find("overwrote existing archive"), std::string::npos) << log.text();
   EXPECT_EQ(readFile(sandboxPath("test_file.old3")), std::vector<BYTE>({42}));
+}
+
+// Awaria miedzy zalozeniem nowego segmentu a usunieciem najstarszego zostawia na dysku segment ponad limit. Grupa
+// pomija go przy otwarciu, wiec purge i discard() go nie usuwaly: nowa grupa brala go za najnowszy, oddawala stare
+// rekordy, a zapisanych po purge nie widziala wcale (#707).
+template <typename Segment>
+void expectSkippedSegmentsRemoved(const std::string &name, const std::vector<std::string> &suffixes) {
+  const auto left = [] {
+    std::set<std::string> names;
+    for (const auto &entry : std::filesystem::directory_iterator("."))
+      names.insert(entry.path().filename().string());
+    return names;
+  };
+  const auto open = [&name](const int percounter) {
+    return std::make_unique<rdb::groupFile<Segment>>(name, makeDesc(sizeof(BYTE)), rdb::retention_t{2, 2}, percounter);
+  };
+  std::set<std::string> crashed, purged;
+  for (const auto &suffix : suffixes) {
+    for (const int index : {1, 3, 4, 5})  // 1 stoi za luka, 3 jest ponad limitem
+      crashed.insert(name + "_segment_" + std::to_string(index) + suffix);
+    purged.insert(name + "_segment_0" + suffix);
+  }
+
+  for (const bool purge : {false, true}) {
+    SCOPED_TRACE(purge ? "purge" : "discard");
+    for (const auto &file : left())
+      std::filesystem::remove(file);
+    for (const auto &file : crashed)
+      std::ofstream(file) << (file.ends_with(".shadow") ? "" : "ab");
+    auto gfa = open(purge ? -1 : 3);
+    EXPECT_EQ(rdbtest::ok(gfa->count()), 12);
+    EXPECT_EQ(left(), crashed) << "samo otwarcie nie rusza pominietych segmentow";
+    if (!purge) {
+      gfa->discard();
+      gfa.reset();
+      EXPECT_EQ(left(), std::set<std::string>{});
+      continue;
+    }
+    ASSERT_EQ(gfa->purge(), EXIT_SUCCESS);
+    BYTE record = 42;
+    ASSERT_EQ(gfa->write(&record), EXIT_SUCCESS);
+    EXPECT_EQ(left(), purged);
+    gfa.reset();
+    gfa = open(-1);
+    EXPECT_EQ(rdbtest::ok(gfa->count()), 1);
+    record = 0;
+    EXPECT_EQ(gfa->read(&record, 0), EXIT_SUCCESS);
+    EXPECT_EQ(record, 42);
+  }
+}
+
+TEST_F(GroupFileTest, discard_and_purge_remove_segments_skipped_at_restore) {
+  // covers: fagrp.group-file.16~1, fagrp.group-file.13~1
+  {
+    SCOPED_TRACE("posixBinaryFile");
+    expectSkippedSegmentsRemoved<rdb::posixBinaryFile>(filename, {""});
+  }
+  {
+    SCOPED_TRACE("posixBinaryFileWithShadow");
+    expectSkippedSegmentsRemoved<rdb::posixBinaryFileWithShadow>(filename, {"", ".shadow"});
+  }
 }
 
 // Segment skasowany przez retencje albo purge nie jest utrwalany: jego danych nikt juz nie przeczyta.

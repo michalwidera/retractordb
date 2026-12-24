@@ -205,6 +205,14 @@ std::string configField(const rdb::Descriptor &descriptor, const rdb::descFld ki
   return (it == descriptor.end()) ? std::string{} : it->rname;
 }
 
+/// Czy oba zapisy maja na kazdej pozycji pole tego samego typu i rozmiaru. Nazwy sie nie licza: silnik nadaje je z planu,
+/// a `.desc` moze pochodzic sprzed zmiany nazwy zrodla.
+bool sameDataFields(rdb::Descriptor planned, rdb::Descriptor kept) {
+  return std::ranges::equal(planned.dataFields(), kept.dataFields(), [](const rdb::rField &a, const rdb::rField &b) {
+    return a.rtype == b.rtype && a.rlen * a.rarray == b.rlen * b.rarray && rdb::flatElementCount(a) == rdb::flatElementCount(b);
+  });
+}
+
 /// `.desc` deklaracji zapisany przed #346 dla zwyklego pliku binarnego: wtedy kazde zrodlo
 /// nietekstowe dostawalo TYPE DEVICE, teraz taki plik ma TYPE BINFILE. Poza typem plik musi
 /// sie zgadzac z planem we wszystkim - REF i slotach - bo tylko wtedy jest to ten sam
@@ -396,8 +404,10 @@ rdb::Refusal checkDescriptorFiles(qTree &plan, const std::string_view defaultSto
     if (keptType == "TEXTSOURCE")
       if (const auto error = checkTextFields(kept, q.id); !error.message.empty()) return error;
     // Kierunek jak w rdb::verifyDescriptorMatch (plan == plik): Descriptor::operator== jest asymetryczny.
+    // Wynik potrzebuje wiecej: programy pol zapisuja do rekordu o ukladzie z `.desc`, po jednej wartosci na wpis i w typie
+    // z planu. Szerszy typ planu albo tablica w pliku konczyly silnik na pierwszym rekordzie (#707).
     const rdb::Descriptor planned = q.descriptorStorage();
-    if (planned != kept)
+    if (planned != kept || (!q.isDeclaration() && !sameDataFields(planned, kept)))
       return {.cls = rdb::ErrorClass::Plan, .message = "storage: descriptor schema mismatch in '" + descFile.string() + "'"};
     if (!q.isDeclaration()) {
       // Plan nie daje SELECT-owi REF, wiec REF w jego `.desc` przenioslby zapis wyniku w miejsce,

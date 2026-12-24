@@ -66,7 +66,7 @@ class posixBinaryFile : public FileInterface {
 
   /// @brief Zamyka i usuwa plik bez fsync, wylacza rotacje w destruktorze (groupFile: retencja i purge).
   ///        Obiekt nie nadaje sie potem do zapisu.
-  void discard();
+  void discard() override;
   void suppressRotation() { percounter_ = -1; }
 };
 }  // namespace rdb

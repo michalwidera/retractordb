@@ -182,7 +182,7 @@ int main(int argc, char *argv[]) {
   std::unique_ptr<rdb::storage> dacc;
   std::string file;
   std::string storageParam;
-  bool rox                = true;
+  bool rox                = false;
   std::string_view prompt = cliNoPrompt ? "" : ".";
   std::string_view ok     = cliNoPrompt ? "" : "ok\n";
 

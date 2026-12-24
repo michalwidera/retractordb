@@ -16,9 +16,11 @@ bool ReadCmd::execute(CommandContext &ctx) {
   if (!record) return false;
   if (*record < 0 || (!ctx.dacc->isDeclared() && std::cmp_greater_equal(*record, ctx.dacc->getRecordsCount())))
     return cmdArgs::refuse(ctx, "record out of range - read command");
-  if (ctx.dacc->isDeclared()) ctx.dacc->bufferState = rdb::sourceState::flux;
+  // fire() dopisuje rekord do historii, wiec wolno je wolac tylko po pobraniu nowego (#707).
+  const bool fetchNext = ctx.dacc->isDeclared() && reverse_ && *record == 0;
+  if (fetchNext) ctx.dacc->bufferState = rdb::sourceState::flux;
   auto returnStatus = reverse_ ? ctx.dacc->revRead(*record) : ctx.dacc->read(*record);
-  if (ctx.dacc->isDeclared()) ctx.dacc->fire();
+  if (fetchNext && returnStatus) ctx.dacc->fire();
   if (!returnStatus) std::print("{}read: {}\n{}", ctx.colors.RED, returnStatus.error().message(), ctx.colors.RESET);
   // expected == wartosc: falsz takze przy bledzie, wiec blad odczytu daje status `error`.
   ctx.payloadStatus = (returnStatus == rdb::ReadStatus::Ok) ? fetched : error;

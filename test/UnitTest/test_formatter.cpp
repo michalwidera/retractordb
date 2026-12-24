@@ -292,8 +292,24 @@ TEST(Formatter, renderGnuplotOhlc_row_without_samples_plots_nothing) {
 
 // ---- renderGraphite ----
 
+// Wiersz Graphite to `metryka wartosc czas`, a odbiorca (carbon) czyta wartosc przez float(). Do 0.1.16 RATIONAL
+// szedl jako `n/d`, a tekst ze spacja dawal wiersz o zlej liczbie czlonow; oba odbiorca odrzucal (#707).
+TEST(Formatter, renderGraphite_prints_only_finite_numbers) {
+  // covers: formatters.formatter.7~2
+  ptree schema, row;
+  const std::vector<std::string> values = {"3/2", "-7", "1.5e-07", "nan", "-inf", "x y", "", "1/0", "-1/3", "12"};
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    schema.put("db.field.f" + std::to_string(i), "f" + std::to_string(i));
+    row.put(std::to_string(i), values[i]);
+  }
+  testing::internal::CaptureStdout();
+  Formatter::renderGraphite(row, std::string(values.size(), '0'), "s", schema);
+  const auto out = std::regex_replace(testing::internal::GetCapturedStdout(), std::regex(" [0-9]{10}\n"), "|");
+  EXPECT_EQ(out, "s.f0 1.5|s.f1 -7|s.f2 1.5e-07|s.f8 -0.3333333333333333|s.f9 12|");
+}
+
 TEST(Formatter, renderGraphite_format) {
-  // covers: formatters.formatter.7~1
+  // covers: formatters.formatter.7~2
   ptree row;
   row.put("0", "99");
   ptree schema;
@@ -308,7 +324,7 @@ TEST(Formatter, renderGraphite_format) {
 }
 
 TEST(Formatter, renderGraphite_skips_null_fields) {
-  // covers: formatters.formatter.7~1
+  // covers: formatters.formatter.7~2
   ptree row;
   ptree schema;
   schema.put("db.field.x", "x");
@@ -444,8 +460,8 @@ TEST(Formatter, renderInfluxDB_without_field_types_treats_values_as_numbers) {
   EXPECT_EQ(influxFields({{"", "7"}, {"", "x,y"}, {"", "nan"}, {"", "1/2"}}), "f0=7,f3=0.5");
 }
 
-TEST(Formatter, monitoring_formats_expand_arrays_keep_empty_values_and_ignore_surplus) {
-  // covers: formatters.formatter.7~1, formatters.formatter.8~2
+TEST(Formatter, monitoring_formats_expand_arrays_and_skip_empty_and_surplus_values) {
+  // covers: formatters.formatter.7~2, formatters.formatter.8~2
   ptree schema, row;
   schema.put("db.field.vec", "vec");
   schema.put("db.field_count.vec", 2);
@@ -460,11 +476,9 @@ TEST(Formatter, monitoring_formats_expand_arrays_keep_empty_values_and_ignore_su
   const auto graphite     = testing::internal::GetCapturedStdout();
   const auto secondsAfter = std::time(nullptr);
   std::smatch match;
-  ASSERT_TRUE(std::regex_match(graphite, match, std::regex("s\\.vec\\.0 10 ([0-9]+)\ns\\.vec\\.1  ([0-9]+)\n"))) << graphite;
-  for (int index : {1, 2}) {
-    EXPECT_GE(std::stoll(match[index].str()), secondsBefore);
-    EXPECT_LE(std::stoll(match[index].str()), secondsAfter);
-  }
+  ASSERT_TRUE(std::regex_match(graphite, match, std::regex("s\\.vec\\.0 10 ([0-9]+)\n"))) << graphite;
+  EXPECT_GE(std::stoll(match[1].str()), secondsBefore);
+  EXPECT_LE(std::stoll(match[1].str()), secondsAfter);
 
   const auto nanoseconds = [] {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();

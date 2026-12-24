@@ -26,7 +26,10 @@ namespace rdb {
 ///   na tej podstawie storage dobiera wariant indeksu metadanych null (storageShadow zamiast metaData),
 ///   niezależnie od tego, czy magazyn w ogóle posiada indeks metadanych,
 /// - [fainterface.file-interface.8~1] podawać przez firstRetained() indeks najstarszego rekordu, który magazyn jeszcze trzyma, bez wywołań
-///   systemowych; magazyn bez retencji trzyma wszystkie rekordy i zwraca 0.
+///   systemowych; magazyn bez retencji trzyma wszystkie rekordy i zwraca 0,
+/// - [fainterface.file-interface.9~1] przez discard() usuwać pliki, które magazyn sam założył obok pliku danych (cień, segmenty
+///   retencji); po nim akcesor nadaje się tylko do zniszczenia. Domyślnie nie robić nic, bo pozostałe magazyny nie mają takich plików,
+///   a źródło deklarowane należy do operatora.
 ///
 /// Podstawowe operacje objęte kontraktem polimorficznym:
 /// 1. `read(data, nullBitset, position)` odczytuje rekord z magazynu i wypełnia `nullBitset`, jeśli implementacja wspiera metadane null.
@@ -146,6 +149,9 @@ struct FileInterface {
   /// zwracają one rekordy all-null, a bez tego pytania nie da się ich odróżnić od danych. Magazyny
   /// zapisywalne nigdy się nie wyczerpują, stąd domyślne false.
   [[nodiscard]] virtual bool exhausted() const { return false; }
+
+  /// @brief Porzuca magazyn jednorazowy: usuwa pliki, których nazwy zna tylko akcesor. Wołać tuż przed zniszczeniem.
+  virtual void discard() {}
 
   virtual ~FileInterface() = default;
 };

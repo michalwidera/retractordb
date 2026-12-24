@@ -89,6 +89,7 @@ bool OpenCmd::execute(CommandContext &ctx) {
   }
   if (const std::string warning = ctx.dacc->indexWarning(); !warning.empty()) std::println(std::cerr, "warning: {}", warning);
   ctx.payloadStatus = clean;
+  ctx.rox           = false;
   ctx.dacc->setDisposable(false);
   if (ctx.dacc->isDeclared()) ctx.dacc->setCapacity(1);
   return true;
