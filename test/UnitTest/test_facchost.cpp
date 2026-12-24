@@ -36,7 +36,7 @@ constexpr std::size_t kMixedFields = 4;
 
 std::vector<std::uint8_t> bytesOf(const std::vector<int> &values) {
   std::vector<std::uint8_t> bytes(values.size() * sizeof(int));
-  std::memcpy(bytes.data(), values.data(), bytes.size());
+  if (!values.empty()) std::memcpy(bytes.data(), values.data(), bytes.size());
   return bytes;
 }
 
