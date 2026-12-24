@@ -20,6 +20,7 @@
 namespace rdb {
 
 class binaryDeviceRO;
+class hostQueueRO;
 
 /// @brief Wynik odczytu rekordu.
 ///
@@ -270,6 +271,9 @@ class storage {
 
   /// @brief Akcesor źródła DEVICE dla fazy DEVICE (rdb::awaitRecords, #347); nullptr dla każdego innego magazynu.
   [[nodiscard]] binaryDeviceRO *deviceSource() const;
+
+  /// @brief Kolejka źródła HOST dla fasady osadzenia (#718); nullptr dla każdego innego magazynu.
+  [[nodiscard]] hostQueueRO *hostSource() const;
 
   void setCapacity(int capacity);
   void cleanPayload(uint8_t *destination = nullptr);

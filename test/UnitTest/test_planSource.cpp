@@ -834,7 +834,7 @@ auto withinFiveSeconds(F call) {
 // znakowe albo FIFO. Brak pliku jest odmowa K4 przed budowa modelu (#488).
 TEST(PlanSource, declared_source_kind_is_checked_without_opening_the_path) {
   // covers: plansource.check-declared-sources.1~1, plansource.check-declared-sources.3~2, plansource.check-declared-sources.4~1
-  // covers: plansource.check-declared-sources.5~1
+  // covers: plansource.check-declared-sources.5~1, plansource.check-declared-sources.6~1
   namespace fs       = std::filesystem;
   const fs::path dir = "declared_source_kind";
   fs::remove_all(dir);
@@ -878,6 +878,11 @@ TEST(PlanSource, declared_source_kind_is_checked_without_opening_the_path) {
             "OK");
   EXPECT_EQ(checkDeclaredSources(plan, {"good"}).message, "");
   EXPECT_NE(checkDeclaredSources(plan).message, "");
+
+  // Strumien zasilany przez host (#718): sciezka z planu nikogo nie obchodzi.
+  for (auto &q : plan)
+    q.kind = sourceKind::host;
+  EXPECT_EQ(checkDeclaredSources(plan).message, "");
 
   fs::remove_all(dir);
 }

@@ -19,6 +19,7 @@
 #include "rdb/descriptor.hpp"
 #include "rdb/faccbindev.hpp"
 #include "rdb/faccfs.hpp"
+#include "rdb/facchost.hpp"
 #include "rdb/faccposix.hpp"
 #include "rdb/faccposixshd.hpp"
 #include "rdb/facctxtsrc.hpp"
@@ -30,10 +31,11 @@ rdb::Descriptor testDescriptor() { return {rdb::Descriptor("a", sizeof(int), 1, 
 }  // namespace
 
 TEST(AccessorFactoryTest, declared_types) {
-  // covers: accessorfactory.fabryki.2~1, accessorfactory.is-declared-type.1~1
+  // covers: accessorfactory.fabryki.2~1, accessorfactory.is-declared-type.1~1, accessorfactory.is-declared-type.2~1
   EXPECT_TRUE(rdb::isDeclaredType("BINFILE"));
   EXPECT_TRUE(rdb::isDeclaredType("DEVICE"));
   EXPECT_TRUE(rdb::isDeclaredType("TEXTSOURCE"));
+  EXPECT_EQ(rdb::isDeclaredType("HOST"), static_cast<bool>(RDB_HOST_INPUT));
   EXPECT_FALSE(rdb::isDeclaredType("DEFAULT"));
   EXPECT_FALSE(rdb::isDeclaredType("POSIX"));
 }
@@ -43,7 +45,7 @@ TEST(AccessorFactoryTest, writable_types) {
   // covers: accessorfactory.is-writable-type.1~1
   for (const auto *type : {"DEFAULT", "DIRECT", "MEMORY", "POSIX", "POSIXSHD", "GENERIC"})
     EXPECT_TRUE(rdb::isWritableType(type)) << type;
-  for (const auto *type : {"BINFILE", "DEVICE", "TEXTSOURCE", "memory", "FOO", ""})
+  for (const auto *type : {"BINFILE", "DEVICE", "TEXTSOURCE", "HOST", "memory", "FOO", ""})
     EXPECT_FALSE(rdb::isWritableType(type)) << type;
 }
 
@@ -117,6 +119,24 @@ TEST(AccessorFactoryTest, maps_declared_sources) {
   auto text = rdbtest::ok(rdb::makeAccessor("TEXTSOURCE", "af_missing.txt", desc, true, -1));
   EXPECT_NE(dynamic_cast<rdb::textSourceRO *>(text.get()), nullptr);
   EXPECT_FALSE(text->hasShadow());
+}
+
+// Kolejka hosta (#718) jest typem magazynu tylko w buildzie z opcja; bez niej nazwa jest nieznana jak kazda inna.
+TEST(AccessorFactoryTest, host_queue_exists_only_with_the_build_option) {
+  // covers: accessorfactory.make-accessor.6~1
+  auto desc     = testDescriptor();
+  auto accessor = rdb::makeAccessor("HOST", "af_missing.host", desc, true, -1);
+  if (!RDB_HOST_INPUT) {
+    EXPECT_RDB_ERROR(accessor, rdb::Errc::Config, "unsupported storage type 'HOST'");
+    return;
+  }
+  ASSERT_RDB_OK(accessor);
+  const auto *queue = dynamic_cast<rdb::hostQueueRO *>(accessor->get());
+  ASSERT_NE(queue, nullptr);
+  EXPECT_EQ(queue->pendingRecords(), 0U);
+  EXPECT_FALSE(queue->closed());
+  EXPECT_FALSE((*accessor)->hasShadow());
+  EXPECT_EQ((*accessor)->initializationError(), "");
 }
 
 // ---------------------------------------------------------------------------

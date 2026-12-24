@@ -121,6 +121,7 @@ struct PlanSource {
 ///   nazwa strumienia, sciezka, przyczyna systemowa i errno.
 /// - [plansource.check-declared-sources.4~1] odrzucać z klasą Plan, z nazwą strumienia i ścieżką, BINFILE albo TEXTFILE, które nie wskazują zwykłego pliku, oraz DEVICE, które nie wskazuje urządzenia znakowego ani FIFO.
 /// - [plansource.check-declared-sources.5~1] dla deklaracji w przestarzałej formie `FILE` dopisywać do odmowy słowo wybrane przez regułę, a gdy pod ścieżką leży urządzenie znakowe, FIFO albo zwykły plik - także pasujące słowo (DEVICE albo "BINFILE or TEXTFILE").
+/// - [plansource.check-declared-sources.6~1] pomijać deklarację rodzaju sourceKind::host razem z jej ścieżką i typami pól, bo rekordy podaje proces gospodarza.
 ///
 /// @note stat() zamiast otwarcia, wiec FIFO bez pisarza niczego nie wiesza. Brak zrodla odmawia startu z klasa K4 (#488).
 ///       Nie w `-c` - kompilacja nie musi biec na maszynie z danymi.

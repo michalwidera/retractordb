@@ -448,6 +448,7 @@ rdb::Refusal checkDeclaredSources(const qTree &plan, const std::vector<std::stri
   for (const auto &q : plan) {
     if (q.isCompilerDirective() || !q.isDeclaration()) continue;
     if (!streamNames.empty() && std::ranges::find(streamNames, q.id) == streamNames.end()) continue;
+    if (q.kind == sourceKind::host) continue;  // rekordy podaje host, wiec sciezki z planu nikt nie otwiera (#718)
 
     const auto descriptor  = query(q).descriptorStorage();
     const std::string type = configField(descriptor, rdb::TYPE);
