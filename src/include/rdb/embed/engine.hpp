@@ -91,6 +91,7 @@ namespace rdb::embed {
 /// - [engine.engine.35~1] gdy slotowi brakuje rekordu z otwartego wejścia, zwracać ze step nullopt bez zmiany slotsDone, time, wyników, endOfInput i failed oraz podawać przez pendingInputs nazwy tych wejść; po podaniu rekordu wykonać ten sam slot.
 /// - [engine.engine.36~1] przy untilEof włączonym nie zaczynać slotu, dopóki kolejka któregokolwiek otwartego wejścia jest pusta, także nienależnego w tym slocie, a plan kończyć po slocie, który zużył ostatni rekord zamkniętego wejścia, albo w closeInput, gdy ten slot już się wykonał; wejście zamknięte bez żadnego rekordu kończy plan po zerowej liczbie slotów.
 /// - [engine.engine.37~1] przy untilEof wyłączonym czekać tylko na wejścia należne w slocie, a po closeInput i opróżnieniu kolejki podawać rekordy all-NULL bez kończenia planu.
+/// - [engine.engine.38~1] podawać przez inputRoom, ile rekordów wejście z inputs przyjmie teraz jednym blokiem; dla wejścia zamkniętego zero, a dla strumienia spoza inputs Errc::Config.
 class Engine {
  public:
   /// @param storageDir katalog magazynu dla planu, ktory nie niesie wlasnej dyrektywy :STORAGE
@@ -157,6 +158,10 @@ class Engine {
   ///         po wykonaniu slotow ten sam blok moze przejsc.
   [[nodiscard]] Result<> pushRecords(const std::string &stream, std::span<const std::uint8_t> records,
                                      std::span<const std::uint8_t> nulls = {});
+
+  /// Ile rekordow kolejka strumienia z `inputs` przyjmie teraz jednym blokiem. Host, ktory ma ich
+  /// wiecej, dzieli dane sam, zamiast dostawac odmowe calego bloku.
+  [[nodiscard]] Result<std::size_t> inputRoom(const std::string &stream) const;
 
   /// Rekordow strumienia wiecej nie bedzie. Ponowne wywolanie niczego nie zmienia.
   [[nodiscard]] Result<> closeInput(const std::string &stream);

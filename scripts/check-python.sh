@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Lokalna kontrola bindingu (#447) dla buildu z RDB_PYTHON=OFF, poza workflow commit.
 # Build z RDB_PYTHON=ON obejmuje ja w `ninja test` (etykieta python). Osobny build
-# z PIC nie zmienia konfiguracji ani instalacji zwyklego silnika.
+# z PIC nie zmienia konfiguracji ani instalacji zwyklego silnika. Buduje z
+# RDB_HOST_INPUT=ON jak kola (pyproject.toml), wiec tylko tutaj biegna testy
+# Engine.push: build/Debug ma te opcje na OFF i je pomija.
 set -euo pipefail
 
 repo_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -67,14 +69,16 @@ PY
 started=$SECONDS
 echo "check-python: source $(git -C "$repo_dir" rev-parse HEAD) plus working-tree changes"
 echo "check-python: interpreter $python; build $build_dir; jobs $jobs"
-# Konfiguracja tylko przy pierwszym uruchomieniu albo zmianie interpretera;
-# po zmianie plikow CMake ninja przekonfiguruje drzewo sam.
+# Konfiguracja tylko przy pierwszym uruchomieniu, zmianie interpretera albo w
+# katalogu sprzed RDB_HOST_INPUT=ON; po zmianie plikow CMake ninja
+# przekonfiguruje drzewo sam.
 cached=$(grep -m1 '^Python_EXECUTABLE:' "$build_dir/CMakeCache.txt" 2>/dev/null | cut -d= -f2- || true)
-if [[ ! -f $build_dir/build.ninja || $cached != "$python" ]]; then
+if [[ ! -f $build_dir/build.ninja || $cached != "$python" ]] ||
+  ! grep -q '^RDB_HOST_INPUT:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
   cmake -S "$repo_dir" -B "$build_dir" -G Ninja \
     -U '_Python_*' -U nanobind_DIR \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DCMAKE_BUILD_TYPE=Debug \
-    -DRDB_PYTHON=ON -DRDB_NOEXCEPT_CHECK=ON -DPython_EXECUTABLE="$python"
+    -DRDB_PYTHON=ON -DRDB_HOST_INPUT=ON -DRDB_NOEXCEPT_CHECK=ON -DPython_EXECUTABLE="$python"
 fi
 cmake --build "$build_dir" --parallel "$jobs" --target \
   _core xretractor xqry rdb_noexcept_check retractorcore_noexcept_check rdbembed_noexcept_check

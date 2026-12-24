@@ -11,6 +11,15 @@ from os import PathLike
 from types import TracebackType
 from typing import Any, Sequence
 
+HOST_INPUT: bool
+"""Whether this module takes records from the host (``Engine.compile(inputs=)``).
+
+The build option RDB_HOST_INPUT: ON in the wheels, OFF in a build that also makes xretractor.
+"""
+
+DEFAULT_INPUT_LIMIT_BYTES: int
+"""Memory limit of the queue of one input when ``compile()`` gets no other."""
+
 class RetractorDBError(Exception):
     """Base of every error raised by the embedded engine."""
 
@@ -25,6 +34,18 @@ class InternalError(RetractorDBError):
 
     It taints the module: every later call into the engine raises InternalError
     again, naming the first error, until the interpreter restarts.
+    """
+
+class InputPending(RetractorDBError):
+    """The next slot waits for records of an input; ``Engine.pending_inputs`` names it.
+
+    The plan has not moved. After ``push()`` or ``close_input()`` the same slot runs.
+    """
+
+class InputFull(RetractorDBError):
+    """A pushed block does not fit in the queue of its input, and none of it was taken.
+
+    The same block may fit after some slots; a block larger than the limit never does.
     """
 
 class IOError(RetractorDBError, OSError):
@@ -53,7 +74,8 @@ class CompileError(PlanError):
     The second kind is refused at ``compile()`` on purpose: DUMP rule actions reach
     the service's global model pointer, SYSTEM actions would run a shell in the host
     process, ROTATION reads the service's persistent counter, and DEVICE sources are
-    read by a phase of the service loop the engine does not have.
+    read by a phase of the service loop the engine does not have - unless the stream is
+    named in ``inputs``, which leaves its source alone.
     """
 
 class FieldType(Enum):
@@ -181,7 +203,8 @@ class Engine:
     """One embedded engine: a compiled plan, driven one time slot at a time.
 
     The compiled half. ``retractordb.Engine`` (``retractordb.engine.Engine``) is
-    the class to use: it adds ``rows()``, ``to_numpy()`` and ``window()``.
+    the class to use: it adds ``rows()``, ``to_numpy()``, ``window()``, ``push()`` and
+    ``run(feed=)``.
     """
 
     def __init__(self, storage_dir: str = "", lock_dir: str = "", config: str = "") -> None:
@@ -194,27 +217,50 @@ class Engine:
     @property
     def storage_dir(self) -> str:
         """Effective directory of the plan, or the default directory when there is no plan."""
-    def compile(self, rql: str, until_eof: bool = True) -> None:
+    def compile(
+        self,
+        rql: str,
+        until_eof: bool = True,
+        *,
+        inputs: Sequence[str] = (),
+        input_limit_bytes: int = ...,
+        stacklevel: int = 1,
+    ) -> None:
         """Parse, compile and build the plan; raises RQLSyntaxError or CompileError.
 
         Deprecated RQL forms (``DECLARE ... FILE``, postfix ``s.avg``) are reported as
         ``DeprecationWarning``, one per occurrence. With ``until_eof`` (the default) declared sources are read once, without
         wrapping past the end of their file, and ``step()`` reports end of input.
         ``until_eof=False`` is the service's behaviour: the source wraps forever.
+
+        ``inputs`` names the declared streams whose records the host gives, each through a
+        queue of at most ``input_limit_bytes``; ConfigError when ``HOST_INPUT`` is False.
+        ``stacklevel`` places the DeprecationWarning, as in ``warnings.warn``.
         """
     def step(self) -> int | None:
         """Advance one time slot; the slot index, or None at end of input. Releases the GIL.
 
         An error inside the slot leaves the plan stopped (``failed``); every later
         ``step()`` raises the same class again (IOError after IOError) until the plan
-        is compiled again.
+        is compiled again. InputPending is not such an error: the slot waits for records of
+        an input and the plan is unchanged.
         """
     def run(self, slots: int | None = None) -> int:
         """Advance up to ``slots`` slots (all, until end of input, when None).
 
-        Returns the number of slots processed. Releases the GIL and honours
-        KeyboardInterrupt, checked every 50 ms.
+        Returns the number of slots processed. It also returns when a slot waits for
+        records of an input. Releases the GIL and honours KeyboardInterrupt, checked
+        every 50 ms.
         """
+    def _push(self, stream: str, records: Any, nulls: Any | None = None) -> None:
+        """Copy packed records (1-D uint8) into the queue of an input. Used by push()."""
+    def _input_room(self, stream: str) -> int:
+        """Records the queue of an input takes now."""
+    def close_input(self, stream: str) -> None:
+        """No more records will come for this input. Idempotent."""
+    @property
+    def pending_inputs(self) -> list[str]:
+        """Inputs whose records the next slot waits for; empty when it waits for none."""
     @property
     def has_plan(self) -> bool: ...
     @property
