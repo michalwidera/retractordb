@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 
 #include <boost/rational.hpp>
+#include <format>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include "rdbResult.hpp"
 #include "retractor/lib/qTree.hpp"
@@ -174,7 +176,7 @@ TEST(qTree, getDelta_returns_rInterval) {
 // ============================================================
 
 TEST(qTree, sort_orders_by_rInterval_ascending) {
-  // covers: qtree.q-tree.6~1
+  // covers: qtree.q-tree.6~2
   qTree qt;
   qt.push_back(makeQuery("slow", 3, 1));
   qt.push_back(makeQuery("fast", 1, 2));
@@ -185,6 +187,68 @@ TEST(qTree, sort_orders_by_rInterval_ascending) {
   EXPECT_EQ(qt.at(0).id, "fast");
   EXPECT_EQ(qt.at(1).id, "mid");
   EXPECT_EQ(qt.at(2).id, "slow");
+}
+
+// Wezly o rownym interwale uklada nazwa - niezaleznie od kolejnosci wstawiania i od algorytmu
+// sortowania (#280). 200 wezlow, bo ponizej 17 (libstdc++) i 25 (libc++) std::ranges::sort jest
+// sortowaniem przez wstawianie: remisy wychodzily z niego w kolejnosci wejsciowej na obu
+// bibliotekach i roznica miedzy nimi zaczynala sie dopiero powyzej tych progow.
+TEST(qTree, sort_orders_equal_intervals_by_name_whatever_the_insertion_order) {
+  // covers: qtree.q-tree.6~2
+  constexpr int kNodes = 200;
+  std::vector<std::string> names;
+  for (int i = 0; i < kNodes; ++i)
+    names.push_back(std::format("s{:03}", i));
+
+  // Te same wezly w dwoch kolejnosciach wstawiania: rosnaco po nazwie i rozrzucone krokiem
+  // wzglednie pierwszym z liczba wezlow, wiec kazda nazwa wchodzi dokladnie raz.
+  qTree ascending;
+  qTree scattered;
+  for (int i = 0; i < kNodes; ++i) {
+    ascending.push_back(makeQuery(names[i], 1 + i % 2, 10));
+    const int j = (i * 73 + 11) % kNodes;
+    scattered.push_back(makeQuery(names[j], 1 + j % 2, 10));
+  }
+
+  ascending.sort();
+  scattered.sort();
+
+  // Najpierw interwal 1/10 (numery parzyste) po nazwie, potem 1/5 (nieparzyste) po nazwie.
+  std::vector<std::string> expected;
+  for (const int parity : {0, 1})
+    for (int i = parity; i < kNodes; i += 2)
+      expected.push_back(names[i]);
+
+  ASSERT_EQ(ascending.size(), expected.size());
+  ASSERT_EQ(scattered.size(), expected.size());
+  for (size_t position = 0; position < expected.size(); ++position) {
+    EXPECT_EQ(ascending.at(position).id, expected[position]) << "position " << position;
+    EXPECT_EQ(scattered.at(position).id, expected[position]) << "position " << position;
+  }
+}
+
+// Wezly rowne w obu kluczach zostaja w kolejnosci planu. Plan moze je miec: parser nie odrzuca
+// powtorzonej dyrektywy ani powtorzonej nazwy strumienia, a o tym, ktora kopia przezyje
+// topologicalSort(), decyduje jej miejsce w wektorze (#280).
+TEST(qTree, sort_keeps_the_plan_order_of_nodes_equal_in_interval_and_name) {
+  // covers: qtree.q-tree.6~2
+  constexpr int kCopies = 150;
+  qTree qt;
+  // Jedna nazwa, na przemian dwa interwaly; `filename` niesie numer wstawienia.
+  for (int i = 0; i < 2 * kCopies; ++i) {
+    query node    = makeQuery("twin", 1 + i % 2, 10);
+    node.filename = std::to_string(i);
+    qt.push_back(node);
+  }
+
+  qt.sort();
+
+  ASSERT_EQ(qt.size(), static_cast<size_t>(2 * kCopies));
+  for (int position = 0; position < 2 * kCopies; ++position) {
+    const int parity = position < kCopies ? 0 : 1;
+    const int rank   = position < kCopies ? position : position - kCopies;
+    EXPECT_EQ(qt.at(position).filename, std::to_string(2 * rank + parity)) << "position " << position;
+  }
 }
 
 // ============================================================

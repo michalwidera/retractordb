@@ -714,14 +714,14 @@ str2(1/4)\ttail=3\torigin=3
 \t\tPUSH_ID(str2[2])
 \tSTREAM_HASH_STREAM_HASH_core0_core1_ext_3: INTEGER
 \t\tPUSH_ID(str2[3])
+core2(1/2)\tcore2.txt
+\tc: INTEGER
 str1(1/2)\ttail=2
 \t:- PUSH_STREAM(STREAM_HASH_core0_core1)
 \t:- PUSH_VAL(1/1)
 \t:- STREAM_DEHASH_DIV
 \ta: INTEGER
 \t\tPUSH_ID(str1[0])
-core2(1/2)\tcore2.txt
-\tc: INTEGER
 str3(1/1)
 \t:- PUSH_STREAM(core2)
 \t:- STREAM_SUBTRACT(1/1)

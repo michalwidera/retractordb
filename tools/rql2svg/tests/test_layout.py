@@ -37,10 +37,10 @@ SELECT * STREAM Q FROM V+(C>1)
 SELECT * STREAM F FROM P+Q
 """
 CROSS = """\
-V(1/1)\tv.txt
-\tv: INTEGER
 C(1/1)\tc.txt
 \tc: INTEGER
+V(1/1)\tv.txt
+\tv: INTEGER
 P(1/1)
 \t:- PUSH_STREAM(V)
 \t:- PUSH_STREAM(C)
@@ -365,7 +365,7 @@ class CrossingTest(unittest.TestCase):
         lay = self.lay
         self.assertEqual(layout.forced_crossings(lay.graph), 1)
         self.assertEqual([(c.a, c.b, c.clean) for c in layout.crossings(lay)],
-                         [("d:V>o:Q:a", "d:C>o:P:b", True)])
+                         [("d:C>o:P:b", "d:V>o:Q:a", True)])
         self.assertEqual(layout.check(lay), [])
         assert_invariants(self, lay)
 

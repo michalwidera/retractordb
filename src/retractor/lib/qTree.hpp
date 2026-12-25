@@ -43,7 +43,7 @@ struct planVariable {
 /// - [qtree.q-tree.3~1] przy kopiowaniu i przypisaniu całego drzewa przenosić numer rewizji źródła.
 /// - [qtree.q-tree.4~1] przez replaceAll podmieniać wszystkie węzły bez zmiany pozostałych składowych obiektu, w tym maxCapacity.
 /// - [qtree.q-tree.5~1] przez topologicalSort ustawiać każdy strumień po strumieniach, od których zależy przez PUSH_STREAM.
-/// - [qtree.q-tree.6~1] przez sort porządkować węzły według rosnącego interwału.
+/// - [qtree.q-tree.6~2] przez sort porządkować węzły operatorem < (rosnący interwał, przy równym interwale nazwa), zachowując wzajemną kolejność węzłów równych w obu kluczach.
 /// - [qtree.q-tree.7~1] przez getQuery i operator[] z nazwą zwracać węzeł o tej nazwie, traktując pustą lub nieznaną nazwę jako naruszenie warunku wstępnego (RDB_ASSERT), a przez exists sprawdzać obecność nazwy bez naruszenia.
 /// - [qtree.q-tree.8~1] przez getDelta zwracać interwał wskazanego strumienia.
 /// - [qtree.q-tree.9~1] przez getAvailableTimeIntervals zwracać zbiór interwałów wszystkich węzłów poza dyrektywami, traktując zerowy interwał węzła niebędącego dyrektywą jako naruszenie niezmiennika.
@@ -115,8 +115,13 @@ class qTree : private std::vector<query> {
   void replaceAll(std::vector<query> &&nodes);
 
   // Keep explicit comparator: std::ranges::less is not invocable for query on newer GCC.
+  //
+  // Stabilne, bo operator< nie rozroznia wezlow o rownym interwale i rownej nazwie, a plan moze je
+  // miec: parser nie odrzuca powtorzonej dyrektywy ani powtorzonej nazwy strumienia. Takie wezly
+  // zostaja w kolejnosci planu. Przy std::ranges::sort o tym, ktory z dwoch `STORAGE` przezyje
+  // topologicalSort(), decydowala biblioteka standardowa (#280).
   void sort() {
-    std::ranges::sort(*this, [](const query &lhs, const query &rhs) { return lhs < rhs; });
+    std::ranges::stable_sort(*this, [](const query &lhs, const query &rhs) { return lhs < rhs; });
     planRevision_ = nextPlanRevision();
   };
   void topologicalSort();

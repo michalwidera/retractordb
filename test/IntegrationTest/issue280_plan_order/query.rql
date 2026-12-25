@@ -1,0 +1,63 @@
+# #280: kolejnosc wezlow planu nie moze zalezec od biblioteki standardowej.
+#
+# Strumienie stoja tu celowo NIE w kolejnosci nazw, a wezlow jest wiecej niz 24: od 17 wezlow
+# w libstdc++ i od 25 w libc++ sortowanie po samym interwale ukladalo remisy inaczej, wiec ten
+# plan dawal inny listing na Linuksie i na macOS. Wzorzec jest jeden dla obu.
+#
+# Plan nie uruchamia zadnego przepisania RDB_OPT_*: kazde wyrazenie FROM i kazda lista SELECT
+# wystepuja raz, nie ma przesuniec pod przeplotem ani wyrazen do zwiniecia. Listing nie zalezy
+# wiec od profilu ablacji.
+STORAGE 'temp'
+SUBSTRAT 'memory'
+
+DECLARE x INTEGER, y INTEGER STREAM src, 0.1 TEXTFILE 'src.txt'
+DECLARE z INTEGER STREAM aux, 0.2 TEXTFILE 'aux.txt'
+
+# Remisy: 24 strumienie o interwale zrodla `src`.
+SELECT src[0] + 20 STREAM p19 FROM src
+SELECT src[1] + 5 STREAM p04 FROM src
+SELECT src[0] + 28 STREAM p27 FROM src
+SELECT src[0] + 12 STREAM p11 FROM src
+SELECT src[0] + 24 STREAM p23 FROM src
+SELECT src[1] + 3 STREAM p02 FROM src
+SELECT src[1] + 17 STREAM p16 FROM src
+SELECT src[1] + 31 STREAM p30 FROM src
+SELECT src[1] + 9 STREAM p08 FROM src
+SELECT src[0] + 22 STREAM p21 FROM src
+SELECT src[0] + 14 STREAM p13 FROM src
+SELECT src[1] + 7 STREAM p06 FROM src
+SELECT src[0] + 26 STREAM p25 FROM src
+SELECT src[0] + 2 STREAM p01 FROM src
+SELECT src[1] + 19 STREAM p18 FROM src
+SELECT src[1] + 29 STREAM p28 FROM src
+SELECT src[1] + 11 STREAM p10 FROM src
+SELECT src[0] + 16 STREAM p15 FROM src
+SELECT src[0] + 4 STREAM p03 FROM src
+SELECT src[1] + 23 STREAM p22 FROM src
+SELECT src[0] + 30 STREAM p29 FROM src
+SELECT src[0] + 8 STREAM p07 FROM src
+SELECT src[1] + 13 STREAM p12 FROM src
+SELECT src[1] + 27 STREAM p26 FROM src
+
+# Remisy drugiego interwalu: 6 strumieni nad `aux`.
+SELECT aux[0] * 6 STREAM q05 FROM aux
+SELECT aux[0] * 2 STREAM q01 FROM aux
+SELECT aux[0] * 5 STREAM q04 FROM aux
+SELECT aux[0] * 3 STREAM q02 FROM aux
+SELECT aux[0] * 7 STREAM q06 FROM aux
+SELECT aux[0] * 4 STREAM q03 FROM aux
+
+# `SELECT *`: nazwy pol niosa numer z licznika wspolnego dla calego planu, wiec zaleza od
+# kolejnosci przetwarzania wezlow.
+SELECT * STREAM w3 FROM src
+SELECT * STREAM w1 FROM aux
+SELECT * STREAM w4 FROM aux#q03
+SELECT * STREAM w2 FROM src+aux
+
+# Substraty: kazdy operator wewnetrzny wystepuje raz, wiec nazwa substratu tez.
+SELECT * STREAM v2 FROM (src>1)+aux
+SELECT * STREAM v1 FROM (aux>2)+src
+
+# Konsument o nazwie wczesniejszej niz producent: porzadek topologiczny ma pierwszenstwo.
+SELECT p30[0] * 3 STREAM a1 FROM p30
+SELECT q06[0] * 5 STREAM a2 FROM q06
