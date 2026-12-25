@@ -12,7 +12,10 @@ JAVA_HOME_PINNED="${JAVA_HOME_PINNED:-/usr/lib/jvm/java-17-openjdk-amd64}"
 FLINK_HOME="${FLINK_HOME:-/home/michal/opt/flink-2.3.0}"
 Q="${Q:-8}"
 
-CP="$HERE/build:$(find "$FLINK_HOME/lib" -maxdepth 1 -name '*.jar' | sort | paste -sd:)"
+# `paste` dostaje wejscie jawnie (`-`). Czytanie stdin bez operandu jest
+# rozszerzeniem GNU; BSD `paste` (macOS) wypisuje wtedy uzycie i konczy sie
+# bledem, a pod `set -e` skrypt gasnie przed pierwszym jobem (#326).
+CP="$HERE/build:$(find "$FLINK_HOME/lib" -maxdepth 1 -name '*.jar' | sort | paste -sd: -)"
 
 # Oba zestawienia sa dopisywane przez PlanDump, wiec oba musza zniknac przed przebiegiem -
 # inaczej kolejne uruchomienie skryptu dokleja wiersze do poprzednich.

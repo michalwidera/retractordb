@@ -7,7 +7,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JAVA_HOME_PINNED="${JAVA_HOME_PINNED:-/usr/lib/jvm/java-17-openjdk-amd64}"
 FLINK_HOME="${FLINK_HOME:-/home/michal/opt/flink-2.3.0}"
 
-CP="$(find "$FLINK_HOME/lib" -maxdepth 1 -name '*.jar' | sort | paste -sd:)"
+# `paste` dostaje wejscie jawnie (`-`). Czytanie stdin bez operandu jest
+# rozszerzeniem GNU; BSD `paste` (macOS) wypisuje wtedy uzycie i konczy sie
+# bledem, a pod `set -e` skrypt gasnie przed kompilacja (#326).
+CP="$(find "$FLINK_HOME/lib" -maxdepth 1 -name '*.jar' | sort | paste -sd: -)"
 
 rm -rf "$HERE/build"
 mkdir -p "$HERE/build"

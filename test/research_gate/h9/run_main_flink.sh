@@ -21,7 +21,10 @@ SLOTS="${SLOTS:-3000}"
 OUT="${OUT:-$HOME/k26v3_gates_flink}"
 DATA="${DATA:-$HERE/data/main}"
 
-CP="$HERE/flink/build:$(find "$FLINK_HOME/lib" -maxdepth 1 -name '*.jar' | sort | paste -sd:)"
+# `paste` dostaje wejscie jawnie (`-`). Czytanie stdin bez operandu jest
+# rozszerzeniem GNU; BSD `paste` (macOS) wypisuje wtedy uzycie i konczy sie
+# bledem, a pod `set -e` skrypt gasnie przed pierwszym jobem (#326).
+CP="$HERE/flink/build:$(find "$FLINK_HOME/lib" -maxdepth 1 -name '*.jar' | sort | paste -sd: -)"
 
 # Domyslne `java` na tym hoscie to 25.x - JDK 17 jest przypiety SCIEZKA, nigdy
 # przez PATH, i bramka sprawdza sciezke oraz sume, nie `java -version`.
