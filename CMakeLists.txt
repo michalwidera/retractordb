@@ -393,18 +393,41 @@ include(PlatformChecks)
 # Sanitizery: odpowiednik valgrinda tam, gdzie valgrinda nie ma (Apple Silicon).
 # Pusta wartosc = wylaczone, czyli dotychczasowe zachowanie na kazdej
 # platformie. Uzycie: scripts/buildrdb.sh debug -DRDB_SANITIZE=address,undefined
+#
+# `undefined` ma znaczyc to samo na kazdym kompilatorze (#258). Clang ma
+# float-cast-overflow - konwersje zmiennoprzecinkowa poza zakres typu
+# calkowitego - w grupie `undefined`. g++ jej tam nie ma, a jego
+# -fno-sanitize-recover=undefined tej kontroli nie obejmuje nawet po jawnym
+# wlaczeniu: trafienie wypisywalo `runtime error` i proces konczyl sie kodem 0.
+# Kontrola jest wiec dopisywana jawnie, do listy sanitizerow i do listy
+# zatrzymujacej przebieg. Gdzie grupa juz ja zawiera, dopisanie niczego nie
+# zmienia. Pilnuje tego test/SanitizerCanary, ktory czyta
+# RDB_SANITIZE_EFFECTIVE.
 set(RDB_SANITIZE
     ""
     CACHE
       STRING
-      "Lista sanitizerow dla -fsanitize= (np. address,undefined). Pusta = bez sanitizerow."
+      "Lista sanitizerow dla -fsanitize= (np. address,undefined). undefined dolacza float-cast-overflow. Pusta = bez sanitizerow."
 )
+set(RDB_SANITIZE_EFFECTIVE "")
 if(RDB_SANITIZE)
-  message(STATUS "RDB_SANITIZE=${RDB_SANITIZE}")
+  set(RDB_SANITIZE_EFFECTIVE "${RDB_SANITIZE}")
+  if(RDB_SANITIZE_EFFECTIVE MATCHES "(^|,)undefined(,|$)"
+     AND NOT RDB_SANITIZE_EFFECTIVE MATCHES "(^|,)float-cast-overflow(,|$)")
+    string(APPEND RDB_SANITIZE_EFFECTIVE ",float-cast-overflow")
+  endif()
+  set(_rdb_sanitize_fatal "undefined")
+  if(RDB_SANITIZE_EFFECTIVE MATCHES "(^|,)float-cast-overflow(,|$)")
+    string(APPEND _rdb_sanitize_fatal ",float-cast-overflow")
+  endif()
+  message(
+    STATUS
+      "RDB_SANITIZE=${RDB_SANITIZE} (-fsanitize=${RDB_SANITIZE_EFFECTIVE} -fno-sanitize-recover=${_rdb_sanitize_fatal})"
+  )
   add_compile_options(
-    -fsanitize=${RDB_SANITIZE} -fno-sanitize-recover=undefined
-    -fno-omit-frame-pointer -g)
-  add_link_options(-fsanitize=${RDB_SANITIZE})
+    -fsanitize=${RDB_SANITIZE_EFFECTIVE}
+    -fno-sanitize-recover=${_rdb_sanitize_fatal} -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=${RDB_SANITIZE_EFFECTIVE})
 
   # Python laduje modul przez dlopen, za pozno dla inicjalizacji runtime ASan.
   # Runtime trzeba zaladowac przed startem interpretera. Z GCC potrzebny jest
