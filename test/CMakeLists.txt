@@ -123,10 +123,22 @@ add_test(NAME exception_mode_guard
 # Straznicy regul repozytorium (#665, A1): reguly, ktore dotad staly tylko w
 # prozie instrukcji dla agentow - galaz platformowa przez RDB_HAS_*, naglowki
 # C++, compare.sh, przestarzale RQL (zapadka), bez Haiku, DISABLED tylko pod
-# ablacja, function_call bez COMMA, nazwy funkcji poza tokenami leksera. Czyta
-# drzewo zrodlowe; samotest wewnatrz skryptu.
+# ablacja, function_call bez COMMA, nazwy funkcji poza tokenami leksera. Od #326
+# takze powloka przenosna (zapadka): skrypt nie uzywa konstrukcji spoza Basha
+# 3.2, pod set -u nie rozwija golo tablicy, ktora moze byc pusta, i podaje
+# `paste` wejscie jawnie. Czyta drzewo zrodlowe; samotest wewnatrz skryptu.
 add_test(NAME rule_guards
          COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/rule_guards.py
+                 ${CMAKE_SOURCE_DIR})
+
+# Skrypty Flinka z bramki H9 pod powloka i narzedziami systemu (#326). Wymagaja
+# JDK 17 i Flinka, wiec poza kampania nikt ich nie uruchamia; straznik wyzej
+# czyta tylko ich tekst. Ten test wykonuje cztery prawdziwe skrypty z atrapami
+# `java` i `javac` i sprawdza classpath, ktory dostala Java: na Linuksie pod
+# Bashem 5 i GNU paste, na macOS pod Bashem 3.2 i BSD paste. Czyta drzewo
+# zrodlowe, jak sama bramka.
+add_test(NAME research_gate_flink_shell
+         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/research_gate_flink_shell.sh
                  ${CMAKE_SOURCE_DIR})
 
 # Pliki .antlr/ sa wynikiem gramatyk, nie edycji recznej (#665, A3): ANTLR z tej

@@ -23,7 +23,10 @@ make_temp_dir() {
   mktemp -d "${TMPDIR:-/tmp}/rdbgate.XXXXXXXX"
 }
 
-CP="$HERE/build:$(find "$FLINK_HOME/lib" -maxdepth 1 -name '*.jar' | sort | paste -sd:)"
+# `paste` dostaje wejscie jawnie (`-`). Czytanie stdin bez operandu jest
+# rozszerzeniem GNU; BSD `paste` (macOS) wypisuje wtedy uzycie i konczy sie
+# bledem, a pod `set -e` skrypt gasnie przed pierwszym jobem (#326).
+CP="$HERE/build:$(find "$FLINK_HOME/lib" -maxdepth 1 -name '*.jar' | sort | paste -sd: -)"
 WORK="$(make_temp_dir)"
 trap 'rm -rf "$WORK"' EXIT
 

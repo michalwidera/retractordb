@@ -29,6 +29,16 @@ Kontrole:
   8. nazwy funkcji - zadna nazwa kanoniczna ani skrot z kRqlFunctions nie jest literalem tokenu
      leksera: `MIN`, `MAX`, `AVG`, `SUMC` stoja przed `ID`, wiec taka nazwa nigdy nie dotarlaby
      do `function_call`.
+  9. powloka przenosna (zapadka) - skrypt `*.sh` dziala pod Bash 3.2 i narzedziami BSD, czyli na macOS
+     tak samo jak na Linuksie (#326). Trzy rodziny bledow, kazda cicha: na Linuksie zielono, na macOS
+     skrypt gasnie w polowie. (a) Konstrukcje Basha 4+: `mapfile`, tablice asocjacyjne, `${x,,}`, `|&`
+     i podobne. (b) `paste` bez operandu wejscia: czytanie stdin bez `-` to rozszerzenie GNU, BSD
+     konczy sie bledem uzycia. (c) Pod `set -u` gole `"${a[@]}"` albo `"${a[*]}"` tablicy, ktora skrypt
+     zaczyna pusta (`a=()`, `local -a a`): Bash 3.2 czyta pusta tablice jak zmienna niezdefiniowana.
+     Dozwolone postaci to `${a[@]+"${a[@]}"}` i `${a[*]-}`; licznik `${#a[@]}`, wycinki i podstawienia
+     wzorca sa bezpieczne. Zachowanie obu powlok zmierzono 2026-12-25 na zrodlach Apple: bash 3.2.57
+     i `paste` z text_cmds. Kontrola jest tekstowa: nie widzi tablicy pustej dopiero w biegu
+     (`a=($(polecenie))`, `read -a`) ani skryptu wczytanego przez `source` do skryptu z `set -u`.
 
 Zapadka znaczy: lista wyjatkow ponizej moze tylko malec. Nowy plik z naruszeniem oblewa, a plik
 z listy, ktory juz go nie ma, tez oblewa - z prosba o usuniecie go z listy. Inaczej lista
@@ -488,6 +498,201 @@ def check_function_names(header: str, grammar: str) -> list[str]:
             for field, name in names if name in literals]
 
 
+# --- 9. powloka przenosna -----------------------------------------------------------------------
+
+# Konstrukcje, ktorych Bash 3.2 nie zna. Szukane w szkielecie polecen (patrz shell_lines).
+SHELL_BASH4_COMMANDS = (
+    (re.compile(r"(?:^|[;&|(){}]|\b(?:then|do|else|time)\b)\s*(?:mapfile|readarray)\b"),
+     "mapfile/readarray (Bash 4.0)"),
+    (re.compile(r"\b(?:declare|local|typeset)\s+-[A-Za-z]*A[A-Za-z]*\b"), "tablica asocjacyjna (Bash 4.0)"),
+    (re.compile(r"\b(?:declare|local|typeset)\s+-[A-Za-z]*n[A-Za-z]*\b"), "nameref (Bash 4.3)"),
+    (re.compile(r"\|&"), "potok `|&` (Bash 4.0)"),
+    (re.compile(r"&>>"), "przekierowanie `&>>` (Bash 4.0)"),
+    (re.compile(r"(?:^|[;&|(){}]|\b(?:then|do|else)\b)\s*coproc\b"), "coproc (Bash 4.0)"),
+    (re.compile(r";;&|;&"), "`;&` albo `;;&` w case (Bash 4.0)"),
+    (re.compile(r"\[\[\s+-v\s"), "`[[ -v ]]` (Bash 4.2)"),
+    (re.compile(r"\bwait\s+-[A-Za-z]*n\b"), "wait -n (Bash 4.3)"),
+    (re.compile(r"\bshopt\s+-s\s[^;&|]*\b(?:globstar|lastpipe)\b"), "shopt globstar/lastpipe (Bash 4)"),
+)
+# Te same, ale w rozwinieciach - szukane w tresci wiersza, bo rozwiniecie stoi zwykle w napisie.
+SHELL_BASH4_EXPANSIONS = (
+    (re.compile(r"\$\{!?[A-Za-z_][A-Za-z_0-9]*(?:\[[^\]]*\])?(?:\^\^?|,,?)[^}]*\}"),
+     "zmiana wielkosci liter `${x,,}` (Bash 4.0)"),
+    (re.compile(r"\$\{[A-Za-z_][A-Za-z_0-9]*\[\s*-\d+\s*\]"), "ujemny indeks tablicy (Bash 4.3)"),
+    (re.compile(r"\$\{[A-Za-z_][A-Za-z_0-9]*(?:\[[^\]]*\])?@[QEPAa]\}"), "`${x@Q}` (Bash 4.4)"),
+    (re.compile(r"\$\{?(?:BASHPID|EPOCHSECONDS|EPOCHREALTIME|BASH_ARGV0)\b"), "zmienna z Basha 4+"),
+    (re.compile(r"\bprintf\s+(?:-v\s+\S+\s+)?['\"][^'\"]*%\([^)]*\)T"), "printf `%(...)T` (Bash 4.2)"),
+)
+SHELL_NOUNSET_RE = re.compile(
+    r"\bset\s+(?:-o\s+\w+\s+|[-+][A-Za-z]+\s+)*(?:-[A-Za-z]*u[A-Za-z]*\b|-o\s+nounset\b)")
+# Slowa, ktore moga stac przed nazwa polecenia: slowa kluczowe i przypisania `X=1 polecenie`.
+SHELL_COMMAND_PREFIX_RE = re.compile(r"^(?:if|then|elif|else|do|while|until|time|!|[A-Za-z_][A-Za-z_0-9]*=\S*)$")
+SHELL_EMPTY_ARRAY_RE = re.compile(
+    r"(?:^|[\s;(])(?:(?:local|declare|typeset|readonly)\s+(?:-[A-Za-z]+\s+)*)?([A-Za-z_][A-Za-z_0-9]*)=\(\s*\)")
+SHELL_DECLARED_ARRAY_RE = re.compile(
+    r"\b(?:local|declare|typeset)\s+-[A-Za-z]*a[A-Za-z]*\s+([A-Za-z_][A-Za-z_0-9 \t]*)(?=$|[;&|)])")
+SHELL_COMMAND_SPLIT_RE = re.compile(r"\|\||&&|[|;&(){}`]|\$\(")
+SHELL_HEREDOC_RE = re.compile(r"-?\s*(['\"]?)([A-Za-z_][A-Za-z_0-9]*)\1")
+
+
+def shell_lines(text: str) -> list[tuple[int, str, str]]:
+    """Wiersze skryptu jako (numer, tresc, szkielet).
+
+    `tresc` to wiersz bez komentarza - w niej szuka sie rozwiniec. `szkielet` to ta sama tresc z napisami
+    zamienionymi na `_`, ale z zachowanymi podstawieniami `$( )`: w nim szuka sie polecen, zeby
+    `x="$(a | paste -s)"` bylo widac, a `echo "paste -s"` nie. Tresc dokumentu here z cytowanym
+    ogranicznikiem (`<<'PY'`) nie jest powloka i jest pomijana; z niecytowanym ma pusty szkielet."""
+    out = []
+    stack: list = ["code"]  # konteksty: "code", "sq", "dq", "bt" oraz ["sub", glebokosc nawiasow] dla $( )
+    heredoc = None  # (ogranicznik, czy tresc jest rozwijana przez powloke)
+    for no, line in enumerate(text.split("\n"), 1):
+        if heredoc is not None:
+            delimiter, expands = heredoc
+            if line.strip() == delimiter:
+                heredoc = None
+            elif expands:
+                out.append((no, line, ""))
+            continue
+        raw, skeleton = [], []
+        i, n = 0, len(line)
+        while i < n:
+            c, context = line[i], stack[-1]
+            if context == "sq":
+                if c == "'":
+                    stack.pop()
+                raw.append(c)
+                skeleton.append("_")
+                i += 1
+            elif context == "dq":
+                if c == "\\" and i + 1 < n:
+                    raw.append(line[i:i + 2])
+                    skeleton.append("__")
+                    i += 2
+                elif c == "$" and line[i + 1:i + 2] == "(":
+                    stack.append(["sub", 1])
+                    raw.append("$(")
+                    skeleton.append("$(")
+                    i += 2
+                else:
+                    if c == '"':
+                        stack.pop()
+                    elif c == "`":
+                        stack.append("bt")
+                    raw.append(c)
+                    skeleton.append("`" if c == "`" else "_")
+                    i += 1
+            else:  # kod: poziom skryptu, wnetrze $( ) albo odwrotnych apostrofow
+                if c == "\\" and i + 1 < n:
+                    raw.append(line[i:i + 2])
+                    skeleton.append(line[i:i + 2])
+                    i += 2
+                    continue
+                if c == "#" and (i == 0 or line[i - 1] in " \t;|&("):
+                    break
+                if c == "<" and line[i + 1:i + 2] == "<" and line[i + 2:i + 3] != "<" and line[i - 1:i] != "<":
+                    # `<<` w arytmetyce (( a << b )) to przesuniecie bitowe, nie dokument here.
+                    so_far = "".join(skeleton)
+                    found = SHELL_HEREDOC_RE.match(line, i + 2)
+                    if found and so_far.count("((") <= so_far.count("))"):
+                        heredoc = (found.group(2), not found.group(1))
+                if c == "$" and line[i + 1:i + 2] == "(":
+                    stack.append(["sub", 1])
+                    raw.append("$(")
+                    skeleton.append("$(")
+                    i += 2
+                    continue
+                if c == "'":
+                    stack.append("sq")
+                    skeleton.append("_")
+                elif c == '"':
+                    stack.append("dq")
+                    skeleton.append("_")
+                elif c == "`":
+                    if context == "bt":
+                        stack.pop()
+                    else:
+                        stack.append("bt")
+                    skeleton.append("`")
+                else:
+                    if isinstance(context, list):
+                        if c == "(":
+                            context[1] += 1
+                        elif c == ")":
+                            context[1] -= 1
+                            if context[1] == 0:
+                                stack.pop()
+                    skeleton.append(c)
+                raw.append(c)
+                i += 1
+        out.append((no, "".join(raw), "".join(skeleton)))
+    return out
+
+
+def paste_without_input(skeleton: str) -> bool:
+    """Czy w wierszu stoi `paste` bez operandu wejscia. GNU czyta wtedy stdin, BSD konczy sie bledem uzycia."""
+    # `<(polecenie)` i `>(polecenie)` to operandy: powloka podstawia w ich miejsce nazwe pliku.
+    for command in SHELL_COMMAND_SPLIT_RE.split(re.sub(r"[<>]\(", " _ (", skeleton)):
+        words = command.split()
+        while words and SHELL_COMMAND_PREFIX_RE.match(words[0]):
+            words.pop(0)
+        if not words or words[0] != "paste":
+            continue
+        operands, skip = 0, False
+        for word in words[1:]:
+            if skip:
+                skip = False
+            elif re.match(r"\d*[<>]", word):  # przekierowanie nie jest operandem; `< plik` zabiera tez nazwe
+                skip = word.rstrip("<>&").isdigit() or word in ("<", ">", ">>")
+            elif word != "-" and word.startswith("-"):
+                skip = word.endswith("d")  # `-d` z ogranicznikiem w nastepnym slowie
+            else:
+                operands += 1
+        if not operands:
+            return True
+    return False
+
+
+def shell_portability(text: str) -> list[str]:
+    """Miejsca, w ktorych skrypt dziala pod Bash 4.4+ i GNU, a gasnie pod Bash 3.2 albo BSD: `wiersz: opis`."""
+    lines = shell_lines(text)
+    hits = []
+    for no, raw, skeleton in lines:
+        hits += [f"{no}: {label}" for regex, label in SHELL_BASH4_COMMANDS if regex.search(skeleton)]
+        hits += [f"{no}: {label}" for regex, label in SHELL_BASH4_EXPANSIONS if regex.search(raw)]
+        if paste_without_input(skeleton):
+            hits.append(f"{no}: `paste` bez operandu wejscia - dopisz `-` (BSD paste nie czyta stdin sam)")
+    if any(SHELL_NOUNSET_RE.search(skeleton) for _, _, skeleton in lines):
+        empty = set()
+        for _, _, skeleton in lines:
+            empty.update(SHELL_EMPTY_ARRAY_RE.findall(skeleton))
+            for names in SHELL_DECLARED_ARRAY_RE.findall(skeleton):
+                empty.update(names.split())
+        for no, raw, _ in lines:
+            for name in sorted(empty):
+                for found in re.finditer(r"\$\{" + name + r"\[[@*]\]\}", raw):
+                    # Wnetrze straznika ${a[@]+"${a[@]}"} jest wlasnie ta dozwolona postacia.
+                    if re.search(r"\$\{" + name + r"\[[@*]\]:?\+\"?$", raw[:found.start()]):
+                        continue
+                    hits.append(f"{no}: tablica `{name}` zaczyna pusta, a pod set -u jest rozwijana gola - "
+                                f"uzyj ${{{name}[@]+\"${{{name}[@]}}\"}} albo ${{{name}[*]-}}")
+    return hits
+
+
+# Skrypty, ktore biegna tylko na Linuksie i dlatego wolno im wiecej: instalator przez apt-get, aparatura
+# ewaluacji agentow w kontenerach, paczkowanie w Dockerze. W notebook-smoke.sh trafienie lezy w trybie
+# kola, ktory sam odmawia pracy poza Linuksem.
+SHELL_PORTABILITY_ALLOWED = set("""
+docker/wheel/notebook-smoke.sh
+math_proofs/install-lean.sh
+scripts/agent-eval/T2/s3.sh
+scripts/agent-eval/judge.sh
+scripts/agent-eval/pilot.sh
+scripts/agent-eval/score.sh
+scripts/agent-eval/task.sh
+scripts/release_package/package-portable.sh
+""".split())
+
+
 # --- przeglad drzewa ----------------------------------------------------------------------------
 
 # Zbior plikow ten sam, co kopiuje do kontenera scripts/test-ci.sh: sledzone i niesledzone
@@ -555,6 +760,11 @@ def run_checks(root: Path) -> list[str]:
     grammar = (root / "src/retractor/lib/RQL.g4").read_text(encoding="utf-8")
     problems += check_function_call(grammar)
     problems += check_function_names((root / "src/include/rqlFunctions.hpp").read_text(encoding="utf-8"), grammar)
+
+    found = {p: shell_portability(t) for p, t in walk(root, files, ".", (".sh",)).items()}
+    violators = {p for p, hits in found.items() if hits}
+    problems += [f"{p}:{hit}" for p in sorted(violators - SHELL_PORTABILITY_ALLOWED) for hit in found[p]]
+    problems += ratchet("powloka przenosna", violators & SHELL_PORTABILITY_ALLOWED, SHELL_PORTABILITY_ALLOWED, "")
     return problems
 
 
@@ -623,6 +833,33 @@ def selftest() -> list[str]:
     expect("nazwy/skrot INT", check_function_names('{.canonical = "to_integer", .alias = "INT"}', lexer), True)
     expect("nazwy/int", check_function_names('{.canonical = "to_integer", .alias = "int"}', lexer), False)
     expect("nazwy/pusta tabela", check_function_names("", lexer), True)
+
+    sh = shell_portability
+    expect("powloka/mapfile", sh("mapfile -t a < f\n"), True)
+    expect("powloka/mapfile w komentarzu i napisie", sh("# mapfile -t a\necho \"mapfile\" readarray\n"), False)
+    expect("powloka/cytowany here", sh("python3 - <<'PY'\nx = a |& b\nPY\n"), False)
+    expect("powloka/kod po here", sh("python3 - <<'PY'\nx = 1\nPY\nmake |& tee log\n"), True)
+    expect("powloka/declare -A", sh("declare -A m\n"), True)
+    expect("powloka/declare -a", sh("declare -a m=(1 2)\nf() { local -r n=5; read -n 1 k; }\n"), False)
+    expect("powloka/${x,,}", sh('y="${x,,}"\n'), True)
+    expect("powloka/${x:-a,b}", sh('y="${x:-a,b}" z=${x//,/ }\n'), False)
+    expect("powloka/;;&", sh("case $x in a) : ;;& b) : ;; esac\n"), True)
+    expect("powloka/case", sh("case $x in a) : ;; b|c) : ;; esac\nmake 2>&1 | tee log\n"), False)
+    expect("powloka/paste", sh('CP="$H:$(find "$L" -name \'*.jar\' | sort | paste -sd:)"\n'), True)
+    expect("powloka/paste -", sh('CP="$H:$(find "$L" -name \'*.jar\' | sort | paste -sd: -)"\n'), False)
+    expect("powloka/paste -d osobno", sh("sort f | paste -sd ';'\n"), True)
+    expect("powloka/paste pliki", sh('paste -d: "$a" "$b" > out\necho "paste -sd:"\n'), False)
+    expect("powloka/paste < plik", sh("paste -sd, < list.txt\n"), True)
+    expect("powloka/paste <( )", sh("paste <(cut -f1 a) <(cut -f2 b)\npaste -d, - <(sort b) < a\n"), False)
+    expect("powloka/paste w <( )", sh("diff <(sort a | paste -sd,) b\n"), True)
+    bare = 'set -euo pipefail\na=()\ncmd "${a[@]}"\n'
+    expect("powloka/tablica gola", sh(bare), True)
+    expect("powloka/tablica bez set -u", sh(bare.replace("set -euo pipefail", "set -e")), False)
+    expect("powloka/tablica niepusta", sh(bare.replace("a=()", "a=(x)")), False)
+    expect("powloka/tablica straznik", sh(bare.replace('"${a[@]}"', '${a[@]+"${a[@]}"}')), False)
+    expect("powloka/tablica [*]-", sh(bare.replace('cmd "${a[@]}"', 'echo "${a[*]-} ${#a[@]} ${a[@]:1}"')), False)
+    expect("powloka/local -a", sh('set -u\nf() { local -a l; cmd "${l[@]}"; }\n'), True)
+    expect("powloka/niecytowany here", sh("set -u\na=()\ncat <<EOF\n${a[*]}\nEOF\n"), True)
     return failures
 
 
@@ -640,7 +877,7 @@ def main() -> int:
         print(f"rule_guards: {len(problems)} naruszen regul repozytorium:")
         print("\n".join(f"  {p}" for p in problems))
         return 1
-    print("rule_guards: samotest i 8 kontroli - OK")
+    print("rule_guards: samotest i 9 kontroli - OK")
     return 0
 
 

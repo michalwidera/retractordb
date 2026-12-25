@@ -129,7 +129,9 @@ for profile in "${profiles[@]}"; do
   binary="$CODE_REPO/build/K26v3-$profile/src/retractor/xretractor"
   [ -x "$binary" ] || { echo "BLAD: brak binarki profilu $profile" >&2; exit 2; }
   echo "== profil $profile =="
-  for plan in "${plans[@]}" "${controls[@]}"; do
+  # `plans` zaczyna pusta, wiec rozwija sie przez ${tab[@]+"${tab[@]}"}: bash 3.2 pod
+  # set -u czyta pusta tablice jak zmienna niezdefiniowana (pilnuje tego test/rule_guards.py).
+  for plan in ${plans[@]+"${plans[@]}"} "${controls[@]}"; do
     dir="$OUT/$profile/$plan"
     slots="$(slots_for "$plan")"
     mkdir -p "$dir/temp"
