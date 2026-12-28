@@ -18,6 +18,8 @@ done
 # zeby skrypt nie powtarzal wersji pakietow Conana za CMakiem.
 # `readarray`/`mapfile` pojawily sie w bashu 4.0; macOS ma basha 3.2, gdzie ta
 # linia jest bledem skladni. Petla `while read` daje ten sam wynik na obu.
+# Tablica zaczyna pusta, wiec nizej rozwija sie przez ${tab[@]+"${tab[@]}"}:
+# bash 3.2 pod set -u czyta pusta tablice jak zmienna niezdefiniowana.
 CONAN_INC=()
 while IFS= read -r conan_inc_line; do
   CONAN_INC+=("$conan_inc_line")
@@ -45,7 +47,7 @@ PY
 )"
 
 g++ -std=c++23 -O2 -DFMT_HEADER_ONLY -DHAS_BOOST -DSPDLOG_FMT_EXTERNAL \
-  "${CONAN_INC[@]}" -I"$BUILD/generated" -I"$CODE_REPO/src/include" \
+  ${CONAN_INC[@]+"${CONAN_INC[@]}"} -I"$BUILD/generated" -I"$CODE_REPO/src/include" \
   -o "$HERE/canonical_oracle" "$HERE/canonical_oracle.cc" \
   "$BUILD/src/rdb/lib/librdb.a" "$BUILD/src/rdb/lib/.antlr/libdescparser.a" \
   "$BUILD/src/common/libcommon.a" \

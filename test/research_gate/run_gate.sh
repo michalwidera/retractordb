@@ -331,9 +331,11 @@ echo
 echo "=============================================================="
 # Pominiety poziom nie jest zaliczony. Bez --strict przebieg tylko go odnotowuje;
 # z --strict oblewa, bo zielona bramka o niepelnym zakresie jest gorsza od jej braku.
+# `${SKIP[*]-}`, nie `${SKIP[*]}`: tablica zaczyna pusta, a bash 3.2 pod set -u czyta
+# pusta tablice jak zmienna niezdefiniowana (pilnuje tego test/rule_guards.py).
 if [[ "$STRICT" -eq 1 && "${#SKIP[@]}" -gt 0 ]]; then
   FAIL=1
-  echo " STRICT: poziom pominiety liczy sie jako OBLANY (${#SKIP[@]}: ${SKIP[*]})"
+  echo " STRICT: poziom pominiety liczy sie jako OBLANY (${#SKIP[@]}: ${SKIP[*]-})"
 fi
 if [[ "$FAIL" -eq 0 ]]; then
   echo " WYNIK: bramki mechanizmowe PRZESZLY na silniku $ENGINE_SHA"
@@ -341,7 +343,7 @@ else
   echo " WYNIK: BRAMKA OBLALA na silniku $ENGINE_SHA"
 fi
 if [[ "${#SKIP[@]}" -gt 0 ]]; then
-  echo " POMINIETO: ${SKIP[*]}"
+  echo " POMINIETO: ${SKIP[*]-}"
 fi
 cat <<'EOF'
 

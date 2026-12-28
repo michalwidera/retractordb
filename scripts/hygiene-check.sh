@@ -54,7 +54,8 @@ while read -r f; do
   if printf '%s' "$f" | grep -qE "$SRC"; then
     out=$(python3 "$WM/inspect_text.py" --aggressive --strip-emoji-glue "$f") || hits+="$f (strict):"$'\n'"$(printf '%s\n' "$out" | grep '^  \[')"$'\n'
   else
-    python3 "$WM/inspect_text.py" --json "$f" >/dev/null 2>&1 || hits+="$f: $(python3 "$WM/inspect_text.py" "$f" | grep '^  \[' | tr -s ' ' | paste -sd ';')"$'\n'
+    # `paste` z jawnym `-`: BSD paste (macOS) nie czyta stdin bez operandu i opis trafienia wychodzil tam pusty.
+    python3 "$WM/inspect_text.py" --json "$f" >/dev/null 2>&1 || hits+="$f: $(python3 "$WM/inspect_text.py" "$f" | grep '^  \[' | tr -s ' ' | paste -sd ';' -)"$'\n'
   fi
 done < <(printf '%s\n' "$files" | grep -E "$TEXT")
 if [ -n "$msg" ]; then
