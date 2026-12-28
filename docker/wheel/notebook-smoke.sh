@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# J5: trzy notebooki na zainstalowanym kole albo lokalnym module. Wyjscia i raport
+# J5: cztery notebooki na zainstalowanym kole albo lokalnym module. Wyjscia i raport
 # JSON pozostaja w katalogu wynikow, poza sledzonym drzewem repozytorium.
+#
+# j6_push podaje rekordy z Pythona (#718) i wymaga silnika z RDB_HOST_INPUT=ON. Kolo
+# ma ten wariant zawsze. Lokalny modul bez niego nie konczy proby bledem: notebook jest
+# wtedy pomijany jawnie, z powodem w raporcie i w ostatnim wierszu, a nie liczony jako
+# zaliczony. Wariant ON buduje scripts/check-python.sh (build/Check-Python/python).
 #
 # Kolo z pliku/HTTPS, w czystym kontenerze (repo tylko do odczytu):
 #   docker run --rm -v "$PWD:/src:ro" -v "$PWD/build/notebook-results:/results" \
@@ -139,9 +144,12 @@ def seconds(cell):
     return (end - start).total_seconds()
 
 
+notebooks = ('colab_quickstart', 'j0_storage', 'j1_engine', 'j6_push')
+needs_host_input = {'j6_push'}
+skipped = {}
 before = freeze() if mode == 'wheel' else None
 report = None
-for name in ('colab_quickstart', 'j0_storage', 'j1_engine'):
+for name in notebooks:
     notebook = repo / 'api/python/notebooks' / (name + '.ipynb')
     nb = nbformat.read(notebook, as_version=4)
     nbformat.validate(nb)
@@ -149,6 +157,18 @@ for name in ('colab_quickstart', 'j0_storage', 'j1_engine'):
         if cell.cell_type == 'code':
             assert not re.search(r'\bDECLARE\b[^\n]*\bFILE\s', cell.source), notebook
             assert not re.search(r'\.\s*(?:min|max|avg|sumc)\b', cell.source), notebook
+    # colab_quickstart idzie pierwszy i to on importuje _core, wiec wariant silnika jest tu juz znany.
+    if name in needs_host_input and not getattr(core, 'HOST_INPUT', False):
+        if mode == 'wheel':
+            sys.exit(f'notebook-smoke: {name} needs host input, and this wheel was built without RDB_HOST_INPUT=ON')
+        skipped[name] = 'module built without RDB_HOST_INPUT=ON'
+        report['notebook_smoke']['notebooks'][name] = {
+            'status': 'skipped', 'reason': skipped[name],
+            'source_sha256': hashlib.sha256(notebook.read_bytes()).hexdigest(),
+        }
+        (output_dir / 'acceptance.json').write_text(json.dumps(report, indent=2) + '\n')
+        print(f'notebook-smoke: {name} SKIPPED - {skipped[name]}', flush=True)
+        continue
     try:
         NotebookClient(nb, timeout=600, kernel_name='rdb-smoke',
                        resources={'metadata': {'path': str(work_dir)}}).execute()
@@ -195,7 +215,11 @@ for name in ('colab_quickstart', 'j0_storage', 'j1_engine'):
     print(f'notebook-smoke: {name} OK', flush=True)
 
 report['notebook_smoke']['status'] = 'passed'
+report['notebook_smoke']['skipped'] = sorted(skipped)
 (output_dir / 'acceptance.json').write_text(json.dumps(report, indent=2) + '\n')
-print(f'notebook-smoke: OK - 3/3 notebooks ({mode}, without_torch={without_torch})', flush=True)
+executed = len(notebooks) - len(skipped)
+note = ''.join(f'; skipped {name}: {reason}' for name, reason in skipped.items())
+print(f'notebook-smoke: OK - {executed}/{len(notebooks)} notebooks ({mode}, without_torch={without_torch}){note}',
+      flush=True)
 print(f'notebook-smoke: report and executed notebooks: {output_dir}', flush=True)
 PY
