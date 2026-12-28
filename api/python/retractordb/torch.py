@@ -151,7 +151,8 @@ class DeviceWindowLoader:
     set ``PYTORCH_ENABLE_MPS_FALLBACK=1`` when the model uses an operation MPS lacks.
     A shuffling ``generator`` has to live on the loader's device.
 
-    A loader belongs to one compiled plan, and ``refresh()`` is a call on its engine: keep it
+    A loader belongs to one compiled plan: after every ``compile()`` create a new one, because
+    ``refresh()`` of the old one raises IndexError. ``refresh()`` is a call on the engine: keep it
     in the thread that drives the engine, never in a ``DataLoader`` worker.
     """
 
@@ -211,6 +212,7 @@ class DeviceWindowLoader:
         # _base bywa wiekszy od _next, gdy stride przeskakuje caly limit max_records.
         self._base = 0
         self._next: int | None = None
+        self._plan_number = engine._plan_number
         self._transferred = 0
         # Tylko CUDA: osobny strumien kopii i przypiety bufor posredni uzywany wiele razy.
         self._copy_stream = torch.cuda.Stream(device=self.device) if self.device.type == "cuda" else None
@@ -240,11 +242,18 @@ class DeviceWindowLoader:
     def refresh(self) -> int:
         """Read the records the stream gained since the last read; return their number.
 
-        Raises RetentionGap, changing nothing, when the stream no longer keeps the next
-        record. With ``max_records`` the records that would be dropped at once are not read.
+        Raises RetentionGap when the stream no longer keeps the next record, and IndexError
+        when the engine compiled a plan again; both change nothing. With ``max_records`` the
+        records that would be dropped at once are not read.
         """
         if torch.utils.data.get_worker_info() is not None:
             raise ValueError("DeviceWindowLoader cannot run in a DataLoader worker; Engine cannot be used in a worker")
+        # Liczba rekordow nie odroznia planow: nowy moze miec ich tyle samo albo wiecej.
+        if self.engine._plan_number != self._plan_number:
+            raise IndexError(
+                f"the plan was compiled again, so {self.stream!r} is not the stream this loader has read; "
+                "its windows stay as they are, and a new loader reads the new plan"
+            )
         total = self.engine.record_count(self.stream)
         oldest = self.engine.retained_from(self.stream)
         started = self._next is not None
@@ -253,11 +262,6 @@ class DeviceWindowLoader:
             raise RetentionGap(
                 f"{self.stream!r} no longer keeps records {first}..{oldest - 1}, which this loader has not read; "
                 f"its windows stay as they are, and a new loader starts from record {oldest}"
-            )
-        if total < first:
-            raise IndexError(
-                f"{self.stream!r} has {total} records, fewer than the {first} this loader has read; "
-                "the plan was compiled again, so create a new loader"
             )
         # Pierwszy przeczytany rekord jest kotwica fazy: okno w zaczyna sie w kotwica + w*stride,
         # a przyciecie przesuwa poczatek tylko o wielokrotnosc stride.

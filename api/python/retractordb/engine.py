@@ -175,6 +175,8 @@ class Engine(_core.Engine):
     # Stan jednego planu; compile() i close() zakladaja go od nowa. Bez planu nie ma gdzie pisac.
     _formats: Mapping[str, RecordFormat] = MappingProxyType({})
     _feeds: Mapping[str, _Feed] = MappingProxyType({})
+    # Numer planu dla kodu, ktory trzyma jego rekordy (retractordb.torch); close() go nie zmienia.
+    _plan_number = 0
 
     def compile(
         self,
@@ -192,6 +194,9 @@ class Engine(_core.Engine):
         ``input_limit_bytes``. The rest is as in ``_core.Engine.compile``.
         """
         self._forget_inputs()
+        # Przed wywolaniem, nie po nim: nieudane compile() tez zamyka poprzedni plan, a ostrzezenie
+        # zamienione na wyjatek wychodzi juz po zbudowaniu nowego.
+        self._plan_number += 1
         # stacklevel 2: DeprecationWarning ma wskazac kod uzytkownika, nie te metode.
         super().compile(rql, until_eof, inputs=inputs, input_limit_bytes=input_limit_bytes, stacklevel=2)
 
