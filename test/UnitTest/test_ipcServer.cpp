@@ -34,6 +34,7 @@
 #include <boost/property_tree/info_parser.hpp>
 
 #include "constants.hpp"
+#include "heldQueueLock.hpp"
 #include "ipcResponses.hpp"
 #include "ipcSecurity.hpp"
 #include "logCapture.hpp"
@@ -410,7 +411,7 @@ TEST_F(IpcServerQueues, exit_handler_does_not_touch_other_servers_segment) {
 // Bez robust mutexa try_send nie rzucal, tylko stal w slocie bez konca (#410); z limitem czasu
 // zajecia porzucony muteks wychodzi jako timeout_when_locking_error i wynik ma byc ten sam.
 TEST_F(IpcServerQueues, broadcast_drops_queue_abandoned_by_dead_client) {
-  // covers: ipcserver.ipc-server.8~2, ipcserver.ipc-server.18~1, ipcserver.ipc-server.22~2
+  // covers: ipcserver.ipc-server.8~3, ipcserver.ipc-server.18~1, ipcserver.ipc-server.22~2
   IpcServer server;
   ASSERT_TRUE(server.subscribe(kClientA, "strumien", 16, server.subscriptionEpoch()));
   ASSERT_TRUE(server.subscribe(kClientB, "strumien", 16, server.subscriptionEpoch()));
@@ -427,6 +428,33 @@ TEST_F(IpcServerQueues, broadcast_drops_queue_abandoned_by_dead_client) {
   EXPECT_FALSE(segmentExists(poolNameFor(0))) << "kolejka z porzuconym muteksem trafila do puli";
   EXPECT_TRUE(queueExists(kClientB)) << "zdrowy klient stracil kolejke";
   EXPECT_NO_THROW(server.broadcast(streams, [](const std::string &) { return std::string("wiersz"); }));
+  server.removeAllObjects();
+}
+
+// #732: klient zatrzymany (SIGSTOP, Ctrl+Z) w srodku try_receive zyje, wiec robust mutex milczy, a try_send
+// stal w slocie do wznowienia klienta - caly silnik przestawal liczyc. Slot placi teraz jeden limit czasu
+// zajecia, a klient jest wypisywany jak klient martwy. Identyfikator to PID testu: proces zyje.
+TEST_F(IpcServerQueues, broadcast_drops_queue_held_by_stopped_client) {
+  // covers: ipcserver.ipc-server.8~3, ipcserver.ipc-server.18~1, ipcserver.ipc-server.22~2
+  IpcServer server;
+  const int stopped = getpid();
+  ASSERT_TRUE(server.subscribe(stopped, "strumien", 16, server.subscriptionEpoch()));
+  ASSERT_TRUE(server.subscribe(kClientB, "strumien", 16, server.subscriptionEpoch()));
+  IPC::message_queue healthy(IPC::open_only, queueNameFor(kClientB).c_str());
+  const std::array<std::string_view, 1> streams{"strumien"};
+  const auto emit = [&] { server.broadcast(streams, [](const std::string &) { return std::string("wiersz"); }); };
+
+  const HeldQueueLock held(queueNameFor(stopped));
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_NO_THROW(emit());
+  EXPECT_LT(std::chrono::steady_clock::now() - start, HeldQueueLock::kBounded) << "slot czekal na zatrzymanego klienta";
+  EXPECT_EQ(healthy.get_num_msg(), 1U) << "zdrowy klient nie dostal wiersza";
+
+  server.releaseAbandonedQueues();
+  EXPECT_FALSE(queueExists(stopped)) << "kolejka zatrzymanego klienta zostala";
+  EXPECT_FALSE(segmentExists(poolNameFor(0))) << "kolejka z zajetym muteksem trafila do puli";
+  EXPECT_NO_THROW(emit());
+  EXPECT_EQ(healthy.get_num_msg(), 2U);
   server.removeAllObjects();
 }
 
@@ -480,7 +508,7 @@ TEST_F(IpcServerQueues, removal_is_idempotent) {
 }
 
 TEST_F(IpcServerQueues, broadcast_formats_once_for_subscribers_and_drops_only_the_full_queue) {
-  // covers: ipcserver.ipc-server.8~2, ipcserver.ipc-server.18~1, ipcserver.ipc-server.19~2
+  // covers: ipcserver.ipc-server.8~3, ipcserver.ipc-server.18~1, ipcserver.ipc-server.19~2
   IpcServer server;
   ASSERT_TRUE(server.subscribe(kClientA, "stream", 1, server.subscriptionEpoch()));
   ASSERT_TRUE(server.subscribe(kClientB, "stream", 3, server.subscriptionEpoch()));
@@ -1448,7 +1476,7 @@ TEST(IpcServerLoop, response_slot_takes_client_start_time_from_command) {
 // Bez robust mutexa try_receive krecil sie bez konca (#410); z limitem czasu zajecia porzucony
 // muteks wychodzi jako timeout_when_locking_error i kolejka ma zostac odtworzona tak samo.
 TEST(IpcServerLoop, command_queue_abandoned_by_dead_client_is_recreated) {
-  // covers: ipcserver.ipc-server.5~2
+  // covers: ipcserver.ipc-server.5~3
   RunningServer server;
   ASSERT_TRUE(server.ready()) << "watek komunikacyjny nie zbudowal zasobow IPC";
 
@@ -1459,6 +1487,22 @@ TEST(IpcServerLoop, command_queue_abandoned_by_dead_client_is_recreated) {
   ASSERT_TRUE(server.sendWithin(command(kClientNext, "po"))) << "kolejka komend nie zostala odtworzona";
   const auto next = server.response(kClientNext);
   ASSERT_TRUE(next.has_value()) << "watek komunikacyjny przestal obslugiwac komendy";
+  EXPECT_EQ(server.handled(), 1);
+}
+
+// #732: klient zatrzymany w srodku send trzyma muteks kolejki komend i zyje. Serwer nie odbieral wtedy
+// zadnej komendy, takze 'kill', az do wznowienia tego klienta.
+TEST(IpcServerLoop, command_queue_held_by_stopped_client_is_recreated) {
+  // covers: ipcserver.ipc-server.5~3
+  RunningServer server;
+  ASSERT_TRUE(server.ready()) << "watek komunikacyjny nie zbudowal zasobow IPC";
+
+  const HeldQueueLock held(server.commandQueue());
+  const auto start = std::chrono::steady_clock::now();
+  ASSERT_TRUE(server.sendWithin(command(kClientNext, "po"))) << "kolejka komend nie zostala odtworzona";
+  const auto next = server.response(kClientNext);
+  ASSERT_TRUE(next.has_value()) << "watek komunikacyjny przestal obslugiwac komendy";
+  EXPECT_LT(std::chrono::steady_clock::now() - start, HeldQueueLock::kBounded) << "serwer czekal na zatrzymanego klienta";
   EXPECT_EQ(server.handled(), 1);
 }
 
