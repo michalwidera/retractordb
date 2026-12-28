@@ -1313,6 +1313,8 @@ TEST(PlanSource, start_drops_generator_instances_in_the_working_directory) {
 
 // Sprzatanie nie zatrzymuje sie na bledzie: plik, ktorego nie da sie usunac, zostaje, a katalog,
 // ktorego nie da sie czytac, konczy tylko szukanie segmentow. Rodzina dalszego wezla znika.
+// Nazwy strumieni ida tu w kolejnosci alfabetu, bo wezly o rownym interwale uklada nazwa (#280):
+// rodzina do usuniecia musi stac w planie za wezlami z bledami, inaczej test niczego nie dowodzi.
 TEST(PlanSource, cleanup_errors_leave_files_but_do_not_stop_the_start) {
   // covers: plansource.drop-stale-plan-artifacts.5~1
   if (::geteuid() == 0) GTEST_SKIP() << "root ignores directory permissions";
@@ -1327,13 +1329,13 @@ TEST(PlanSource, cleanup_errors_leave_files_but_do_not_stop_the_start) {
                           "DECLARE a INTEGER STREAM src, 1 TEXTFILE 'data.txt'\n"
                           "SELECT a+1 STREAM stuck FROM src FILE 'locked/stuck'\n"
                           "SELECT a+2 STREAM unlisted FROM src FILE 'blind/unlisted'\n"
-                          "SELECT a+3 STREAM free FROM src\n")
+                          "SELECT a+3 STREAM writable FROM src\n")
                 .status,
             "OK");
   compiler cm(plan);
   ASSERT_EQ(cm.compile(), "OK");
-  ASSERT_EQ(planStreamNames(plan).back(), "free") << "kontrola: rodzina do usuniecia stoi za wezlami z bledami";
-  for (const std::string file : {"locked/stuck", "blind/unlisted", "blind/unlisted_segment_0", "free", "free.desc"})
+  ASSERT_EQ(planStreamNames(plan).back(), "writable") << "kontrola: rodzina do usuniecia stoi za wezlami z bledami";
+  for (const std::string file : {"locked/stuck", "blind/unlisted", "blind/unlisted_segment_0", "writable", "writable.desc"})
     std::ofstream(dir / file) << "stale";
   fs::permissions(dir / "locked", fs::perms::owner_read | fs::perms::owner_exec);
   fs::permissions(dir / "blind", fs::perms::owner_write | fs::perms::owner_exec);
@@ -1345,8 +1347,8 @@ TEST(PlanSource, cleanup_errors_leave_files_but_do_not_stop_the_start) {
   EXPECT_TRUE(fs::exists(dir / "locked/stuck"));
   EXPECT_FALSE(fs::exists(dir / "blind/unlisted"));
   EXPECT_TRUE(fs::exists(dir / "blind/unlisted_segment_0"));
-  EXPECT_FALSE(fs::exists(dir / "free"));
-  EXPECT_FALSE(fs::exists(dir / "free.desc"));
+  EXPECT_FALSE(fs::exists(dir / "writable"));
+  EXPECT_FALSE(fs::exists(dir / "writable.desc"));
   fs::remove_all(dir);
 }
 

@@ -275,7 +275,7 @@ class query {
 };
 
 /// Funkcja operator< powinna:
-/// - [query.operator-less.1~1] porządkować węzły wyłącznie według interwału rInterval, rosnąco.
+/// - [query.operator-less.1~2] porządkować węzły według interwału rInterval rosnąco, a węzły o równym interwale według nazwy id rosnąco, bajt po bajcie.
 bool operator<(const query &lhs, const query &rhs);
 
 /// Efektywny termin odczytu zrodla DEVICE i to, skad pochodzi (#347).

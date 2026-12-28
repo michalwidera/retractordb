@@ -1,0 +1,257 @@
+:STORAGE	temp/
+:SUBSTRAT	memory
+src(1/10)	src.txt
+	x: INTEGER
+	y: INTEGER
+STREAM_TIMEMOVE_1_src(1/10)	origin=1
+	:- PUSH_STREAM(src)
+	:- STREAM_TIMEMOVE(1)
+	x: INTEGER
+		PUSH_ID(STREAM_TIMEMOVE_1_src[0])
+	y: INTEGER
+		PUSH_ID(STREAM_TIMEMOVE_1_src[1])
+p30(1/10)
+	:- PUSH_STREAM(src)
+	p30_0: INTEGER
+		PUSH_ID(p30[1])
+		PUSH_VAL(31)
+		ADD
+a1(1/10)
+	:- PUSH_STREAM(p30)
+	a1_0: INTEGER
+		PUSH_ID(a1[0])
+		PUSH_VAL(3)
+		MULTIPLY
+p01(1/10)
+	:- PUSH_STREAM(src)
+	p01_0: INTEGER
+		PUSH_ID(p01[0])
+		PUSH_VAL(2)
+		ADD
+p02(1/10)
+	:- PUSH_STREAM(src)
+	p02_0: INTEGER
+		PUSH_ID(p02[1])
+		PUSH_VAL(3)
+		ADD
+p03(1/10)
+	:- PUSH_STREAM(src)
+	p03_0: INTEGER
+		PUSH_ID(p03[0])
+		PUSH_VAL(4)
+		ADD
+p04(1/10)
+	:- PUSH_STREAM(src)
+	p04_0: INTEGER
+		PUSH_ID(p04[1])
+		PUSH_VAL(5)
+		ADD
+p06(1/10)
+	:- PUSH_STREAM(src)
+	p06_0: INTEGER
+		PUSH_ID(p06[1])
+		PUSH_VAL(7)
+		ADD
+p07(1/10)
+	:- PUSH_STREAM(src)
+	p07_0: INTEGER
+		PUSH_ID(p07[0])
+		PUSH_VAL(8)
+		ADD
+p08(1/10)
+	:- PUSH_STREAM(src)
+	p08_0: INTEGER
+		PUSH_ID(p08[1])
+		PUSH_VAL(9)
+		ADD
+p10(1/10)
+	:- PUSH_STREAM(src)
+	p10_0: INTEGER
+		PUSH_ID(p10[1])
+		PUSH_VAL(11)
+		ADD
+p11(1/10)
+	:- PUSH_STREAM(src)
+	p11_0: INTEGER
+		PUSH_ID(p11[0])
+		PUSH_VAL(12)
+		ADD
+p12(1/10)
+	:- PUSH_STREAM(src)
+	p12_0: INTEGER
+		PUSH_ID(p12[1])
+		PUSH_VAL(13)
+		ADD
+p13(1/10)
+	:- PUSH_STREAM(src)
+	p13_0: INTEGER
+		PUSH_ID(p13[0])
+		PUSH_VAL(14)
+		ADD
+p15(1/10)
+	:- PUSH_STREAM(src)
+	p15_0: INTEGER
+		PUSH_ID(p15[0])
+		PUSH_VAL(16)
+		ADD
+p16(1/10)
+	:- PUSH_STREAM(src)
+	p16_0: INTEGER
+		PUSH_ID(p16[1])
+		PUSH_VAL(17)
+		ADD
+p18(1/10)
+	:- PUSH_STREAM(src)
+	p18_0: INTEGER
+		PUSH_ID(p18[1])
+		PUSH_VAL(19)
+		ADD
+p19(1/10)
+	:- PUSH_STREAM(src)
+	p19_0: INTEGER
+		PUSH_ID(p19[0])
+		PUSH_VAL(20)
+		ADD
+p21(1/10)
+	:- PUSH_STREAM(src)
+	p21_0: INTEGER
+		PUSH_ID(p21[0])
+		PUSH_VAL(22)
+		ADD
+p22(1/10)
+	:- PUSH_STREAM(src)
+	p22_0: INTEGER
+		PUSH_ID(p22[1])
+		PUSH_VAL(23)
+		ADD
+p23(1/10)
+	:- PUSH_STREAM(src)
+	p23_0: INTEGER
+		PUSH_ID(p23[0])
+		PUSH_VAL(24)
+		ADD
+p25(1/10)
+	:- PUSH_STREAM(src)
+	p25_0: INTEGER
+		PUSH_ID(p25[0])
+		PUSH_VAL(26)
+		ADD
+p26(1/10)
+	:- PUSH_STREAM(src)
+	p26_0: INTEGER
+		PUSH_ID(p26[1])
+		PUSH_VAL(27)
+		ADD
+p27(1/10)
+	:- PUSH_STREAM(src)
+	p27_0: INTEGER
+		PUSH_ID(p27[0])
+		PUSH_VAL(28)
+		ADD
+p28(1/10)
+	:- PUSH_STREAM(src)
+	p28_0: INTEGER
+		PUSH_ID(p28[1])
+		PUSH_VAL(29)
+		ADD
+p29(1/10)
+	:- PUSH_STREAM(src)
+	p29_0: INTEGER
+		PUSH_ID(p29[0])
+		PUSH_VAL(30)
+		ADD
+aux(1/5)	aux.txt
+	z: INTEGER
+STREAM_TIMEMOVE_2_aux(1/5)	origin=2
+	:- PUSH_STREAM(aux)
+	:- STREAM_TIMEMOVE(2)
+	z: INTEGER
+		PUSH_ID(STREAM_TIMEMOVE_2_aux[0])
+v1(1/10)	tail=1	origin=4
+	:- PUSH_STREAM(STREAM_TIMEMOVE_2_aux)
+	:- PUSH_STREAM(src)
+	:- STREAM_ADD
+	STREAM_TIMEMOVE_2_aux_0: INTEGER
+		PUSH_ID(v1[0])
+	src_1: INTEGER
+		PUSH_ID(v1[1])
+	src_2: INTEGER
+		PUSH_ID(v1[2])
+v2(1/10)	tail=1	origin=1
+	:- PUSH_STREAM(STREAM_TIMEMOVE_1_src)
+	:- PUSH_STREAM(aux)
+	:- STREAM_ADD
+	STREAM_TIMEMOVE_1_src_0: INTEGER
+		PUSH_ID(v2[0])
+	STREAM_TIMEMOVE_1_src_1: INTEGER
+		PUSH_ID(v2[1])
+	aux_2: INTEGER
+		PUSH_ID(v2[2])
+w2(1/10)	tail=1
+	:- PUSH_STREAM(src)
+	:- PUSH_STREAM(aux)
+	:- STREAM_ADD
+	src_0: INTEGER
+		PUSH_ID(w2[0])
+	src_1: INTEGER
+		PUSH_ID(w2[1])
+	aux_2: INTEGER
+		PUSH_ID(w2[2])
+w3(1/10)
+	:- PUSH_STREAM(src)
+	src_1: INTEGER
+		PUSH_ID(w3[0])
+	src_2: INTEGER
+		PUSH_ID(w3[1])
+q03(1/5)
+	:- PUSH_STREAM(aux)
+	q03_0: INTEGER
+		PUSH_ID(q03[0])
+		PUSH_VAL(4)
+		MULTIPLY
+w4(1/10)	tail=1
+	:- PUSH_STREAM(aux)
+	:- PUSH_STREAM(q03)
+	:- STREAM_HASH
+	z: INTEGER
+		PUSH_ID(w4[0])
+q06(1/5)
+	:- PUSH_STREAM(aux)
+	q06_0: INTEGER
+		PUSH_ID(q06[0])
+		PUSH_VAL(7)
+		MULTIPLY
+a2(1/5)
+	:- PUSH_STREAM(q06)
+	a2_0: INTEGER
+		PUSH_ID(a2[0])
+		PUSH_VAL(5)
+		MULTIPLY
+q01(1/5)
+	:- PUSH_STREAM(aux)
+	q01_0: INTEGER
+		PUSH_ID(q01[0])
+		PUSH_VAL(2)
+		MULTIPLY
+q02(1/5)
+	:- PUSH_STREAM(aux)
+	q02_0: INTEGER
+		PUSH_ID(q02[0])
+		PUSH_VAL(3)
+		MULTIPLY
+q04(1/5)
+	:- PUSH_STREAM(aux)
+	q04_0: INTEGER
+		PUSH_ID(q04[0])
+		PUSH_VAL(5)
+		MULTIPLY
+q05(1/5)
+	:- PUSH_STREAM(aux)
+	q05_0: INTEGER
+		PUSH_ID(q05[0])
+		PUSH_VAL(6)
+		MULTIPLY
+w1(1/5)
+	:- PUSH_STREAM(aux)
+	aux_0: INTEGER
+		PUSH_ID(w1[0])

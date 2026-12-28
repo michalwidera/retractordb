@@ -416,7 +416,7 @@ TEST(RequirementContracts, checked_arithmetic_bounds_and_reduced_rationals) {
 
 TEST(RequirementContracts, query_helpers_identify_nodes_dependencies_and_reset_state) {
   // covers: query.reduction-result-field.1~1, query.reduction-result-field.2~1, query.source-kind-keyword.1~2, query.query.2~1
-  // covers: query.query.3~1, query.query.4~1, query.query.6~1, query.query.8~1, query.query.10~1, query.operator-less.1~1
+  // covers: query.query.3~1, query.query.4~1, query.query.6~1, query.query.8~1, query.query.10~1, query.operator-less.1~2
   // covers: query.read-at-slot-start.1~1
   EXPECT_EQ(sourceKindKeyword(sourceKind::none), "");
   EXPECT_EQ(sourceKindKeyword(sourceKind::binFile), "BINFILE");
@@ -467,8 +467,13 @@ TEST(RequirementContracts, query_helpers_identify_nodes_dependencies_and_reset_s
   EXPECT_FALSE(node.timeoutSeconds.has_value());
   node.id = ":STORAGE";
   EXPECT_TRUE(node.isCompilerDirective());
-  EXPECT_TRUE(query(1, "a") < query(2, "b"));
-  EXPECT_FALSE(query(2, "a") < query(2, "b"));
+  // Interwal rozstrzyga pierwszy, remis interwalu - nazwa, bajt po bajcie (#280).
+  EXPECT_TRUE(query(1, "b") < query(2, "a"));
+  EXPECT_FALSE(query(2, "a") < query(1, "b"));
+  EXPECT_TRUE(query(2, "a") < query(2, "b"));
+  EXPECT_FALSE(query(2, "b") < query(2, "a"));
+  EXPECT_FALSE(query(2, "a") < query(2, "a"));
+  EXPECT_TRUE(query(2, "STREAM_x") < query(2, "a"));
 }
 
 TEST(RequirementContracts, window_identity_compares_programs_or_slots) {
