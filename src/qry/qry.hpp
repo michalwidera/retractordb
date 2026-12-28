@@ -48,7 +48,7 @@ enum class selectResult : std::uint8_t {
   noData,              ///< dołączono do strumienia, ale nie przyszedł ani jeden element
   noActivePlan,        ///< serwer odpowiedział, ale nie ma wczytanego planu (tryb bezczynny)
   serverStopping,      ///< serwer odpowiedział, ale właśnie się zamyka
-  renderFailed,        ///< pętla odbioru i renderowania przerwana wyjątkiem po stronie klienta
+  renderFailed,        ///< odbiór albo renderowanie przerwane wyjątkiem po stronie klienta
   clientDropped,       ///< serwer żyje, ale wypisał tego klienta: nie nadążał z odbiorem strumienia (#659)
   streamSilent         ///< serwer żyje i klient jest zapisany, ale strumień nie dał elementu w limicie ciszy
 };
@@ -68,7 +68,7 @@ const char *toString(selectResult result);
 /// - [qry.qry.6~1] zatrzymywać select klawiszem wyłącznie w przebiegu bez limitu elementów i bez wymogu Ctrl+C, a przy limicie N renderować dokładnie N elementów także wtedy, gdy producent dostarczył ich więcej naraz.
 /// - [qry.qry.7~1] po zakończeniu pętli select zatrzymywać i dołączać wątek producenta przed ustaleniem werdyktu.
 ///   Nietestowalne: kolejnosc done, producer_thread.join i werdyktu jest kontrola strukturalna st_stage12_contracts; test brakujacej kolejki sprawdza tylko widoczny wynik.
-/// - [qry.qry.8~2] zwracać z select renderFailed przy wyjątku w pętli odbioru, clientQueueMissing albo noData, gdy nie wyrenderowano żadnego elementu, werdykt ciszy według qry.qry.19, gdy strumień zamilkł po części elementów, a ok wyłącznie po co najmniej jednym elemencie bez tych zdarzeń.
+/// - [qry.qry.8~3] zwracać z select renderFailed przy wyjątku w pętli odbioru albo w wątku producenta przed wyczerpaniem limitu elementów, clientQueueMissing albo noData, gdy nie wyrenderowano żadnego elementu, werdykt ciszy według qry.qry.19, gdy strumień zamilkł po części elementów, a ok wyłącznie po co najmniej jednym elemencie bez tych zdarzeń.
 /// - [qry.qry.9~1] przez adhoc wysyłać zapytanie ad hoc i zwracać prawdę przy pustym zapytaniu albo odpowiedzi innej niż OK.
 /// - [qry.qry.10~1] przez reset dzielić tekst planu na porcje po kResetChunkBytes bajtów, wysyłać reset-begin z liczbą porcji, kolejne reset-chunk i reset-commit, przerywać przy pierwszej odpowiedzi innej niż OK z jednym komunikatem na stderr wskazującym etap i powód, i zwracać prawdę przy odmowie; pusty plan wysyłać jako zero porcji, co przy przyjęciu przeprowadza instancję w stan bezczynny.
 /// - [qry.qry.11~1] przez hello zwracać sukces wyłącznie przy odpowiedzi world, a w przeciwnym razie protocol_error.

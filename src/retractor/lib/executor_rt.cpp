@@ -25,6 +25,7 @@
 
 #if !RDB_HAS_CLOCK_NANOSLEEP && RDB_HAS_MACH_TIME_H
 #include <mach/mach_time.h>
+#include <sys/event.h>
 #endif
 
 // Stałe konwersji czasu - używane przy obliczaniu timespec dla snu absolutnego.
@@ -429,8 +430,28 @@ bool rtAbsoluteSleep(const struct timespec &anchor, long interval_ms) {
   const std::uint64_t numer = timebase.numer;
   const std::uint64_t denom = timebase.denom;
   const std::uint64_t ticks = (left / numer) * denom + ((left % numer) * denom) / numer;
-  // KERN_ABORTED = sen przerwany. Ponowienie przeliczy pozostaly czas od tej samej kotwicy.
-  return mach_wait_until(mach_absolute_time() + ticks) != KERN_ABORTED;
+
+  const std::uint64_t deadlineTicks = mach_absolute_time() + ticks;
+
+  // Budzik z NOTE_CRITICAL, bo samo mach_wait_until zglasza budzik zwykly, a taki jadro
+  // laczy z innymi: w najslabszej klasie pilnosci do 75 ms po terminie, na bezczynnej
+  // maszynie do 150 ms (timer_call_slop w XNU). Na CI sloty spoznialy sie tak o 93-121 ms
+  // (it_slot_schedule, joby 1197, 1348 i 1465). Budzik krytyczny ma margines zerowy bez
+  // wzgledu na klase procesu; klasy samego watku nie da sie poprawic ponad klase procesu.
+  if (const int queue = kqueue(); queue >= 0) {
+    struct kevent timer{};
+    struct kevent fired{};
+    EV_SET(&timer, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_ABSOLUTE | NOTE_MACHTIME | NOTE_CRITICAL,
+           static_cast<std::intptr_t>(deadlineTicks), nullptr);
+    const int count     = kevent(queue, &timer, 1, &fired, 1, nullptr);
+    const int waitError = errno;
+    close(queue);
+    if (count == 1 && (fired.flags & EV_ERROR) == 0) return true;
+    // Sen przerwany. Ponowienie przeliczy pozostaly czas od tej samej kotwicy.
+    if (count < 0 && waitError == EINTR) return false;
+  }
+  // Budzika nie udalo sie zalozyc (np. brak deskryptorow): ten sam termin, slabsza dokladnosc.
+  return mach_wait_until(deadlineTicks) != KERN_ABORTED;
 #else
   // Ostatnia droga: sen WZGLEDNY o pozostaly czas. Rozni sie od dwoch powyzszych
   // tym, ze miedzy odczytem zegara a zasnieciem moze wypasc wywlaszczenie i ten

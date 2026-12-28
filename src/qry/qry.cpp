@@ -389,6 +389,13 @@ selectResult qry::select(boost::program_options::variables_map &vm, const int iE
   // wtedy tylko, gdzie petla padla, a nie co przyslal serwer.
   if (loopFailed) return selectResult::renderFailed;
 
+  // Producent przerwal odbior (powod jest juz w logu), zanim doszly zamowione elementy. Petla konczy sie
+  // wtedy na `done` tak samo jak na koncu strumienia, wiec czesc wierszy dawala sukces (#732).
+  if (transport_->receiveFailed && elemLimitCnt != 1) {
+    SPDLOG_ERROR("reception of stream '{}' failed after {} element(s)", input, rendered);
+    return selectResult::renderFailed;
+  }
+
   // Reguła: klient, który nie przeczytał ani jednego elementu, nie kończy się
   // sukcesem. Rozróżniamy przy tym DLACZEGO nic nie przyszło, bo „serwer nie
   // utworzył mojej kolejki" i „kolejka była, ale pusta" to dwie różne awarie.
