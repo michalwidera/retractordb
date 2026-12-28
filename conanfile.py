@@ -25,18 +25,20 @@ class Retractor(ConanFile):
     homepage = "https://retractordb.com"
     # Siatka zgodności licencyjnej jest w MATRIX_LICENSE.md.
     requires = (
-        "boost/1.91.0",
+        "boost/1.92.0",
         "gtest/1.18.0",
         "antlr4-cppruntime/4.13.2",
         "antlr4/4.13.1",
         "spdlog/1.17.0",
         "openjdk/21.0.1",
-        "magic_enum/0.9.8",
+        "magic_enum/0.10.0",
         "tomlplusplus/3.4.0"
     )
+    # Poprzednie wersje w cache obrazu CI, dla galezi sprzed podbicia. Boost 1.91.0
+    # ma przy tym wlasny wpis without_stacktrace w default_options - usuwac razem.
     additional_docker_requires = (
-        "gtest/1.17.0",
-        "magic_enum/0.9.7"
+        "boost/1.91.0",
+        "magic_enum/0.9.8"
     )
     testing = []
     package_type = "application"
@@ -50,7 +52,6 @@ class Retractor(ConanFile):
         "boost/*:without_program_options": False,
         "boost/*:without_regex": False,
         "boost/*:without_system": False,
-        "boost/*:without_stacktrace": False,
         # Boost compiled libraries not used - disabled to reduce build time
         "boost/*:without_atomic": True,
         "boost/*:without_charconv": True,
@@ -75,6 +76,13 @@ class Retractor(ConanFile):
         "boost/*:without_python": True,
         "boost/*:without_random": True,
         "boost/*:without_serialization": True,
+        # src/rdb/lib/stackTrace.cc bierze Boost.Stacktrace z samych naglowkow, a od
+        # Boosta 1.92 skompilowane biblioteki psuja mu slad: cel boost::boost linkuje
+        # wszystkie warianty naraz i pusta collect() z boost_stacktrace_noop wygrywa
+        # z nasza funkcja inline (pilnuje tego ut_stackTrace). Wyjatek dla 1.91.0
+        # utrzymuje package_id, ktorego szukaja galezie sprzed podbicia.
+        "boost/*:without_stacktrace": True,
+        "boost/1.91.0:without_stacktrace": False,
         "boost/*:without_test": True,
         "boost/*:without_thread": True,
         "boost/*:without_timer": True,

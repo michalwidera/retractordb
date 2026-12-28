@@ -8,19 +8,18 @@ Wersje bezpośrednich zależności pochodzą z [`conanfile.py`](conanfile.py). Z
 
 ## Zestawienie wszystkich komponentów
 
-Stan na 2026-12-14. Kolumna „Gdzie trafia” mówi, czy składnik jest w artefakcie wydania. Kolumna „Zgodność z MIT” mówi, czy jego licencja pozwala rozpowszechniać go razem z kodem projektu na MIT, bez zmiany licencji kodu projektu. Szczegóły i odnośniki są w sekcjach poniżej.
+Stan na 2026-12-28. Kolumna „Gdzie trafia” mówi, czy składnik jest w artefakcie wydania. Kolumna „Zgodność z MIT” mówi, czy jego licencja pozwala rozpowszechniać go razem z kodem projektu na MIT, bez zmiany licencji kodu projektu. Szczegóły i odnośniki są w sekcjach poniżej.
 
 | Obszar | Komponent | Licencja | Gdzie trafia | Zgodność z MIT |
 | --- | --- | --- | --- | --- |
 | Kod projektu | RetractorDB: silnik C++, gramatyki DESC i RQL, pakiet Pythona, `rql2svg`, skrypty, testy, dowody Lean | `MIT` | źródła i wszystkie artefakty | własny kod |
 | Kod projektu | parsery wygenerowane przez ANTLR z gramatyk projektu (`src/rdb/lib/.antlr/` i katalog budowy) | wynik generatora z gramatyk projektu; kod wspólny pochodzi z runtime ANTLR (`BSD-3-Clause`, wiersz niżej) | CLI, koło | tak |
-| Wkompilowane | `boost/1.91.0` | `BSL-1.0` | CLI, koło | tak, kod wynikowy bez obowiązku not |
+| Wkompilowane | `boost/1.92.0` | `BSL-1.0` | CLI, koło | tak, kod wynikowy bez obowiązku not |
 | Wkompilowane | `antlr4-cppruntime/4.13.2` | `BSD-3-Clause` | CLI, koło | tak, z notą i licencją w dokumentacji |
 | Wkompilowane | `spdlog/1.17.0` | `MIT` | CLI, koło | tak, z notą |
 | Wkompilowane | `fmt/12.1.0` | `MIT` z wyjątkiem dla kodu osadzonego | CLI, koło | tak |
-| Wkompilowane | `magic_enum/0.9.8` | `MIT` | CLI, koło | tak, z notą |
+| Wkompilowane | `magic_enum/0.10.0` | `MIT` | CLI, koło | tak, z notą |
 | Wkompilowane | `tomlplusplus/3.4.0` z dekoderem UTF-8 Hoehrmanna | `MIT` | CLI, koło | tak, z notą |
-| Wkompilowane | `libbacktrace/cci.20210118` | `BSD-3-Clause` | CLI, jeśli profil włącza backend stacktrace | tak, z notą i licencją |
 | Wkompilowane | `nanobind`, `robin-map` | `BSD-3-Clause`, `MIT` | koło (`_core`) | tak, z notami |
 | System, dynamicznie | glibc | `LGPL-2.1-or-later` | nie: biblioteka systemu użytkownika | tak, linkowanie dynamiczne |
 | System, dynamicznie | `libstdc++`, `libgcc_s` | `GPL-3.0-or-later WITH GCC-exception-3.1` | nie; w kole `manylinux` część środowiska GCC jest statyczna | tak, wyjątek GCC |
@@ -35,7 +34,7 @@ Stan na 2026-12-14. Kolumna „Gdzie trafia” mówi, czy składnik jest w artef
 | Budowa | Conan, Ninja | `MIT`, `Apache-2.0` | nie | tak |
 | Budowa `rql2svg` | PyInstaller, `pyinstaller-hooks-contrib`, `altgraph`, `packaging`, `setuptools` | `GPL-2.0-or-later` z wyjątkiem, `GPL-2.0-or-later` lub `Apache-2.0`, `MIT`, `Apache-2.0 OR BSD-2-Clause`, `MIT` | nie, poza wierszami `rql2svg` wyżej | tak |
 | Budowa koła | `scikit-build-core` | `Apache-2.0` | nie | tak |
-| Testy | `gtest/1.18.0` (oraz `1.17.0` w cache obrazu CI), `pytest` | `BSD-3-Clause`, `MIT` | nie | tak |
+| Testy | `gtest/1.18.0`, `pytest` | `BSD-3-Clause`, `MIT` | nie | tak |
 | Narzędzia deweloperskie | `cmakelang`, Valgrind, cppcheck, ccache, GDB, ShellCheck, lcov | `GPL-3.0`, `GPL-2.0-or-later`, `GPL-3.0-or-later`, `GPL-3.0-or-later`, `GPL-3.0-or-later`, `GPL-3.0-or-later`, `GPL-2.0-or-later` | nie: osobne programy | tak, nie dotykają kodu projektu |
 | Narzędzia deweloperskie | mold, clang-format i clang-tidy, gcovr, ripgrep, Graphviz | `MIT`, `Apache-2.0 WITH LLVM-exception`, `BSD-3-Clause`, `MIT OR Unlicense`, `EPL-1.0` | nie: osobne programy | tak |
 | Dowody Lean | Lean 4 v4.37.0, Mathlib, Batteries, Aesop, Qq, ProofWidgets, Plausible, LeanSearchClient, importGraph, Verso, SubVerso, illuminate | `Apache-2.0` | nie: pobiera je `lake` | tak |
@@ -72,13 +71,13 @@ Zestawienie jest techniczną inwentaryzacją składników i warunków ich licenc
 
 | Komponent | Licencja | Użycie i warunki dystrybucji |
 | --- | --- | --- |
-| `boost/1.91.0` | `BSL-1.0` | Nagłówki (w tym Boost.JSON) i biblioteki statyczne, m.in. Boost.Container, ProgramOptions, Regex i Stacktrace. Przy dystrybucji nagłówków lub źródeł zachować treść licencji i noty. Sam kod wynikowy korzysta z wyjątku w BSL. [Licencja Boost](https://www.boost.org/LICENSE_1_0.txt) |
+| `boost/1.92.0`, `1.91.0` w dodatkowym cache obrazu CI | `BSL-1.0` | Nagłówki (w tym Boost.JSON i Boost.Stacktrace) i biblioteki statyczne, m.in. Boost.Container, ProgramOptions i Regex. Przy dystrybucji nagłówków lub źródeł zachować treść licencji i noty. Sam kod wynikowy korzysta z wyjątku w BSL. [Licencja Boost](https://www.boost.org/LICENSE_1_0.txt) |
 | `antlr4-cppruntime/4.13.2` | `BSD-3-Clause` | Środowisko wykonawcze parserów DESC i RQL, linkowane statycznie. W dystrybucji binarnej dołączyć pełny tekst licencji z notami i wyłączeniem odpowiedzialności. [Licencja ANTLR 4.13.2](https://github.com/antlr/antlr4/blob/4.13.2/LICENSE.txt) |
 | `spdlog/1.17.0` | `MIT` | Logowanie. Kod z nagłówków może trafić do programów, więc przy ich dystrybucji zachować notę i treść licencji. [Licencja spdlog](https://github.com/gabime/spdlog/blob/v1.17.0/LICENSE) |
 | `fmt/12.1.0` | `MIT` z wyjątkiem dla osadzonego kodu wynikowego | Zależność przechodnia spdlog, dostępna także jako osobny cel CMake. Wyjątek obejmuje fragmenty osadzone podczas kompilacji własnego kodu. Przy dystrybucji samej biblioteki lub jej źródeł stosować warunki licencji pakietu. [Licencja fmt 12.1.0](https://github.com/fmtlib/fmt/blob/12.1.0/LICENSE) |
-| `magic_enum/0.9.8`, `0.9.7` w dodatkowym cache obrazu CI | `MIT` | Kod z nagłówków używany m.in. do zamiany wartości `enum` na nazwy. Zachować notę i treść licencji także przy dystrybucji binariów zawierających ten kod. [Licencja 0.9.8](https://github.com/Neargye/magic_enum/blob/v0.9.8/LICENSE), [licencja 0.9.7](https://github.com/Neargye/magic_enum/blob/v0.9.7/LICENSE) |
+| `magic_enum/0.10.0`, `0.9.8` w dodatkowym cache obrazu CI | `MIT` | Kod z nagłówków używany m.in. do zamiany wartości `enum` na nazwy. Zachować notę i treść licencji także przy dystrybucji binariów zawierających ten kod. [Licencja 0.10.0](https://github.com/Neargye/magic_enum/blob/v0.10.0/LICENSE), [licencja 0.9.8](https://github.com/Neargye/magic_enum/blob/v0.9.8/LICENSE) |
 | `tomlplusplus/3.4.0` | `MIT` | Kod z nagłówków do wczytywania konfiguracji TOML. Zachować notę i treść licencji także przy dystrybucji binariów zawierających ten kod. [Licencja toml++](https://github.com/marzer/tomlplusplus/blob/v3.4.0/LICENSE) |
-| `libbacktrace/cci.20210118` | `BSD-3-Clause` | Zależność przechodnia backendu `boost_stacktrace_backtrace`. Jeśli kod biblioteki trafia do binariów danego profilu, dołączyć pełny tekst licencji z notami i wyłączeniem odpowiedzialności z pliku `licenses/LICENSE` użytego pakietu Conana. [Licencja libbacktrace](https://github.com/ianlancetaylor/libbacktrace/blob/master/LICENSE) |
+| `libbacktrace/cci.20210118` w dodatkowym cache obrazu CI | `BSD-3-Clause` | Zależność Boosta 1.91.0 z tego cache. Bieżąca budowa jej nie używa, bo `conanfile.py` wyłącza skompilowane biblioteki Boost.Stacktrace, więc nie trafia do artefaktów wydania. [Licencja libbacktrace](https://github.com/ianlancetaylor/libbacktrace/blob/master/LICENSE) |
 
 Linuksowy `xretractor` w sprawdzonej konfiguracji x86-64 korzysta z systemowych bibliotek glibc (`libc`, `libm`) i środowiska GCC (`libstdc++`, `libgcc_s`) jako bibliotek współdzielonych. Glibc jest głównie objęta `LGPL-2.1-or-later`. Sekcja 6 LGPL 2.1 opisuje warunki dystrybucji programów linkowanych z biblioteką, w tym wariant z wymienną biblioteką współdzieloną. Kod środowiska GCC objęty wyjątkiem ma warunki `GPL-3.0-or-later WITH GCC-exception-3.1`. Przy dołączaniu tych bibliotek do pakietu lub obrazu trzeba też spełnić warunki dystrybucji samych bibliotek. Na macOS odpowiednie funkcje POSIX zapewnia systemowy `libSystem`. [Pakiet glibc w Debianie i jego noty](https://packages.debian.org/trixie/libc6), [LGPL 2.1](https://spdx.org/licenses/LGPL-2.1-or-later.html), [wyjątek GCC](https://www.gnu.org/licenses/gcc-exception-3.1-faq.html)
 
@@ -86,10 +85,10 @@ Linuksowy `xretractor` w sprawdzonej konfiguracji x86-64 korzysta z systemowych 
 
 | Komponent | Licencja | Użycie i warunki dystrybucji |
 | --- | --- | --- |
-| `gtest/1.18.0`, `1.17.0` w dodatkowym cache obrazu CI | `BSD-3-Clause` | GoogleTest i GoogleMock służą do testów. Obowiązki BSD dotyczą dystrybucji zawierającej te komponenty, np. obrazu z pakietami w cache. [Licencja 1.18.0](https://github.com/google/googletest/blob/v1.18.0/LICENSE), [licencja 1.17.0](https://github.com/google/googletest/blob/v1.17.0/LICENSE) |
+| `gtest/1.18.0` | `BSD-3-Clause` | GoogleTest i GoogleMock służą do testów. Obowiązki BSD dotyczą dystrybucji zawierającej te komponenty, np. obrazu z pakietami w cache. [Licencja 1.18.0](https://github.com/google/googletest/blob/v1.18.0/LICENSE) |
 | `antlr4/4.13.1` | `BSD-3-Clause` dla ANTLR | Generator parserów. Przy dystrybucji `antlr-complete.jar` sprawdzić także licencje bibliotek dołączonych do JAR. [Licencja ANTLR 4.13.1](https://github.com/antlr/antlr4/blob/4.13.1/LICENSE.txt) |
 | `openjdk/21.0.1` | `GPL-2.0-only` z wyjątkami `Classpath-exception-2.0` i `OpenJDK-assembly-exception-1.0` w zakresie wskazanym przez OpenJDK | Java uruchamia generator ANTLR w trakcie budowy. Binarne CLI zawiera parsery skompilowane z C++ i korzysta z runtime C++ ANTLR. Przy dystrybucji samego JDK, także w obrazie, zachować jego pliki licencyjne i spełnić obowiązki GPL dotyczące udostępnienia odpowiadających źródeł. [Receptura OpenJDK](https://github.com/conan-io/conan-center-index/blob/master/recipes/openjdk/all/conanfile.py), [GPL 2.0 § 3](https://spdx.org/licenses/GPL-2.0-only.html) |
-| `b2/[>=5.2 <6]` w sprawdzonej recepturze Boost | `BSL-1.0` dla B2 | Buduje Boost. W sprawdzonych cache występują `5.4.2` i `5.5.3`. Przy dystrybucji B2 uwzględnić też noty składników z jego pakietu, np. nlohmann/json. [Receptura Boost](https://github.com/conan-io/conan-center-index/blob/master/recipes/boost/all/conanfile.py), [licencja B2](https://github.com/boostorg/build/blob/develop/LICENSE.txt) |
+| `b2/[>=5.2 <6]` w sprawdzonej recepturze Boost | `BSL-1.0` dla B2 | Buduje Boost. W sprawdzonych cache występują `5.4.2`, `5.5.3` i `5.6.2`. Przy dystrybucji B2 uwzględnić też noty składników z jego pakietu, np. nlohmann/json. [Receptura Boost](https://github.com/conan-io/conan-center-index/blob/master/recipes/boost/all/conanfile.py), [licencja B2](https://github.com/boostorg/build/blob/develop/LICENSE.txt) |
 | `cmake/[>=4.4.2]` | `BSD-3-Clause` dla CMake | Konfiguracja budowy i CPack. `4.4.2` to dolna granica receptury. Sprawdzony profil obrazu wydania korzysta z `4.5.1` jako narzędzia platformy. Przy dystrybucji samego narzędzia uwzględnić licencje bibliotek z danego pakietu CMake. [Licencje CMake](https://cmake.org/licensing/) |
 
 ## `tools/rql2svg`
