@@ -119,7 +119,7 @@ std::unique_ptr<metaData> makeMetaIndex(const bool declared,               //
     // Źródła deklarowane są tylko do odczytu - wstrzykiwany jest wariant inertny (pusta ścieżka = bez persystencji).
     return std::make_unique<rdb::metaData>(descriptor, "");
   }
-  if (inMemory && RDB_MEMORY_INDEX_IN_RAM) return std::make_unique<rdb::metaData>(descriptor, kInMemoryIndex);
+  if (inMemory) return std::make_unique<rdb::metaData>(descriptor, kInMemoryIndex);
 
   // Posiadanie pliku cienia danych (hasShadow) jest niezależne od posiadania metaindeksu: cień chroni
   // oryginalną zarejestrowaną zawartość danych, metaindeks rejestruje wartości null i przerwy w transmisji.

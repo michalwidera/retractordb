@@ -2,5 +2,5 @@
 add_test(
   NAME it_meta_bounded-run
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  COMMAND python3 verify.py $<BOOL:${RDB_MEMORY_INDEX_IN_RAM}>)
+  COMMAND python3 verify.py)
 set_tests_properties(it_meta_bounded-run PROPERTIES TIMEOUT 60)

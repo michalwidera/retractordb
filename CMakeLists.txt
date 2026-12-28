@@ -203,22 +203,11 @@ option(RDB_OPT_SIMPLIFY_EXPRESSIONS
 option(aggressive_expr_optimization
        "Aggressive field-expression rewrites (rule D: a*a -> a^2)" OFF)
 
-# Indeks NULL strumieni VOLATILE i STORAGE MEMORY tylko w pamieci, bez pliku
-# `.meta` (#711): bez otwarcia, zapisu i zamkniecia pliku przy kazdym rekordzie.
-# Domyslnie OFF, czyli plik powstaje jak dotad. Poza rodzina RDB_OPT_* i poza
-# `xretractor --build-info` z tego samego powodu co opcja wyzej.
-#
-# Opcja jest tymczasowa. Przy usuwaniu starego zachowania zostaje galaz ON, a
-# wszystkie miejsca wskazuje `git grep RDB_MEMORY_INDEX_IN_RAM`.
-option(RDB_MEMORY_INDEX_IN_RAM
-       "Keep the NULL index of in-memory streams in RAM, without a .meta file"
-       OFF)
-
 # Wejscie z procesu gospodarza (push ingest, #718): Engine::compile przyjmuje
 # liste strumieni, ktore zasila host, a silnik czyta je na poczatku slotu.
 # Domyslnie OFF: xretractor nie ma takiego wejscia, a kod slotu zostaje bez
 # zmian. Poza rodzina RDB_OPT_* i poza `xretractor --build-info` z tego samego
-# powodu co opcje wyzej.
+# powodu co opcja wyzej.
 #
 # Opcja jest tymczasowa. Przy jej usuwaniu zostaje galaz ON, a wszystkie miejsca
 # wskazuje `git grep RDB_HOST_INPUT`.
@@ -271,7 +260,6 @@ message(
 )
 message(STATUS "RDB_OPT_SIMPLIFY_EXPRESSIONS=${RDB_OPT_SIMPLIFY_EXPRESSIONS}")
 message(STATUS "RDB_BENCH_PROBE=${RDB_BENCH_PROBE}")
-message(STATUS "RDB_MEMORY_INDEX_IN_RAM=${RDB_MEMORY_INDEX_IN_RAM}")
 message(STATUS "RDB_HOST_INPUT=${RDB_HOST_INPUT}")
 
 # mold jest domyślnym linkerem (szybszy niż ld/lld), ale na platformach z
