@@ -15,7 +15,10 @@ namespace rdb {
 /// - [faccfs.generic-binary-file.4~1] obsługiwać zapis i odczyt od wskazanej pozycji w pliku dla operacji update/read,
 /// - [faccfs.generic-binary-file.5~1] ignorować parametr `nullBitset` przy zapisie i czyścić go przy odczycie,
 /// - [faccfs.generic-binary-file.6~1] zwracać przez `count()` liczbę rekordów wynikającą z rozmiaru pliku,
-/// - [faccfs.generic-binary-file.7~1] udostępniać niepolimorficzne przeciążenia bez parametru `nullBitset` przez `using FileInterface::write; using FileInterface::read;`.
+/// - [faccfs.generic-binary-file.7~1] udostępniać niepolimorficzne przeciążenia bez parametru `nullBitset` przez `using FileInterface::write; using FileInterface::read;`,
+/// - [faccfs.generic-binary-file.8~1] przy tworzeniu obiektu przycinać niepełny koniec istniejącego pliku do wielokrotności rozmiaru rekordu,
+/// - [faccfs.generic-binary-file.9~1] po nieudanym dopisaniu przycinać plik do pełnych rekordów; rozmiar pliku odczytywać dopiero po błędzie,
+/// - [faccfs.generic-binary-file.10~1] gdy urwanego końca pliku nie da się usunąć (po nieudanym dopisaniu albo przy tworzeniu obiektu), odrzucać dopisania i nadpisania z EIO aż do udanego purge; odczyt działa dalej.
 ///
 /// @note Klasa nie utrzymuje osobnych metadanych null ani dodatkowego mechanizmu trwałości poza samym zapisem do pliku.
 /// @note Purge przez `write(nullptr, ..., 0)` opróżnia plik (plik pozostaje, ma 0 bajtów).
@@ -27,6 +30,7 @@ struct genericBinaryFile : public FileInterface {
   const ssize_t recordSize_;
   int percounter_;
   bool followFinalLink_;
+  bool writeBlocked_{false};  ///< w pliku zostal urwany rekord, ktorego nie dalo sie usunac
 
  public:
   /// @param followFinalLink plik danych spod REF wolajacego moze byc dowiazaniem (#374, storageFile.hpp)

@@ -62,6 +62,9 @@ case "$host/$arch" in
   Darwin/arm64) backend=${backend:-mps} ;;
   *) fail "unsupported host: $host/$arch (Linux x86_64/aarch64 or macOS arm64 required)" ;;
 esac
+# Na macOS tablica zostaje pusta, wiec nizej rozwija sie przez ${tab[@]+"${tab[@]}"}.
+# Bash 3.2 (domyslny na macOS) pod set -u czyta pusta tablice jak zmienna niezdefiniowana
+# i skrypt gasl tam przed instalacja torch: `torch_args[@]: unbound variable`.
 torch_args=()
 case "$host/$backend" in
   Linux/cpu)
@@ -126,7 +129,7 @@ PY
 
 pip_args=(--disable-pip-version-check --quiet)
 "$python" -m pip install "${pip_args[@]}" "${RDB_NOTEBOOK_PACKAGES[@]}"
-"$python" -m pip install "${pip_args[@]}" "${torch_args[@]}" "torch==$torch_version"
+"$python" -m pip install "${pip_args[@]}" ${torch_args[@]+"${torch_args[@]}"} "torch==$torch_version"
 if [[ $profile == user ]]; then
   "$python" -m pip install "${pip_args[@]}" "jupyterlab==$RDB_NOTEBOOK_LAB"
 fi

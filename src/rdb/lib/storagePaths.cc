@@ -40,7 +40,7 @@ std::string descriptorRef(const Descriptor &descriptor) {
 }
 
 Result<StoragePaths> StoragePaths::make(const std::string_view qryID, const std::string_view fileName,
-                                        const std::string_view storageParam) {
+                                        const std::string_view storageParam, const int archive) {
   // Odmowa PRZED zbudowaniem obiektu: storage, ktory tego nie przejdzie, nigdy nie powstaje, wiec
   // jego destruktor sie nie wykona - a to on kasuje pliki magazynu disposable. Zla konfiguracja
   // nie moze niczego usunac, i nie usuwa.
@@ -48,6 +48,7 @@ Result<StoragePaths> StoragePaths::make(const std::string_view qryID, const std:
   if (fileName.empty()) return fail(Errc::Config, "storage: fileName must not be empty");
 
   StoragePaths paths;
+  paths.archive_        = archive;
   paths.descriptorFile_ = std::string(qryID) + ".desc";
   paths.setStorageFile(std::string(fileName));
 
@@ -87,13 +88,14 @@ Result<StoragePaths> StoragePaths::make(const std::string_view qryID, const std:
 
   paths.storageDir_     = dirName;
   paths.descriptorFile_ = std::filesystem::path(storageParam) / std::filesystem::path(paths.descriptorFile_);
-  paths.setStorageFile(std::filesystem::path(storageParam) / std::filesystem::path(paths.storageFile_));
+  paths.setStorageFile(std::filesystem::path(storageParam) / std::filesystem::path(paths.liveFile_));
   return paths;
 }
 
 void StoragePaths::setStorageFile(std::string file) {
-  storageFile_   = std::move(file);
-  metaIndexFile_ = storageFile_ + ".meta";
+  liveFile_      = std::move(file);
+  storageFile_   = liveFile_.empty() ? std::string{} : storedName(liveFile_, archive_);
+  metaIndexFile_ = storedName(liveFile_ + ".meta", archive_);
 }
 
 // Czym REF jest: sciezka pliku danych, rozwiazywana wzgledem katalogu roboczego procesu, nie

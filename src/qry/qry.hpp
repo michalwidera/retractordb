@@ -82,6 +82,7 @@ const char *toString(selectResult result);
 /// - [qry.qry.18~2] w select w trybie gnuplot liniowym dopisywać do okna każdy odebrany element, a kadr wypisywać raz po każdym opróżnieniu kolejki lokalnej oraz w trakcie opróżniania, gdy od poprzedniego kadru minęło kGnuplotMaxFrameInterval, tak aby klient wolniejszy od strumienia łączył zaległe elementy w jeden kadr z najnowszym stanem zamiast tracić subskrypcję, a ciągły napływ elementów nie wstrzymywał kadrów.
 ///   Kontrola strukturalna: kadr wymuszony czasem wymaga elementów naplywajacych stale szybciej, niz petla je zdejmuje, czego nie da sie wywolac deterministycznie; it_xqry_gnuplot_coalesce sprawdza laczenie kadrow.
 /// - [qry.qry.19~1] w select po ciszy strumienia dłuższej niż limit, która nastąpiła po co najmniej jednym elemencie, pytać serwer komendą hello: brak odpowiedzi world dawać serverNoResponse, odpowiedź world przy braku nazwy kolejki odpowiedzi tego klienta dawać clientDropped (serwer wypisał klienta za powolny odbiór), a odpowiedź world przy istniejącej kolejce dawać streamSilent; w jsonCommand ciszę dłuższą niż idle timeout przy wypisanym kliencie zgłaszać kodem client_dropped zamiast idle_timeout.
+/// - [qry.qry.20~1] przez kill zatrzymywać serwer i zwracać ok wyłącznie po odpowiedzi bez error.response, a w przeciwnym razie serverNoResponse; w select z opcją kill, po wyrenderowaniu zamówionych elementów, zwracać wynik kill, a ok także wtedy, gdy obiektów IPC serwera nie ma przed wysłaniem polecenia albo po upływie czasu na odpowiedź.
 class qry {
   int elemLimitCnt{0};
   int serverNoDataTimeoutMs_{kDefaultServerNoDataTimeoutMs};
@@ -96,6 +97,9 @@ class qry {
 
   /// Werdykt ciszy strumienia (#659, kierunek B): czy serwer zyje i czy ten klient jest wciaz zapisany.
   selectResult silenceVerdict();
+
+  /// `kill` po wyczerpaniu limitu elementow w select: serwer, ktorego juz nie ma, daje ok.
+  selectResult killAfterLimit();
 
   /// Odpowiedz serwera na 'vars', pusta dla instancji bezczynnej (wartosc, jak w dir()), albo werdykt.
   std::expected<std::optional<boost::property_tree::ptree>, selectResult> varsNode();
@@ -127,6 +131,8 @@ class qry {
   std::expected<std::string, selectResult> dir();
   std::expected<std::string, selectResult> dirYaml();
   int hello();
+  /// Zatrzymanie serwera: ok albo serverNoResponse, gdy serwer go nie potwierdzil.
+  selectResult kill();
   /// Wydruk detalu strumienia albo werdykt. Pusty wydruk nie odrozniał nieznanej nazwy od
   /// milczacego serwera i od instancji bez planu - wszystkie trzy konczyly sie tym samym
   /// kodem wyjscia i bez slowa na stderr, mimo ze kazdy z nich to inna naprawa.

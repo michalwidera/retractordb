@@ -1,11 +1,10 @@
 """#696: odczyt indeksu i przerwanie po otwarciu nie mogą zgubić ostatniego segmentu."""
-# covers: metadata.meta-data.5~2, metaindexstore.meta-index-store.6~1
+# covers: metadata.meta-data.5~2, metaindexstore.meta-index-store.6~2
 import os
 from pathlib import Path
 import re
 import shutil
 import signal
-import struct
 import subprocess
 import tempfile
 import time
@@ -54,9 +53,16 @@ def interrupt_reader(root):
     assert meta.read_bytes() == before
 
 
+def one_null_index(index):
+    # Indeks sesji z jednym rekordem NULL: zerowy nagłówek zarezerwowany i jeden wpis, taki jak
+    # ostatni wpis `index` (tam też jeden NULL).
+    return bytes(8) + index[-18:]
+
+
 def interrupt_engine(root):
-    # ROTATION zachowuje istniejący wynik. Hak zatrzymuje silnik po otwarciu magazynów
-    # i przed pierwszym zapisem, więc żaden nowy rekord nie może zamaskować ubytku.
+    # ROTATION oddaje zastany wynik do archiwum, a nowa sesja zaczyna od pustego (#707). Hak zatrzymuje
+    # silnik po otwarciu magazynów i przed pierwszym zapisem, więc żaden nowy rekord nie może
+    # zamaskować ubytku.
     (root / "q.rql").write_text("ROTATION 'counter'\n" + PLAN)
     before = (root / "out.meta").read_bytes()
     cmd = ["xretractor", "q.rql", "-r", "-k", "-f", "-m", "2"]
@@ -70,16 +76,14 @@ def interrupt_engine(root):
         finally:
             engine.kill()
             engine.wait()
-    after = (root / "out.meta").read_bytes()
-    # Ponowny start tej samej instancji sprząta jej IPC po SIGKILL i dopisuje kolejny NULL.
+    assert engine.returncode == -signal.SIGKILL
+    assert (root / "out.meta.old0").read_bytes() == before, "start silnika zmienił zastany .meta"
+    # Ponowny start tej samej instancji sprząta jej IPC po SIGKILL i zapisuje jeden NULL.
     (root / "v.txt").write_text("4\n")
     subprocess.run(cmd, cwd=root, check=True)
-    assert engine.returncode == -signal.SIGKILL and after == before, "start silnika zmienił .meta"
-    archive, = root.glob("out.meta.old*")
-    # Ostatni wpis kończą dwa size_t (licznik i liczba pól) oraz bajt wzorca NULL.
-    expected = bytearray(before)
-    struct.pack_into("N", expected, -2 * struct.calcsize("N") - 1, 2)
-    assert archive.read_bytes() == expected, "wznowienie powinno wydłużyć ostatni segment"
+    assert (root / "out.meta.old0").read_bytes() == before, "kolejna sesja zmieniła archiwum"
+    # Numery: 0 - zastane pliki, 1 - sesja zabita przed pierwszym rekordem, 2 - bieżąca.
+    assert (root / "out.meta.old2").read_bytes() == one_null_index(before), "indeks nowej sesji nie jest jej własny"
 
 
 def xtrdb(root, *commands):
@@ -106,17 +110,16 @@ def torn_tail(root):
 
 
 def torn_tail_engine(root):
-    # Ta sama resztka przy wznowieniu zapisu przez silnik; wynik jak dla indeksu bez resztki.
+    # Ta sama resztka przed startem silnika: nie zatrzymuje go i nie przechodzi do indeksu nowej sesji.
     (root / "q.rql").write_text("ROTATION 'counter'\n" + PLAN)
     (root / "v.txt").write_text("4\n")
     meta = root / "out.meta"
-    expected = bytearray(meta.read_bytes())
-    expected[:8] = bytes(8)  # przepisany plik dostaje zerowy nagłówek zarezerwowany
-    struct.pack_into("N", expected, -2 * struct.calcsize("N") - 1, 2)
-    meta.write_bytes(meta.read_bytes() + b"\0\1\0")
+    intact = meta.read_bytes()
+    torn = intact + b"\0\1\0"
+    meta.write_bytes(torn)
     subprocess.run(["xretractor", "q.rql", "-r", "-k", "-f", "-m", "2"], cwd=root, check=True)
-    archive, = root.glob("out.meta.old*")
-    assert archive.read_bytes() == expected, "wznowienie nie usunęło niepełnej końcówki"
+    assert (root / "out.meta.old0").read_bytes() == torn, "archiwizacja zmieniła zastany .meta"
+    assert (root / "out.meta.old1").read_bytes() == one_null_index(intact), "nowa sesja przejęła zastany indeks"
 
 
 with tempfile.TemporaryDirectory(dir=".") as scratch:

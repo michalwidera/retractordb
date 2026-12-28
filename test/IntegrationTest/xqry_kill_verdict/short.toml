@@ -1,0 +1,3 @@
+# Termin odpowiedzi serwera: 100 prob po 10 ms, czyli 1 s zamiast domyslnych 3 s.
+[ipc]
+client_response_max_fails = 100

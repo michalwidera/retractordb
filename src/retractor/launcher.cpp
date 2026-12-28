@@ -1036,7 +1036,11 @@ int main(int argc, char *argv[]) try {
 
   // Artefakty poprzedniego przebiegu znikaja ta sama droga co przy przeladowaniu planu
   // w locie (`xqry --reset`) - patrz dropStalePlanArtifacts w planSource.cpp.
-  dropStalePlanArtifacts(coreInstance);
+  if (const auto cleared = dropStalePlanArtifacts(coreInstance); !cleared) {
+    std::cerr << "xretractor: " << cleared.error().message() << '\n';
+    SPDLOG_ERROR("Refused: {}", cleared.error().message());
+    return system::errc::io_error;
+  }
 
   executorsm exec;
   const int result =

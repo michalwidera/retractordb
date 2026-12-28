@@ -22,7 +22,8 @@ namespace rdb {
 ///   bez retencji nie ograniczać liczby rekordów,
 /// - [faccmemory.memory-file.9~1] przy ustawionej retencji R odczyt i nadpisanie w miejscu rekordu spoza ostatnich R zapisów (starszego albo
 ///   jeszcze niezapisanego) odrzucać kodem ERANGE, nie sięgając do slotu zajętego przez inny rekord - tak jak magazyn
-///   dyskowy odrzuca rekord z usuniętego segmentu.
+///   dyskowy odrzuca rekord z usuniętego segmentu,
+/// - [faccmemory.memory-file.10~1] zwracać przez firstRetained() indeks najstarszego rekordu w buforze kołowym.
 ///
 /// @note Trwałość danych dotyczy wyłącznie czasu życia Memory Store (MemoryStore); klasa nie zapisuje stanu na dysk.
 /// @note Stan rekordów, nullBitset i licznik zapisów są współdzielone po nazwie strumienia między żywymi instancjami -
@@ -61,6 +62,7 @@ struct memoryFile : public FileInterface {
 
   auto name() -> std::string & override;
   [[nodiscard]] Result<size_t> count() override;
+  [[nodiscard]] size_t firstRetained() const override;
 
   /// Liczba kubełków w domyślnym Memory Store procesu. Tylko do testów jednostkowych - z zewnątrz nie ma innej drogi,
   /// żeby sprawdzić, że wymiana planu nie zostawia kubełków po strumieniach, których już nie ma.

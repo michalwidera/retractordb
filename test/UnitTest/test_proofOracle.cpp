@@ -24,6 +24,7 @@
 #include "retractor/lib/CRSMath.hpp"
 #include "retractor/lib/dataModel.hpp"
 #include "retractor/lib/executorsmState.hpp"
+#include "retractor/lib/processLimits.hpp"
 #include "retractor/lib/qTree.hpp"
 #include "retractor/lib/RQLParser.hpp"
 #include "SOperations.hpp"
@@ -2082,6 +2083,9 @@ int varTimingPlan(int o, int w, int d) {
 TEST(ProofOracle, var_timing_table) {
   constexpr int kPlans   = static_cast<int>(std::size(kVarTimingPlans));
   constexpr int kHorizon = 48;
+  // Plan ma 162 strumienie po ok. 2 deskryptory, a miekki limit na macOS to 256. xretractor podnosi go
+  // przy starcie, test tworzy dataModel wprost.
+  ASSERT_EQ(proclimits::raiseOpenFilesLimit().err, 0);
   std::filesystem::remove_all(kExecDir);
   std::filesystem::create_directories(kExecDir);
   {

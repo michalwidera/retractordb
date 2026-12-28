@@ -46,6 +46,8 @@ rdb::Result<std::unique_ptr<PersistentCounter>> PersistentCounter::create(std::s
 
 int PersistentCounter::getCount() const { return count_; }
 
+const std::string &PersistentCounter::filename() const { return persistentCounterFilename_; }
+
 // Brak pliku to pierwsze uzycie planu z :ROTATION - rotacja 0. Kazdy INNY stan pliku, ktorego
 // nie da sie odczytac w calosci jako nieujemnej liczby, nie daje numeru. Dawniej `infile >>
 // count_` na pustym pliku wpisywal 0 (od C++11 nieudany odczyt zeruje zmienna), wiec plik

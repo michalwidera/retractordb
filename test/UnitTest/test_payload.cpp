@@ -244,7 +244,7 @@ TEST(payload, operator_ostream_emits_null_for_null_field) {
 }
 
 TEST(payload, operator_ostream_mixed_null_and_value) {
-  // covers: payload.payload.8~1
+  // covers: payload.payload.8~3
   auto desc = rdb::Descriptor("a", 4, 1, rdb::INTEGER) +  //
               rdb::Descriptor("b", 4, 1, rdb::INTEGER);
   rdb::payload p(desc);
@@ -310,51 +310,12 @@ TEST(payload, operator_ostream_null_string_field) {
   EXPECT_EQ(out.str(), "{ name:null }");
 }
 
-TEST(payload, operator_istream_clears_null_flag_for_integer_field) {
-  // covers: payload.payload.8~1
-  auto desc = rdb::Descriptor("value", 4, 1, rdb::INTEGER);
-  rdb::payload p(desc);
-
-  p.setItem(0, std::nullopt);
-  EXPECT_FALSE(p.getItem(0).has_value());
-
-  std::stringstream in;
-  in << "value 123";
-  in >> p;
-
-  ASSERT_TRUE(p.getItem(0).has_value());
-  EXPECT_EQ(std::any_cast<int>(p.getItem(0).value()), 123);
-  EXPECT_EQ(p.getNullBitset(), std::vector<bool>({false}));
-}
-
-TEST(payload, operator_istream_clears_null_flag_for_string_field) {
-  // covers: payload.payload.8~1
-  auto desc = rdb::Descriptor("name", 1, 8, rdb::STRING);
-  rdb::payload p(desc);
-
-  p.setItem(0, std::nullopt);
-  EXPECT_FALSE(p.getItem(0).has_value());
-
-  std::stringstream in;
-  in << "name abc";
-  in >> p;
-
-  ASSERT_TRUE(p.getItem(0).has_value());
-  EXPECT_EQ(std::any_cast<std::string>(p.getItem(0).value()), "abc");
-  EXPECT_EQ(p.getNullBitset(), std::vector<bool>({false}));
-}
-
-TEST(payload, stream_operators_support_rational_fields) {
-  // covers: payload.payload.8~1
+TEST(payload, operator_ostream_rational_field) {
+  // covers: payload.payload.8~3
   auto desc = rdb::Descriptor("ratio", static_cast<int>(sizeof(boost::rational<int>)), 1, rdb::RATIONAL);
   rdb::payload p(desc);
 
-  std::stringstream in;
-  in << "ratio 3/4";
-  in >> p;
-
-  ASSERT_TRUE(p.getItem(0).has_value());
-  EXPECT_EQ(std::any_cast<boost::rational<int>>(p.getItem(0).value()), boost::rational<int>(3, 4));
+  p.setItem(0, boost::rational<int>(3, 4));
 
   std::stringstream out;
   out << rdb::singleLineFormat << p;
@@ -557,6 +518,29 @@ TEST(payload, rational_field_from_zeroed_record_reads_as_null) {
 
   EXPECT_FALSE(p.getItem(0).has_value());
   EXPECT_FALSE(p.getItemVT(0).has_value());
+}
+
+// Znacznik NULL jest jeden na pole, wiec uszkodzony element tablicy widac dopiero przy odczycie elementu. Do
+// 0.1.16 taki element konczyl proces asercja, a uszkodzony pierwszy dawal `null` za cala tablice (#707).
+TEST(payload, operator_ostream_prints_null_for_each_broken_rational_element) {
+  // covers: payload.payload.8~3
+  const auto printed = [](const std::vector<std::int32_t> &raw) {
+    rdb::payload p(rdb::Descriptor("r", 8, 3, rdb::RATIONAL) + rdb::Descriptor("k", 4, 1, rdb::INTEGER));
+    std::memcpy(p.span().data(), raw.data(), raw.size() * sizeof(std::int32_t));
+    std::ostringstream out;
+    out << rdb::singleLineFormat << p;
+    return out.str();
+  };
+
+  EXPECT_EQ(printed({1, 2, 3, 4, 5, 6, 7}), "{ r:1/2 3/4 5/6 k:7 }");
+  EXPECT_EQ(printed({1, 2, 3, 0, 5, 6, 7}), "{ r:1/2 null 5/6 k:7 }");
+  EXPECT_EQ(printed({1, 0, 3, 4, 5, -6, 7}), "{ r:null 3/4 null k:7 }");
+
+  rdb::payload whole(rdb::Descriptor("r", 8, 3, rdb::RATIONAL));
+  whole.setNullBitset({true});
+  std::ostringstream out;
+  out << rdb::singleLineFormat << whole;
+  EXPECT_EQ(out.str(), "{ r:null }") << "NULL calego pola to nadal jeden wpis";
 }
 
 // Mianownik niedodatni nie jest w formacie zapisu (patrz test wyzej: zapis normalizuje), wiec

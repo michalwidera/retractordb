@@ -70,6 +70,14 @@ def f32(x):
         return math.copysign(math.inf, x)
 
 
+def finite_or_null(x, t):
+    """Wynik `^` albo funkcji matematycznej w typie `t`; NaN i nieskonczonosc, takze po zwezeniu do FLOAT, to NULL."""
+    if not math.isfinite(x):
+        return NULLV
+    v = cast(V(DOUBLE, x), t)
+    return NULLV if v.type == FLOAT and not math.isfinite(v.val) else v
+
+
 def trunc_div(a, b):
     q = abs(a) // abs(b)
     return q if (a >= 0) == (b >= 0) else -q
@@ -241,7 +249,7 @@ def power(a, b):
         r = math.pow(cast(base, DOUBLE).val, cast(exponent, DOUBLE).val)
     except (ValueError, OverflowError):
         return NULLV
-    return cast(V(DOUBLE, r), t) if math.isfinite(r) else NULLV
+    return finite_or_null(r, t)
 
 
 def compare(op, a, b):
@@ -295,7 +303,7 @@ def call(name, arg):
         if arg.type == RATIONAL:
             return exact_rational(abs(arg.val))
         if arg.type in (FLOAT, DOUBLE):
-            return V(arg.type, abs(arg.val))
+            return finite_or_null(abs(arg.val), arg.type)
         raise EvalError("Function 'Abs' not defined for this operand")
     if fn in ("iszero", "isnonzero"):
         if arg.type == STRING:
@@ -313,9 +321,9 @@ def call(name, arg):
              "round": lambda d: math.copysign(math.floor(abs(d) + 0.5), d)}[fn]
         try:
             r = float(f(cast(arg, DOUBLE).val))
-        except ValueError:
-            r = math.nan
-        return cast(V(DOUBLE, r), arg.type)
+        except (ValueError, OverflowError):
+            return NULLV
+        return finite_or_null(r, arg.type)
     raise EvalError(f"funkcja {name} poza modelem wyroczni")
 
 

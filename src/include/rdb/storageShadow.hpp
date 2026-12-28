@@ -29,7 +29,9 @@ namespace rdb {
 ///   pozostawiać wywołującemu,
 /// - [storageshadow.storage-shadow.7~1] przy reset() (purge) czyscic glowny indeks i odrzucac cien,
 /// - [storageshadow.storage-shadow.8~1] przy rotacji archiwizowac glowny indeks i jego cien pod tym samym numerem co dane,
-/// - [storageshadow.storage-shadow.9~1] udostępniać ścieżkę pliku cienia indeksu (metaShadowFilePath()) na potrzeby porządkowania zasobów przez storage.
+/// - [storageshadow.storage-shadow.9~1] udostępniać ścieżkę pliku cienia indeksu (metaShadowFilePath()) na potrzeby porządkowania zasobów przez storage,
+/// - [storageshadow.storage-shadow.10~1] przy zamknięciu ponawiać nieudany zapis cienia indeksu, chyba że abandonFile() odłączyło go od pliku,
+/// - [storageshadow.storage-shadow.11~1] w trybie tylko do odczytu wczytywać główny indeks i jego cień bez tworzenia ani zmiany plików.
 /// @note mergeShadow() i discardShadow() działają wyłącznie na metadanych; wywołujący odpowiada za
 ///       skoordynowanie ich z operacjami na cieniu danych; klasa nie wywołuje merge()/discard() akcesora.
 /// @note Walidacja zakresu recordIndex w onRecordModified() odbywa się względem totalRecords() głównego indeksu.
@@ -40,7 +42,8 @@ class storageShadow : public metaData {
   /// @param metaFilePath path of the main meta index file; the shadow index file is `<metaFilePath>.shadow`
   ///
   /// Loads any existing shadow overrides from disk.
-  storageShadow(const Descriptor &descriptor, const std::string &metaFilePath);
+  storageShadow(const Descriptor &descriptor, const std::string &metaFilePath, bool readOnly = false);
+  ~storageShadow() override;
 
   /// @brief Record the modification as a shadow override instead of rewriting the main index.
   /// @return Errc::Logic if recordIndex >= totalRecords()
@@ -57,6 +60,9 @@ class storageShadow : public metaData {
 
   [[nodiscard]] Result<> rotate(int percounter, bool reopen = true) override;
 
+  /// @brief Odlacza od plikow glowny indeks i jego cien.
+  void abandonFile() override;
+
   /// @brief Merge all shadow overrides into the main index and clear the shadow.
   ///
   /// Applies each recorded override to the main index (in arrival order, so
@@ -70,7 +76,7 @@ class storageShadow : public metaData {
   void discardShadow();
 
   /// @brief Ścieżka pliku cienia indeksu metadanych odpowiadającego danemu plikowi indeksu.
-  /// @param metaIndexFile ścieżka głównego pliku indeksu metadanych (<storageFile>.meta)
+  /// @param metaIndexFile ścieżka głównego pliku indeksu metadanych (<storageFile>.meta albo jego archiwum)
   [[nodiscard]] static std::string metaShadowFilePath(std::string_view metaIndexFile);
 
  private:

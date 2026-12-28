@@ -8,6 +8,7 @@
 
 #include "rdb/faccbindev.hpp"
 #include "rdb/faccfs.hpp"
+#include "rdb/facchost.hpp"
 #include "rdb/faccmemory.hpp"
 #include "rdb/faccposix.hpp"
 #include "rdb/faccposixshd.hpp"
@@ -18,7 +19,8 @@
 namespace rdb {
 
 bool isDeclaredType(const std::string_view storageType) {
-  return (storageType == "BINFILE") || (storageType == "DEVICE") || (storageType == "TEXTSOURCE");
+  return (storageType == "BINFILE") || (storageType == "DEVICE") || (storageType == "TEXTSOURCE") ||
+         (RDB_HOST_INPUT && storageType == "HOST");
 }
 
 bool isWritableType(const std::string_view storageType) {
@@ -60,27 +62,32 @@ Result<std::unique_ptr<FileInterface>> makeAccessor(const std::string_view stora
                                                     const bool oneShot,                  //
                                                     const int percounter,                //
                                                     const bool followFinalLink,          //
-                                                    MemoryStore *memory) {
+                                                    MemoryStore *memory,                 //
+                                                    const int archive) {
   if (storageFile.empty()) return fail(Errc::Config, "storage: storage file path is empty - storage not properly configured");
   if (storageType.empty()) return fail(Errc::Config, "storage: storage type is empty - storage type not set");
+  if (archive >= 0 && (storageType == "MEMORY" || isDeclaredType(storageType)))
+    return fail(Errc::Config, fmt::format("storage: '{}' cannot be opened - a {} stream has no rotation archives",
+                                          archiveName(storageFile, archive), storageType));
 
   if (storageType == "DEFAULT") {
     return std::make_unique<rdb::groupFile<posixBinaryFileWithShadow>>(storageFile, descriptor, descriptor.retention(),
-                                                                       percounter, followFinalLink);
+                                                                       percounter, followFinalLink, archive);
   }
   if (storageType == "DIRECT") {
     return std::make_unique<rdb::groupFile<posixBinaryFile>>(storageFile, descriptor, descriptor.retention(), percounter,
-                                                             followFinalLink);
+                                                             followFinalLink, archive);
   }
   if (storageType == "MEMORY") {
     return std::make_unique<rdb::memoryFile>(storageFile, descriptor, descriptor.storagePolicy(),
                                              memory != nullptr ? *memory : MemoryStore::processDefault());
   }
-  if (storageType == "POSIX") {
-    return std::make_unique<rdb::posixBinaryFile>(storageFile, descriptor, percounter, followFinalLink);
+  // Archiwum GENERIC to ten sam ciag rekordow co POSIX, a posixBinaryFile umie otworzyc je tylko do odczytu.
+  if (storageType == "POSIX" || (storageType == "GENERIC" && archive >= 0)) {
+    return std::make_unique<rdb::posixBinaryFile>(storageFile, descriptor, percounter, followFinalLink, archive);
   }
   if (storageType == "POSIXSHD") {
-    return std::make_unique<rdb::posixBinaryFileWithShadow>(storageFile, descriptor, percounter, followFinalLink);
+    return std::make_unique<rdb::posixBinaryFileWithShadow>(storageFile, descriptor, percounter, followFinalLink, archive);
   }
   if (storageType == "GENERIC") {
     return std::make_unique<rdb::genericBinaryFile>(storageFile, descriptor, percounter, followFinalLink);
@@ -91,6 +98,7 @@ Result<std::unique_ptr<FileInterface>> makeAccessor(const std::string_view stora
   if (storageType == "TEXTSOURCE") {
     return std::make_unique<rdb::textSourceRO>(storageFile, descriptor, !oneShot);
   }
+  if (RDB_HOST_INPUT && storageType == "HOST") return std::make_unique<rdb::hostQueueRO>(storageFile, descriptor);
   // Jedyna sciezka w tej fabryce osiagalna DOWOLNYM poprawnym wywolaniem API: typ magazynu
   // bierze sie z pola TYPE deskryptora albo wprost od wolajacego (argument storage_type
   // wiazania Pythona), wiec literowka w nim trafiala tu prosto w std::exit. Zadna straz w
@@ -101,23 +109,26 @@ Result<std::unique_ptr<FileInterface>> makeAccessor(const std::string_view stora
                           storageType));
 }
 
-std::unique_ptr<metaData> makeMetaIndex(const bool declared,           //
-                                        const bool hasShadow,          //
-                                        const Descriptor &descriptor,  //
-                                        const std::string &metaIndexFile) {
+std::unique_ptr<metaData> makeMetaIndex(const bool declared,               //
+                                        const bool hasShadow,              //
+                                        const Descriptor &descriptor,      //
+                                        const std::string &metaIndexFile,  //
+                                        const bool readOnly,               //
+                                        const bool inMemory) {
   if (declared) {
     // Źródła deklarowane są tylko do odczytu - wstrzykiwany jest wariant inertny (pusta ścieżka = bez persystencji).
     return std::make_unique<rdb::metaData>(descriptor, "");
   }
+  if (inMemory && RDB_MEMORY_INDEX_IN_RAM) return std::make_unique<rdb::metaData>(descriptor, kInMemoryIndex);
 
   // Posiadanie pliku cienia danych (hasShadow) jest niezależne od posiadania metaindeksu: cień chroni
   // oryginalną zarejestrowaną zawartość danych, metaindeks rejestruje wartości null i przerwy w transmisji.
   // Magazyny z cieniem danych dostają storageShadow (aktualizacje → cień indeksu .meta.shadow); pozostałe -
   // bazowy metaData.
   if (hasShadow) {
-    return std::make_unique<rdb::storageShadow>(descriptor, metaIndexFile);
+    return std::make_unique<rdb::storageShadow>(descriptor, metaIndexFile, readOnly);
   }
-  return std::make_unique<rdb::metaData>(descriptor, metaIndexFile);
+  return std::make_unique<rdb::metaData>(descriptor, metaIndexFile, readOnly);
 }
 
 }  // namespace rdb

@@ -34,7 +34,9 @@ for d in "$root"/build/Release-Ablation/*/; do
 done
 if ((${#dirs[@]} != 1)); then
   echo "ablation-floor: oczekiwany dokladnie jeden katalog all-off w build/Release-Ablation/, jest ${#dirs[@]}:" >&2
-  printf '  %s\n' "${dirs[@]}" >&2
+  # Pusta tablica rozwija sie przez ${tab[@]+"${tab[@]}"}: bash 3.2 (macOS) pod set -u konczyl tu
+  # bledem `dirs[@]: unbound variable`, z kodem 1 zamiast 2 i bez podpowiedzi z nastepnego wiersza.
+  printf '  %s\n' ${dirs[@]+"${dirs[@]}"} >&2
   ((${#dirs[@]})) || echo "  utworz go: scripts/buildrdb.sh release-ablation (interaktywny - zrobi to czlowiek)" >&2
   exit 2
 fi

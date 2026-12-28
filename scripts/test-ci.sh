@@ -359,6 +359,10 @@ docker exec "$container" mkdir -p "$work_dir"
 (cd "$repo_root" && git ls-files -co --exclude-standard -z \
     | tar --null --files-from - --ignore-failed-read --create --file -) \
     | docker exec --interactive "$container" tar --extract --file - --directory "$work_dir"
+# Checkout w CI ma repozytorium git. Bez niego claude_hooks-selftest pada, bo
+# pre-handoff.py pyta gita o zmienione pliki.
+docker exec --workdir "$work_dir" "$container" bash -c 'git init --quiet && git add --all &&
+    git -c user.name=test-ci -c user.email=test-ci@localhost commit --quiet --message "test-ci"'
 
 # ── Kroki wewnatrz kontenera ─────────────────────────────────────────────────
 #
@@ -604,9 +608,9 @@ case "$profile" in
         # `environment:` joba w config.yml - obowiazuje od pierwszego kroku.
         export ASAN_OPTIONS="log_path=$work_dir/build/sanitizer-logs/asan"
         export UBSAN_OPTIONS="print_stacktrace=1"
-        # `ctest_args` joba: wykluczenia decyzja czlowieka (#652, it_packaging -
-        # limit czasu cpack na binariach ASan).
-        ctest_args="-E '^(it_slot_schedule-run|it_packaging)\$'"
+        # `ctest_args` joba: wykluczenie decyzja czlowieka (#652): cpack na
+        # binariach ASan przekracza limit czasu it_packaging.
+        ctest_args="-E '^it_packaging\$'"
         prep_env
         conan_install
         sanitize_build

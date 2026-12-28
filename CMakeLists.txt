@@ -203,6 +203,28 @@ option(RDB_OPT_SIMPLIFY_EXPRESSIONS
 option(aggressive_expr_optimization
        "Aggressive field-expression rewrites (rule D: a*a -> a^2)" OFF)
 
+# Indeks NULL strumieni VOLATILE i STORAGE MEMORY tylko w pamieci, bez pliku
+# `.meta` (#711): bez otwarcia, zapisu i zamkniecia pliku przy kazdym rekordzie.
+# Domyslnie OFF, czyli plik powstaje jak dotad. Poza rodzina RDB_OPT_* i poza
+# `xretractor --build-info` z tego samego powodu co opcja wyzej.
+#
+# Opcja jest tymczasowa. Przy usuwaniu starego zachowania zostaje galaz ON, a
+# wszystkie miejsca wskazuje `git grep RDB_MEMORY_INDEX_IN_RAM`.
+option(RDB_MEMORY_INDEX_IN_RAM
+       "Keep the NULL index of in-memory streams in RAM, without a .meta file"
+       OFF)
+
+# Wejscie z procesu gospodarza (push ingest, #718): Engine::compile przyjmuje
+# liste strumieni, ktore zasila host, a silnik czyta je na poczatku slotu.
+# Domyslnie OFF: xretractor nie ma takiego wejscia, a kod slotu zostaje bez
+# zmian. Poza rodzina RDB_OPT_* i poza `xretractor --build-info` z tego samego
+# powodu co opcje wyzej.
+#
+# Opcja jest tymczasowa. Przy jej usuwaniu zostaje galaz ON, a wszystkie miejsca
+# wskazuje `git grep RDB_HOST_INPUT`.
+option(RDB_HOST_INPUT
+       "Let the embedding process push records into declared streams" OFF)
+
 if(NOT RDB_OPT_SHARE_EQUIVALENT_SELECTS AND RDB_OPT_COMMUTATIVE_ADD)
   message(
     FATAL_ERROR
@@ -249,6 +271,8 @@ message(
 )
 message(STATUS "RDB_OPT_SIMPLIFY_EXPRESSIONS=${RDB_OPT_SIMPLIFY_EXPRESSIONS}")
 message(STATUS "RDB_BENCH_PROBE=${RDB_BENCH_PROBE}")
+message(STATUS "RDB_MEMORY_INDEX_IN_RAM=${RDB_MEMORY_INDEX_IN_RAM}")
+message(STATUS "RDB_HOST_INPUT=${RDB_HOST_INPUT}")
 
 # mold jest domyślnym linkerem (szybszy niż ld/lld), ale na platformach z
 # ograniczoną pamięcią (np. RPi) potrafi zgłaszać błędy alokacji przy
@@ -369,18 +393,41 @@ include(PlatformChecks)
 # Sanitizery: odpowiednik valgrinda tam, gdzie valgrinda nie ma (Apple Silicon).
 # Pusta wartosc = wylaczone, czyli dotychczasowe zachowanie na kazdej
 # platformie. Uzycie: scripts/buildrdb.sh debug -DRDB_SANITIZE=address,undefined
+#
+# `undefined` ma znaczyc to samo na kazdym kompilatorze (#258). Clang ma
+# float-cast-overflow - konwersje zmiennoprzecinkowa poza zakres typu
+# calkowitego - w grupie `undefined`. g++ jej tam nie ma, a jego
+# -fno-sanitize-recover=undefined tej kontroli nie obejmuje nawet po jawnym
+# wlaczeniu: trafienie wypisywalo `runtime error` i proces konczyl sie kodem 0.
+# Kontrola jest wiec dopisywana jawnie, do listy sanitizerow i do listy
+# zatrzymujacej przebieg. Gdzie grupa juz ja zawiera, dopisanie niczego nie
+# zmienia. Pilnuje tego test/SanitizerCanary, ktory czyta
+# RDB_SANITIZE_EFFECTIVE.
 set(RDB_SANITIZE
     ""
     CACHE
       STRING
-      "Lista sanitizerow dla -fsanitize= (np. address,undefined). Pusta = bez sanitizerow."
+      "Lista sanitizerow dla -fsanitize= (np. address,undefined). undefined dolacza float-cast-overflow. Pusta = bez sanitizerow."
 )
+set(RDB_SANITIZE_EFFECTIVE "")
 if(RDB_SANITIZE)
-  message(STATUS "RDB_SANITIZE=${RDB_SANITIZE}")
+  set(RDB_SANITIZE_EFFECTIVE "${RDB_SANITIZE}")
+  if(RDB_SANITIZE_EFFECTIVE MATCHES "(^|,)undefined(,|$)"
+     AND NOT RDB_SANITIZE_EFFECTIVE MATCHES "(^|,)float-cast-overflow(,|$)")
+    string(APPEND RDB_SANITIZE_EFFECTIVE ",float-cast-overflow")
+  endif()
+  set(_rdb_sanitize_fatal "undefined")
+  if(RDB_SANITIZE_EFFECTIVE MATCHES "(^|,)float-cast-overflow(,|$)")
+    string(APPEND _rdb_sanitize_fatal ",float-cast-overflow")
+  endif()
+  message(
+    STATUS
+      "RDB_SANITIZE=${RDB_SANITIZE} (-fsanitize=${RDB_SANITIZE_EFFECTIVE} -fno-sanitize-recover=${_rdb_sanitize_fatal})"
+  )
   add_compile_options(
-    -fsanitize=${RDB_SANITIZE} -fno-sanitize-recover=undefined
-    -fno-omit-frame-pointer -g)
-  add_link_options(-fsanitize=${RDB_SANITIZE})
+    -fsanitize=${RDB_SANITIZE_EFFECTIVE}
+    -fno-sanitize-recover=${_rdb_sanitize_fatal} -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=${RDB_SANITIZE_EFFECTIVE})
 
   # Python laduje modul przez dlopen, za pozno dla inicjalizacji runtime ASan.
   # Runtime trzeba zaladowac przed startem interpretera. Z GCC potrzebny jest

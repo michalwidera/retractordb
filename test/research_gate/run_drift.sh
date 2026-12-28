@@ -480,8 +480,10 @@ cat <<'EOF'
      obliczana, i wymaga kampanii na maszynie brzegowej.
 EOF
 echo " Dziennik: $JOURNAL"
+# `${UNCHECKED[*]-}`, nie `${UNCHECKED[*]}`: tablica zaczyna pusta, a bash 3.2 pod set -u
+# czyta pusta tablice jak zmienna niezdefiniowana (pilnuje tego test/rule_guards.py).
 if [[ "${#UNCHECKED[@]}" -gt 0 ]]; then
-  echo " NIESPRAWDZONE: ${UNCHECKED[*]}"
+  echo " NIESPRAWDZONE: ${UNCHECKED[*]-}"
 fi
 if [[ "$STRICT" -eq 1 && "${#UNCHECKED[@]}" -gt 0 ]]; then
   DRIFTED=1

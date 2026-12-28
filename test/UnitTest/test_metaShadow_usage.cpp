@@ -9,7 +9,9 @@
 #include "rdb/descriptor.hpp"
 #include "rdb/metaShadow.hpp"
 #include "rdbResult.hpp"
+#include "syscallWrap.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +20,36 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+
+// Dysk, na ktorym zostalo g_disk_room bajtow, jak w test_metaData.cpp (#700). Wartosc ujemna wylacza ograniczenie.
+static thread_local ssize_t g_disk_room = -1;
+
+static size_t takeDiskRoom(const size_t count) {
+  const size_t granted = std::min(count, static_cast<size_t>(g_disk_room));
+  g_disk_room -= static_cast<ssize_t>(granted);
+  if (granted == 0) errno = ENOSPC;
+  return granted;
+}
+
+extern "C" {
+ssize_t __real_write(int fd, const void *buf, size_t count);
+ssize_t __real_pwrite(int fd, const void *buf, size_t count, off_t offset);
+
+ssize_t __wrap_write(int fd, const void *buf, size_t count) {
+  if (g_disk_room < 0) return __real_write(fd, buf, count);
+  const size_t granted = takeDiskRoom(count);
+  return granted == 0 ? -1 : __real_write(fd, buf, granted);
+}
+
+ssize_t __wrap_pwrite(int fd, const void *buf, size_t count, off_t offset) {
+  if (g_disk_room < 0) return __real_pwrite(fd, buf, count, offset);
+  const size_t granted = takeDiskRoom(count);
+  return granted == 0 ? -1 : __real_pwrite(fd, buf, granted, offset);
+}
+}
+
+RDB_WRAP_SYSCALL(ssize_t, write, (int fd, const void *buf, size_t count), (fd, buf, count));
+RDB_WRAP_SYSCALL(ssize_t, pwrite, (int fd, const void *buf, size_t count, off_t offset), (fd, buf, count, offset));
 
 // ---------------------------------------------------------------------------
 // Konfiguracja: każdy test dostaje świeży plik meta i descriptor 3-polowy,
@@ -226,8 +258,52 @@ TEST_F(ShadowUsageFixture, load_uszkodzonego_cienia_zwraca_blad_io) {
   EXPECT_EQ(readBytes(), before) << "odmowa nie moze przepisac uszkodzonego cienia";
 }
 
+// ---------------------------------------------------------------------------
+// Nadpisanie urwane w polowie (#700): nastepne maja lezec na granicach wpisow, takze gdy resztke zastano przy
+// otwarciu. Wzorcem jest cien po tych samych nadpisaniach na dysku z wolnym miejscem.
+// ---------------------------------------------------------------------------
+TEST_F(ShadowUsageFixture, urwane_nadpisanie_nie_przesuwa_nastepnych) {
+  // covers: metashadow.meta-shadow.8~1
+  const size_t entry   = rdb::metaShadow::ShadowOverride{.recordIndex = 1, .nullBitset = allNull}.serialize().size();
+  const auto readBytes = [&] {
+    std::ifstream input(shadowFile, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+  };
+  const auto record = [&](const ssize_t room, const bool reopen) {
+    std::filesystem::remove(shadowFile);
+    {
+      rdb::metaShadow shadow(descriptor, file);
+      shadow.appendOverride(0, allNull);
+      g_disk_room = room;
+      shadow.appendOverride(1, allNull);
+      g_disk_room = -1;
+      if (!reopen) shadow.appendOverride(2, allPresent);
+    }
+    if (reopen) {
+      rdb::metaShadow shadow(descriptor, file);
+      shadow.load();
+      shadow.appendOverride(2, allPresent);
+    }
+    return readBytes();
+  };
+  const std::string complete = record(-1, false);
+  ASSERT_EQ(complete.size(), 3 * entry);
+  for (size_t room = 0; room < entry; ++room) {
+    SCOPED_TRACE(room);
+    EXPECT_EQ(record(static_cast<ssize_t>(room), false), complete) << "ta sama sesja uzupelnia brakujacy wpis";
+    const std::string withoutLost = complete.substr(0, entry) + complete.substr(2 * entry);
+    EXPECT_EQ(record(static_cast<ssize_t>(room), true), withoutLost) << "resztka zastana przy otwarciu znika";
+  }
+}
+
 /// @brief Ścieżka pliku cienia jest zgodna z konwencją używaną przez storageShadow::metaShadowFilePath().
 TEST(MetaShadowStaticTest, shadowFilePathFor_dopisuje_sufiks) {
   EXPECT_EQ(rdb::metaShadow::shadowFilePathFor("foo.meta"), "foo.meta.shadow");
   EXPECT_EQ(rdb::metaShadow::shadowFilePathFor(""), "");
+}
+
+TEST(MetaShadowStaticTest, cien_archiwum_nosi_nazwe_nadana_przez_rotacje) {
+  // covers: metashadow.meta-shadow.6~2
+  EXPECT_EQ(rdb::metaShadow::shadowFilePathFor("foo.meta.old12"), "foo.meta.shadow.old12");
+  EXPECT_EQ(rdb::metaShadow::shadowFilePathFor("foo.old1.meta"), "foo.old1.meta.shadow");
 }

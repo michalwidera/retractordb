@@ -24,7 +24,12 @@ namespace rdb {
 ///   kończy się ENOENT, zwracać 0, a pozostałe błędy odczytu rozmiaru zwracać jako Errc::IO,
 /// - [fainterface.file-interface.7~1] raportować przez hasShadow(), czy magazyn utrzymuje plik cienia danych (.shadow) dla operacji update;
 ///   na tej podstawie storage dobiera wariant indeksu metadanych null (storageShadow zamiast metaData),
-///   niezależnie od tego, czy magazyn w ogóle posiada indeks metadanych.
+///   niezależnie od tego, czy magazyn w ogóle posiada indeks metadanych,
+/// - [fainterface.file-interface.8~1] podawać przez firstRetained() indeks najstarszego rekordu, który magazyn jeszcze trzyma, bez wywołań
+///   systemowych; magazyn bez retencji trzyma wszystkie rekordy i zwraca 0,
+/// - [fainterface.file-interface.9~1] przez discard() usuwać pliki, które magazyn sam założył obok pliku danych (cień, segmenty
+///   retencji); po nim akcesor nadaje się tylko do zniszczenia. Domyślnie nie robić nic, bo pozostałe magazyny nie mają takich plików,
+///   a źródło deklarowane należy do operatora.
 ///
 /// Podstawowe operacje objęte kontraktem polimorficznym:
 /// 1. `read(data, nullBitset, position)` odczytuje rekord z magazynu i wypełnia `nullBitset`, jeśli implementacja wspiera metadane null.
@@ -135,12 +140,18 @@ struct FileInterface {
   /// @return true when updates go to a shadow file (see posixBinaryFileWithShadow)
   [[nodiscard]] virtual bool hasShadow() const { return false; }
 
+  /// @brief Indeks najstarszego zachowanego rekordu; rekordy o mniejszym indeksie usunela retencja.
+  [[nodiscard]] virtual size_t firstRetained() const { return 0; }
+
   /// @brief Czy sekwencyjne źródło wyczerpało wejście i nie ma już czego czytać.
   ///
   /// Dotyczy wyłącznie źródeł deklarowanych czytanych bez zawijania (ONESHOT): po końcu wejścia
   /// zwracają one rekordy all-null, a bez tego pytania nie da się ich odróżnić od danych. Magazyny
   /// zapisywalne nigdy się nie wyczerpują, stąd domyślne false.
   [[nodiscard]] virtual bool exhausted() const { return false; }
+
+  /// @brief Porzuca magazyn jednorazowy: usuwa pliki, których nazwy zna tylko akcesor. Wołać tuż przed zniszczeniem.
+  virtual void discard() {}
 
   virtual ~FileInterface() = default;
 };

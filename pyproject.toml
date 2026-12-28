@@ -53,6 +53,10 @@ cmake.define.RDB_PYTHON = "ON"
 # Binarka rql2svg (PyInstaller) nie wchodzi do kola, a przy ON konfiguracja
 # wymaga PyInstallera, ktorego obraz kol nie ma (tools/rql2svg/CMakeLists.txt).
 cmake.define.RDB_RQL2SVG = "OFF"
+# Rekordy z Pythona (Engine.push, #718). Kolo nie zawiera xretractora, wiec powody
+# trzymania tej opcji na OFF w domyslnym buildzie go nie dotycza. Ta sama wartosc
+# stoi w docker/wheel/smoke.sh i scripts/check-python.sh.
+cmake.define.RDB_HOST_INPUT = "ON"
 # Z calego drzewa tylko modul i jego zaleznosci; install(... COMPONENT python)
 # w src/python/CMakeLists.txt kladzie _core obok plikow pakietu.
 build.targets = ["_core"]

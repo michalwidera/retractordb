@@ -23,7 +23,8 @@ server_wait_exit
 [ -n "$SEG" ] || { echo "zywa instancja przestrzeni $NAME nie ma segmentu magistrali w /dev/shm"; exit 1; }
 [ ! -e "/dev/shm/$SEG" ] || { echo "segment $SEG przezyl ostatnia instancje - podmiana niemozliwa"; exit 1; }
 
-trap 'rc=$?; rm -f "/dev/shm/$SEG"; (exit $rc); server_cleanup' EXIT INT TERM
+# Bez `set +e` niezerowy kod testu przerywa pulapke przed server_cleanup i serwer zostaje.
+trap 'rc=$?; set +e; rm -f "/dev/shm/$SEG"; (exit $rc); server_cleanup' EXIT INT TERM
 printf 'not a bus segment' > "/dev/shm/$SEG"
 chmod 0644 "/dev/shm/$SEG"
 

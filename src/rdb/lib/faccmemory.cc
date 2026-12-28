@@ -2,7 +2,7 @@
 
 #include <spdlog/spdlog.h>
 
-#include <algorithm>  // for std::copy
+#include <algorithm>
 #include <cerrno>
 #include <limits>
 #include <ranges>
@@ -172,6 +172,10 @@ ssize_t memoryFile::read(uint8_t *ptrData, std::vector<bool> &nullBitset, const 
 Result<size_t> memoryFile::count() {
   assertBucketMatches(bucket_, store_, filename_);
   return bucket_->writeCount;
+}
+
+size_t memoryFile::firstRetained() const {
+  return retentionSize_ == no_retention ? 0 : bucket_->writeCount - std::min(bucket_->writeCount, retentionSize_);
 }
 
 size_t memoryFile::bucketCountForUnitTest() { return MemoryStore::processDefault().size(); }

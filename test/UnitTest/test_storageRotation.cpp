@@ -307,6 +307,49 @@ TEST_F(StorageRotationTest, inaccessible_metadata_path_is_logged_without_throwin
   EXPECT_NE(log.text().find(std::strerror(ELOOP)), std::string::npos);
 }
 
+// Rodzina plikow jednego strumienia: kazda nazwa zmieniona, a katalog utrwalony raz, po ostatniej zmianie.
+TEST_F(StorageRotationTest, file_set_is_archived_with_one_directory_sync) {
+  // covers: storagerotation.archive-name.1~1, storagerotation.archive-storage-files.1~1
+  const std::vector<std::string> files{(root / "s").string(), (root / "s.meta").string(), (root / "s_segment_0").string()};
+  for (const auto &file : files)
+    std::ofstream(file) << file;
+
+  recording        = true;
+  const auto moved = rdb::archiveStorageFiles(files, 12);
+  recording        = false;
+
+  ASSERT_RDB_OK(moved);
+  for (const auto &file : files) {
+    EXPECT_FALSE(std::filesystem::exists(file)) << file;
+    EXPECT_TRUE(std::filesystem::exists(file + ".old12")) << file;
+    EXPECT_EQ(rdb::archiveName(file, 12), file + ".old12");
+  }
+  ASSERT_GE(calls.size(), 4U);
+  EXPECT_EQ(std::ranges::count(calls, "rename", &std::pair<std::string, std::string>::first), 3);
+  EXPECT_EQ(std::ranges::count(calls, "fsync", &std::pair<std::string, std::string>::first), 1);
+  EXPECT_TRUE(std::ranges::all_of(calls.begin(), calls.begin() + 3, [](const auto &call) { return call.first == "rename"; }));
+}
+
+// Dane w archiwum bez indeksu na miejscu (albo odwrotnie) to stan gorszy niz brak archiwum.
+TEST_F(StorageRotationTest, failed_file_set_restores_names_already_changed) {
+  // covers: storagerotation.archive-storage-files.2~1
+  const std::vector<std::string> files{(root / "s").string(), (root / "s.shadow").string(), (root / "s.meta").string()};
+  for (const auto &file : files)
+    std::ofstream(file) << file;
+
+  recording        = true;
+  failure          = Failure::Rename;
+  failurePath      = files.back();
+  const auto moved = rdb::archiveStorageFiles(files, 3);
+  recording        = false;
+
+  EXPECT_RDB_ERROR(moved, rdb::Errc::IO, "cannot archive '" + files.back() + ".old3'");
+  for (const auto &file : files) {
+    EXPECT_TRUE(std::filesystem::exists(file)) << file;
+    EXPECT_FALSE(std::filesystem::exists(file + ".old3")) << file;
+  }
+}
+
 TEST_F(StorageRotationTest, real_rename_failure_keeps_original_file) {
   const auto path    = source();
   const auto archive = path + ".old7";
@@ -392,3 +435,22 @@ INSTANTIATE_TEST_SUITE_P(AllBackends, RotationPathsTest,
                                                               Failure::Close)));
 
 }  // namespace
+
+TEST(archiveNames, only_a_name_given_by_the_rotation_is_an_archive) {
+  // covers: storagerotation.stored-name.1~1, storagerotation.parse-archive-name.1~1
+  EXPECT_EQ(rdb::storedName("g", 0), "g.old0");
+  EXPECT_EQ(rdb::storedName("g", rdb::kLiveFile), "g");
+
+  for (const auto &[name, file, number] : std::vector<std::tuple<std::string, std::string, int>>{
+           {"g.old0", "g", 0}, {"dir/g.meta.old12", "dir/g.meta", 12}, {"g.old1.old2", "g.old1", 2}}) {
+    SCOPED_TRACE(name);
+    const auto archived = rdb::parseArchiveName(name);
+    ASSERT_TRUE(archived.has_value());
+    EXPECT_EQ(archived->file, file);
+    EXPECT_EQ(archived->number, number);
+    EXPECT_EQ(rdb::archiveName(archived->file, archived->number), name);
+  }
+  for (const auto *name : {"g", "g.old", "x.older", "g.old1.meta", "g.old-1", "g.old+1", "g.old007", "g.old1x", ".old1",
+                           "g.old99999999999999999999", ""})
+    EXPECT_FALSE(rdb::parseArchiveName(name).has_value()) << name;
+}

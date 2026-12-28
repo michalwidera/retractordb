@@ -220,7 +220,7 @@ TEST(RequirementContracts, ipc_names_preserve_legacy_names_and_bound_the_instanc
 }
 
 TEST(RequirementContracts, meta_store_cache_mutations_refusal_and_abandon) {
-  // covers: metaindexstore.meta-index-store.1~1, metaindexstore.meta-index-store.2~1, metaindexstore.meta-index-store.3~1
+  // covers: metaindexstore.meta-index-store.1~1, metaindexstore.meta-index-store.2~2, metaindexstore.meta-index-store.3~1
   // covers: metaindexstore.meta-index-store.4~1, metaindexstore.meta-index-store.5~1
   namespace fs           = std::filesystem;
   const std::string file = "contracts_index.meta";
@@ -266,6 +266,7 @@ TEST(RequirementContracts, meta_store_cache_mutations_refusal_and_abandon) {
 
 TEST(RequirementContracts, writable_backends_clear_null_metadata_except_memory) {
   // covers: fainterface.file-interface.1~1, fainterface.file-interface.3~1, fainterface.file-interface.4~1
+  // covers: fainterface.file-interface.8~1
   rdb::Descriptor descriptor("a", 1, 1, rdb::BYTE);
   for (const char *type : {"GENERIC", "POSIX", "POSIXSHD", "DIRECT", "DEFAULT", "MEMORY"}) {
     SCOPED_TRACE(type);
@@ -278,6 +279,7 @@ TEST(RequirementContracts, writable_backends_clear_null_metadata_except_memory) 
     ASSERT_EQ(backend->read(&loaded, nulls, 0), EXIT_SUCCESS);
     EXPECT_EQ(loaded, value);
     EXPECT_EQ(nulls, std::string(type) == "MEMORY" ? std::vector<bool>{true} : std::vector<bool>{});
+    EXPECT_EQ(backend->firstRetained(), 0U);
     backend.reset();
     std::filesystem::remove(file);
     std::filesystem::remove(file + ".shadow");
@@ -413,12 +415,18 @@ TEST(RequirementContracts, checked_arithmetic_bounds_and_reduced_rationals) {
 }
 
 TEST(RequirementContracts, query_helpers_identify_nodes_dependencies_and_reset_state) {
-  // covers: query.reduction-result-field.1~1, query.reduction-result-field.2~1, query.source-kind-keyword.1~1, query.query.2~1
-  // covers: query.query.3~1, query.query.4~1, query.query.6~1, query.query.8~1, query.query.10~1, query.operator-less.1~1
+  // covers: query.reduction-result-field.1~1, query.reduction-result-field.2~1, query.source-kind-keyword.1~2, query.query.2~1
+  // covers: query.query.3~1, query.query.4~1, query.query.6~1, query.query.8~1, query.query.10~1, query.operator-less.1~2
+  // covers: query.read-at-slot-start.1~1
   EXPECT_EQ(sourceKindKeyword(sourceKind::none), "");
   EXPECT_EQ(sourceKindKeyword(sourceKind::binFile), "BINFILE");
   EXPECT_EQ(sourceKindKeyword(sourceKind::textFile), "TEXTFILE");
   EXPECT_EQ(sourceKindKeyword(sourceKind::device), "DEVICE");
+  EXPECT_EQ(sourceKindKeyword(sourceKind::host), "HOST");
+  EXPECT_TRUE(readAtSlotStart(sourceKind::device));
+  EXPECT_EQ(readAtSlotStart(sourceKind::host), static_cast<bool>(RDB_HOST_INPUT));
+  for (const auto kind : {sourceKind::none, sourceKind::binFile, sourceKind::textFile})
+    EXPECT_FALSE(readAtSlotStart(kind));
   for (const auto type : {rdb::BYTE, rdb::INTEGER, rdb::UINT, rdb::RATIONAL})
     EXPECT_EQ(reductionResultField(type, 4), (std::pair{rdb::RATIONAL, static_cast<int>(sizeof(boost::rational<int>))}));
   for (const auto type : {rdb::FLOAT, rdb::DOUBLE, rdb::STRING})
@@ -459,8 +467,13 @@ TEST(RequirementContracts, query_helpers_identify_nodes_dependencies_and_reset_s
   EXPECT_FALSE(node.timeoutSeconds.has_value());
   node.id = ":STORAGE";
   EXPECT_TRUE(node.isCompilerDirective());
-  EXPECT_TRUE(query(1, "a") < query(2, "b"));
-  EXPECT_FALSE(query(2, "a") < query(2, "b"));
+  // Interwal rozstrzyga pierwszy, remis interwalu - nazwa, bajt po bajcie (#280).
+  EXPECT_TRUE(query(1, "b") < query(2, "a"));
+  EXPECT_FALSE(query(2, "a") < query(1, "b"));
+  EXPECT_TRUE(query(2, "a") < query(2, "b"));
+  EXPECT_FALSE(query(2, "b") < query(2, "a"));
+  EXPECT_FALSE(query(2, "a") < query(2, "a"));
+  EXPECT_TRUE(query(2, "STREAM_x") < query(2, "a"));
 }
 
 TEST(RequirementContracts, window_identity_compares_programs_or_slots) {
@@ -539,7 +552,7 @@ TEST(RequirementContracts, catalogue_fallback_values_and_process_snapshot) {
 }
 
 TEST(RequirementContracts, storage_descriptor_keeps_schema_and_source_or_output_configuration) {
-  // covers: query.query.5~1
+  // covers: query.query.5~2
   using item         = std::tuple<std::string, int, int, rdb::descFld>;
   const auto entries = [](const rdb::Descriptor &descriptor) {
     std::vector<item> result;
@@ -552,8 +565,10 @@ TEST(RequirementContracts, storage_descriptor_keeps_schema_and_source_or_output_
   node.lSchema.emplace_back(rdb::rField("a", 4, 2, rdb::INTEGER), std::list<token>{});
   node.lSchema.emplace_back(rdb::rField("s", 1, 7, rdb::STRING), std::list<token>{});
   const std::vector<item> schema{{"a", 4, 2, rdb::INTEGER}, {"s", 1, 7, rdb::STRING}};
-  for (const auto &[kind, type] : std::vector<std::pair<sourceKind, std::string>>{
-           {sourceKind::binFile, "BINFILE"}, {sourceKind::textFile, "TEXTSOURCE"}, {sourceKind::device, "DEVICE"}}) {
+  for (const auto &[kind, type] : std::vector<std::pair<sourceKind, std::string>>{{sourceKind::binFile, "BINFILE"},
+                                                                                  {sourceKind::textFile, "TEXTSOURCE"},
+                                                                                  {sourceKind::device, "DEVICE"},
+                                                                                  {sourceKind::host, "HOST"}}) {
     node.kind     = kind;
     auto expected = schema;
     expected.emplace_back("input.txt", 0, 0, rdb::REF);

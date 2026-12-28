@@ -26,6 +26,7 @@ struct CommandContext {
 /// - [xtrdb.command.error-reporting~1] wymagać od implementacji zgłaszania błędów magazynu komunikatem dla operatora bez kończenia procesu i bez pozostawiania w kontekście magazynu, którego nie udało się otworzyć.
 ///   Ograniczenie: naruszenie niezmiennika silnika nadal moze zakonczyc proces; kontrakt dotyczy odmow operacji.
 /// - [xtrdb.command.virtual-dtor~1] umożliwiać niszczenie implementacji przez wskaźnik na ICommand.
+/// - [xtrdb.command.refused-argument~1] przy brakującym albo błędnym argumencie wymagać od implementacji komunikatu na stdout, pominięcia reszty linii i pozostawienia rekordów, bufora i statusu bez zmian; argumenty pochodzą tylko z linii polecenia, z wyjątkiem schematu w open i kolejnych par w input, a odmowa open zamyka otwarty magazyn.
 class ICommand {
  public:
   virtual ~ICommand()                                                                  = default;

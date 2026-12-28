@@ -1,11 +1,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <unistd.h>
+
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -13,6 +17,7 @@
 #include "rdb/descriptor.hpp"
 #include "rdb/fagrp.hpp"
 #include "rdbResult.hpp"
+#include "syscallWrap.hpp"
 
 static rdb::Descriptor makeDesc(size_t size) { return {"f", static_cast<int>(size), 1, rdb::BYTE}; }
 
@@ -22,6 +27,20 @@ using BYTE = unsigned char;
 
 // Source under test:
 // src/rdb/lib/fagrp.cc
+
+// Licznik fsync(): jedno wywolanie to 4-5 ms w watku liczacym slot (#707).
+static thread_local int g_fsync_calls = 0;
+
+extern "C" {
+int __real_fsync(int fd);
+
+int __wrap_fsync(int fd) {
+  ++g_fsync_calls;
+  return __real_fsync(fd);
+}
+}
+
+RDB_WRAP_SYSCALL(int, fsync, (int fd), (fd));
 
 // --- Helpers ---
 
@@ -199,9 +218,37 @@ TEST_F(GroupFileTest, test_fagrp_segment_rotation) {
   GTEST_ASSERT_EQ(mapOfFiles[sandboxPath("test_file_segment_2")].fileContents, std::vector<BYTE>({5, 6}));
 }
 
+TEST_F(GroupFileTest, first_retained_follows_the_oldest_segment) {
+  // covers: fagrp.group-file.14~1
+  const auto retention = rdb::retention_t{2, 3};
+  {
+    rdb::groupFile<rdb::posixBinaryFile> group(filename, makeDesc(recsize), retention, -1);
+    for (size_t written = 0; written < 20; ++written) {
+      const size_t oldest = group.firstRetained();
+      EXPECT_EQ(oldest, written <= 6 ? 0 : (((written - 1) / 3) - 1) * 3) << written;
+      BYTE record = 0;
+      if (written > 0) {
+        EXPECT_EQ(group.read(&record, oldest), EXIT_SUCCESS);
+        EXPECT_EQ(record, oldest);
+      }
+      if (oldest > 0) {
+        EXPECT_EQ(group.read(&record, oldest - 1), ERANGE);
+      }
+      record = static_cast<BYTE>(written);
+      ASSERT_EQ(group.write(&record), EXIT_SUCCESS);
+    }
+  }
+  EXPECT_EQ(rdb::groupFile<rdb::posixBinaryFile>(filename, makeDesc(recsize), retention, -1).firstRetained(), 15U);
+
+  rdb::groupFile<rdb::posixBinaryFile> unlimited("no_retention", makeDesc(recsize), {}, -1);
+  const BYTE record = 1;
+  ASSERT_EQ(unlimited.write(&record), EXIT_SUCCESS);
+  EXPECT_EQ(unlimited.firstRetained(), 0U);
+}
+
 // Verify rotation removes shadow file for evicted segment as well.
 TEST_F(GroupFileTest, test_fagrp_segment_rotation_removes_shadow) {
-  // covers: faccposixshd.posix-binary-file-with-shadow.11~1
+  // covers: faccposixshd.posix-binary-file-with-shadow.11~2
   BYTE record;
 
   rdb::segments_t silos_count = 2;
@@ -282,7 +329,7 @@ TEST_F(GroupFileTest, test_fagrp_purge_no_retention) {
 // probowac rotacji skasowanego pliku (falszywy "Failed to rotate" w logu). Segmenty, ktore
 // retencje przetrwaly, dostaja przy koncu sesji zwykla rotacje do .old<N>.
 TEST_F(GroupFileTest, test_fagrp_retention_drop_is_not_a_rotation_failure) {
-  // covers: faccposix.posix-binary-file.7~1
+  // covers: faccposix.posix-binary-file.7~2
   LogCapture log;
   {
     auto gfa = std::make_unique<rdb::groupFile<>>(filename, makeDesc(recsize), rdb::retention_t{2, 2}, 3);
@@ -313,6 +360,101 @@ TEST_F(GroupFileTest, test_fagrp_purge_is_not_a_rotation_failure) {
   // archiwum widac tylko w logu.
   EXPECT_EQ(log.text().find("overwrote existing archive"), std::string::npos) << log.text();
   EXPECT_EQ(readFile(sandboxPath("test_file.old3")), std::vector<BYTE>({42}));
+}
+
+// Awaria miedzy zalozeniem nowego segmentu a usunieciem najstarszego zostawia na dysku segment ponad limit. Grupa
+// pomija go przy otwarciu, wiec purge i discard() go nie usuwaly: nowa grupa brala go za najnowszy, oddawala stare
+// rekordy, a zapisanych po purge nie widziala wcale (#707).
+template <typename Segment>
+void expectSkippedSegmentsRemoved(const std::string &name, const std::vector<std::string> &suffixes) {
+  const auto left = [] {
+    std::set<std::string> names;
+    for (const auto &entry : std::filesystem::directory_iterator("."))
+      names.insert(entry.path().filename().string());
+    return names;
+  };
+  const auto open = [&name](const int percounter) {
+    return std::make_unique<rdb::groupFile<Segment>>(name, makeDesc(sizeof(BYTE)), rdb::retention_t{2, 2}, percounter);
+  };
+  std::set<std::string> crashed, purged;
+  for (const auto &suffix : suffixes) {
+    for (const int index : {1, 3, 4, 5})  // 1 stoi za luka, 3 jest ponad limitem
+      crashed.insert(name + "_segment_" + std::to_string(index) + suffix);
+    purged.insert(name + "_segment_0" + suffix);
+  }
+
+  for (const bool purge : {false, true}) {
+    SCOPED_TRACE(purge ? "purge" : "discard");
+    for (const auto &file : left())
+      std::filesystem::remove(file);
+    for (const auto &file : crashed)
+      std::ofstream(file) << (file.ends_with(".shadow") ? "" : "ab");
+    auto gfa = open(purge ? -1 : 3);
+    EXPECT_EQ(rdbtest::ok(gfa->count()), 12);
+    EXPECT_EQ(left(), crashed) << "samo otwarcie nie rusza pominietych segmentow";
+    if (!purge) {
+      gfa->discard();
+      gfa.reset();
+      EXPECT_EQ(left(), std::set<std::string>{});
+      continue;
+    }
+    ASSERT_EQ(gfa->purge(), EXIT_SUCCESS);
+    BYTE record = 42;
+    ASSERT_EQ(gfa->write(&record), EXIT_SUCCESS);
+    EXPECT_EQ(left(), purged);
+    gfa.reset();
+    gfa = open(-1);
+    EXPECT_EQ(rdbtest::ok(gfa->count()), 1);
+    record = 0;
+    EXPECT_EQ(gfa->read(&record, 0), EXIT_SUCCESS);
+    EXPECT_EQ(record, 42);
+  }
+}
+
+TEST_F(GroupFileTest, discard_and_purge_remove_segments_skipped_at_restore) {
+  // covers: fagrp.group-file.16~1, fagrp.group-file.13~1
+  {
+    SCOPED_TRACE("posixBinaryFile");
+    expectSkippedSegmentsRemoved<rdb::posixBinaryFile>(filename, {""});
+  }
+  {
+    SCOPED_TRACE("posixBinaryFileWithShadow");
+    expectSkippedSegmentsRemoved<rdb::posixBinaryFileWithShadow>(filename, {"", ".shadow"});
+  }
+}
+
+// Segment skasowany przez retencje albo purge nie jest utrwalany: jego danych nikt juz nie przeczyta.
+// Segmenty, ktore zostaly, utrwala jak dotad zwykle zamkniecie - po jednym fsync() na plik.
+template <typename Segment>
+void expectNoFsyncForRemovedSegments(const std::string &name, const int filesPerSegment) {
+  g_fsync_calls = 0;
+  {
+    rdb::groupFile<Segment> gfa(name, makeDesc(sizeof(BYTE)), rdb::retention_t{2, 2}, -1);
+    for (BYTE record = 1; record <= 10; record++)
+      ASSERT_EQ(gfa.write(&record), EXIT_SUCCESS);
+    ASSERT_FALSE(std::filesystem::exists(name + "_segment_2"));
+    ASSERT_TRUE(std::filesystem::exists(name + "_segment_3"));
+    EXPECT_EQ(g_fsync_calls, 0) << "zmiana segmentu";
+
+    ASSERT_EQ(gfa.purge(), EXIT_SUCCESS);
+    EXPECT_EQ(g_fsync_calls, 0) << "purge";
+
+    for (BYTE record = 1; record <= 4; record++)
+      ASSERT_EQ(gfa.write(&record), EXIT_SUCCESS);
+  }
+  EXPECT_EQ(g_fsync_calls, 2 * filesPerSegment) << "zwykle zamkniecie dwoch segmentow";
+}
+
+TEST_F(GroupFileTest, removed_segments_are_not_synced) {
+  // covers: faccposix.posix-binary-file.7~2, faccposixshd.posix-binary-file-with-shadow.11~2
+  {
+    SCOPED_TRACE("posixBinaryFile");
+    expectNoFsyncForRemovedSegments<rdb::posixBinaryFile>(filename + "_direct", 1);
+  }
+  {
+    SCOPED_TRACE("posixBinaryFileWithShadow");
+    expectNoFsyncForRemovedSegments<rdb::posixBinaryFileWithShadow>(filename + "_default", 2);
+  }
 }
 
 // Verify name() returns base filename in no-retention mode
@@ -554,4 +696,55 @@ TEST(RetentionTest, test_pair_assignment) {
   EXPECT_EQ(ret.segments, 5);
   EXPECT_EQ(ret.capacity, 10);
   EXPECT_FALSE(ret.noRetention());
+}
+
+// Archiwum strumienia z retencja to segmenty `<nazwa>_segment_<n>.old<N>`. Obok leza segmenty innej sesji i zywe; kazda
+// grupa widzi tylko swoje (#707).
+TEST_F(GroupFileTest, archived_segments_form_a_read_only_group) {
+  // covers: fagrp.group-file.15~1
+  const auto retention = rdb::retention_t{2, 3};
+  const auto fill      = [&](const int percounter, const BYTE first, const BYTE count) {
+    rdb::groupFile<> group(filename, makeDesc(recsize), retention, percounter);
+    for (BYTE i = 0; i < count; ++i) {
+      const BYTE value = first + i;
+      ASSERT_EQ(group.write(&value), EXIT_SUCCESS);
+    }
+  };
+  fill(4, 1, 8);     // segmenty 1 i 2; segment 0 usunela retencja
+  fill(5, 101, 2);   // segment 0
+  fill(-1, 201, 1);  // zywy segment 0
+  const auto before = collectFiles();
+
+  BYTE record = 0;
+  {
+    rdb::groupFile<> group(filename, makeDesc(recsize), retention, 9, false, 4);
+    ASSERT_EQ(group.initializationError(), "");
+    EXPECT_EQ(group.name(), filename + "_segment_2.old4");
+    EXPECT_EQ(rdbtest::ok(group.count()), 8U);
+    EXPECT_EQ(group.firstRetained(), 3U);
+    EXPECT_EQ(group.read(&record, 2), ERANGE);
+    for (BYTE i = 3; i < 8; ++i) {
+      ASSERT_EQ(group.read(&record, i), EXIT_SUCCESS);
+      EXPECT_EQ(record, i + 1);
+    }
+    EXPECT_EQ(group.write(&record), EROFS);
+    EXPECT_EQ(group.write(&record, 3), EROFS);
+    EXPECT_EQ(group.write(nullptr, 0), EROFS);
+  }
+  {
+    rdb::groupFile<rdb::posixBinaryFile> group(filename, makeDesc(recsize), retention, -1, false, 5);
+    EXPECT_EQ(rdbtest::ok(group.count()), 2U);
+    ASSERT_EQ(group.read(&record, 1), EXIT_SUCCESS);
+    EXPECT_EQ(record, 102);
+  }
+  const rdb::groupFile<> missing(filename, makeDesc(recsize), retention, -1, false, 6);
+  EXPECT_EQ(missing.initializationErrno(), ENOENT);
+  EXPECT_THAT(missing.initializationError(), testing::HasSubstr(filename + ".old6"));
+
+  const auto after = collectFiles();
+  ASSERT_EQ(after.size(), before.size());
+  for (const auto &[name, info] : before) {
+    ASSERT_TRUE(after.contains(name)) << name;
+    EXPECT_EQ(after.at(name).fileContents, info.fileContents) << name;
+  }
 }

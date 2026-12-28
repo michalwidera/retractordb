@@ -9,13 +9,17 @@
 
 #include <sys/stat.h>  // S_IF*
 
+#include <cerrno>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <vector>
 
 #include "rdb/accessorFactory.hpp"
 #include "rdb/descriptor.hpp"
 #include "rdb/faccbindev.hpp"
 #include "rdb/faccfs.hpp"
+#include "rdb/facchost.hpp"
 #include "rdb/faccposix.hpp"
 #include "rdb/faccposixshd.hpp"
 #include "rdb/facctxtsrc.hpp"
@@ -27,10 +31,11 @@ rdb::Descriptor testDescriptor() { return {rdb::Descriptor("a", sizeof(int), 1, 
 }  // namespace
 
 TEST(AccessorFactoryTest, declared_types) {
-  // covers: accessorfactory.fabryki.2~1, accessorfactory.is-declared-type.1~1
+  // covers: accessorfactory.fabryki.2~1, accessorfactory.is-declared-type.1~1, accessorfactory.is-declared-type.2~1
   EXPECT_TRUE(rdb::isDeclaredType("BINFILE"));
   EXPECT_TRUE(rdb::isDeclaredType("DEVICE"));
   EXPECT_TRUE(rdb::isDeclaredType("TEXTSOURCE"));
+  EXPECT_EQ(rdb::isDeclaredType("HOST"), static_cast<bool>(RDB_HOST_INPUT));
   EXPECT_FALSE(rdb::isDeclaredType("DEFAULT"));
   EXPECT_FALSE(rdb::isDeclaredType("POSIX"));
 }
@@ -40,7 +45,7 @@ TEST(AccessorFactoryTest, writable_types) {
   // covers: accessorfactory.is-writable-type.1~1
   for (const auto *type : {"DEFAULT", "DIRECT", "MEMORY", "POSIX", "POSIXSHD", "GENERIC"})
     EXPECT_TRUE(rdb::isWritableType(type)) << type;
-  for (const auto *type : {"BINFILE", "DEVICE", "TEXTSOURCE", "memory", "FOO", ""})
+  for (const auto *type : {"BINFILE", "DEVICE", "TEXTSOURCE", "HOST", "memory", "FOO", ""})
     EXPECT_FALSE(rdb::isWritableType(type)) << type;
 }
 
@@ -116,6 +121,24 @@ TEST(AccessorFactoryTest, maps_declared_sources) {
   EXPECT_FALSE(text->hasShadow());
 }
 
+// Kolejka hosta (#718) jest typem magazynu tylko w buildzie z opcja; bez niej nazwa jest nieznana jak kazda inna.
+TEST(AccessorFactoryTest, host_queue_exists_only_with_the_build_option) {
+  // covers: accessorfactory.make-accessor.6~1
+  auto desc     = testDescriptor();
+  auto accessor = rdb::makeAccessor("HOST", "af_missing.host", desc, true, -1);
+  if (!RDB_HOST_INPUT) {
+    EXPECT_RDB_ERROR(accessor, rdb::Errc::Config, "unsupported storage type 'HOST'");
+    return;
+  }
+  ASSERT_RDB_OK(accessor);
+  const auto *queue = dynamic_cast<rdb::hostQueueRO *>(accessor->get());
+  ASSERT_NE(queue, nullptr);
+  EXPECT_EQ(queue->pendingRecords(), 0U);
+  EXPECT_FALSE(queue->closed());
+  EXPECT_FALSE((*accessor)->hasShadow());
+  EXPECT_EQ((*accessor)->initializationError(), "");
+}
+
 // ---------------------------------------------------------------------------
 // Dobór wariantu indeksu metadanych: inertny dla deklarowanych (bez pliku),
 // storageShadow przy cieniu danych, bazowy metaData w pozostałych przypadkach.
@@ -135,6 +158,20 @@ TEST(AccessorFactoryTest, meta_index_variant_selection) {
 
   auto plain = rdb::makeMetaIndex(false, false, desc, "af_plain.meta");
   EXPECT_EQ(dynamic_cast<rdb::storageShadow *>(plain.get()), nullptr);
+}
+
+TEST(AccessorFactoryTest, memory_stream_index_has_a_file_only_without_the_build_option) {
+  // covers: accessorfactory.make-meta-index.4~1
+  const std::string file = "af_memory.meta";
+  std::filesystem::remove(file);
+  auto index = rdb::makeMetaIndex(false, false, testDescriptor(), file, false, true);
+  index->onRecordAppended({true});
+  index->flushCurrentEntry();
+  EXPECT_EQ(index->nullBitsetFor(0), std::vector<bool>{true});
+  EXPECT_EQ(std::filesystem::exists(file), !RDB_MEMORY_INDEX_IN_RAM);
+  index.reset();
+  EXPECT_EQ(std::filesystem::exists(file), !RDB_MEMORY_INDEX_IN_RAM);
+  std::filesystem::remove(file);
 }
 
 // ---------------------------------------------------------------------------
@@ -171,4 +208,53 @@ TEST(AccessorFactoryTest, unsupported_type_message_names_the_accepted_values) {
   const std::string &message = made.error().message();
   EXPECT_NE(message.find("NONSENSE"), std::string::npos) << message;
   EXPECT_NE(message.find("TEXTSOURCE"), std::string::npos) << message;
+}
+
+// ---------------------------------------------------------------------------
+// Archiwum rotacji: typ z cieniem i bez, zawsze tylko do odczytu. MEMORY i zrodla deklarowane nie rotuja.
+// ---------------------------------------------------------------------------
+TEST(AccessorFactoryTest, archive_of_every_rotated_type_is_read_only) {
+  // covers: accessorfactory.make-accessor.5~1, accessorfactory.make-meta-index.3~1, metadata.meta-data.23~1
+  // covers: storageshadow.storage-shadow.11~1
+  auto desc = testDescriptor();
+  std::ofstream("af_archive.old2", std::ios::binary) << std::string(desc.getSizeInBytes(), 'x');
+  for (const std::string type : {"DEFAULT", "DIRECT", "POSIX", "POSIXSHD", "GENERIC"}) {
+    SCOPED_TRACE(type);
+    auto accessor = rdbtest::ok(rdb::makeAccessor(type, "af_archive", desc, false, -1, false, nullptr, 2));
+    ASSERT_EQ(accessor->initializationError(), "");
+    EXPECT_EQ(accessor->hasShadow(), type == "DEFAULT" || type == "POSIXSHD");
+    EXPECT_EQ(rdbtest::ok(accessor->count()), 1U);
+    EXPECT_EQ(accessor->write(nullptr, 0), EROFS);
+  }
+  for (const std::string type : {"MEMORY", "BINFILE", "DEVICE", "TEXTSOURCE"})
+    EXPECT_RDB_ERROR(rdb::makeAccessor(type, "af_archive", desc, false, -1, false, nullptr, 2), rdb::Errc::Config);
+  EXPECT_FALSE(std::filesystem::exists("af_archive"));
+  EXPECT_FALSE(std::filesystem::exists("af_archive.shadow.old2"));
+  std::filesystem::remove("af_archive.old2");
+
+  // Indeks archiwum: brak pliku to zero rekordow, a nie nowy plik; istniejacy zostaje bez zmian.
+  const std::vector<bool> nulls(desc.size(), true);
+  for (const bool hasShadow : {false, true}) {
+    SCOPED_TRACE(hasShadow);
+    EXPECT_TRUE(rdb::makeMetaIndex(false, hasShadow, desc, "af_archive.meta.old2", true)->isEmpty());
+    EXPECT_FALSE(std::filesystem::exists("af_archive.meta.old2"));
+
+    auto live = rdb::makeMetaIndex(false, hasShadow, desc, "af_archive.meta");
+    live->onRecordAppended(std::vector<bool>(desc.size(), false));
+    live->flushCurrentEntry();
+    ASSERT_RDB_OK(live->onRecordModified(0, nulls));
+    ASSERT_RDB_OK(live->rotate(2, false));
+    live.reset();
+    const auto bytes = std::filesystem::file_size("af_archive.meta.old2");
+    {
+      auto archived = rdb::makeMetaIndex(false, hasShadow, desc, "af_archive.meta.old2", true);
+      EXPECT_EQ(archived->totalRecords(), 1U);
+      EXPECT_EQ(archived->nullBitsetFor(0), nulls);
+      archived->onRecordAppended(nulls);  // odlaczony od pliku: zmiana zostaje w pamieci
+    }
+    EXPECT_EQ(std::filesystem::file_size("af_archive.meta.old2"), bytes);
+    EXPECT_FALSE(std::filesystem::exists("af_archive.meta"));
+    std::filesystem::remove("af_archive.meta.old2");
+    std::filesystem::remove("af_archive.meta.shadow.old2");
+  }
 }

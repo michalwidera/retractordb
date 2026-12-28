@@ -60,7 +60,7 @@ long rtSlotDeadlineMs(const boost::rational<std::int64_t> &slotSeconds);
 /// - [executorrt.rt-absolute-sleep.1~1] spać do terminu anchor + interval_ms na zegarze CLOCK_MONOTONIC, a przy terminie, który już minął, wracać od razu.
 /// - [executorrt.rt-absolute-sleep.2~1] zwracać false wyłącznie wtedy, gdy sygnał przerwał sen przed terminem, a w każdym innym przypadku true.
 /// - [executorrt.rt-absolute-sleep.3~1] przy ponownym wywołaniu z tymi samymi argumentami czekać do tego samego terminu, bez wyznaczania nowego okresu.
-/// - [executorrt.rt-absolute-sleep.4~1] bez clock_nanosleep (Darwin) przeliczać czas pozostały do terminu według CLOCK_MONOTONIC na oś mach_absolute_time i spać mach_wait_until, a bez obu mechanizmów spać względnie o pozostały czas.
+/// - [executorrt.rt-absolute-sleep.4~2] bez clock_nanosleep (Darwin) przeliczać czas pozostały do terminu według CLOCK_MONOTONIC na oś mach_absolute_time i spać na budziku kqueue z NOTE_CRITICAL, którego jądro nie opóźnia dla oszczędzania energii, a gdy nie da się go założyć - mach_wait_until; bez clock_nanosleep i bez osi Macha spać względnie o pozostały czas.
 ///   Nietestowalne: kontrola strukturalna galezi RDB_HAS_CLOCK_NANOSLEEP/RDB_HAS_MACH_TIME_H w executor_rt.cpp; testy snu wykonuja tylko galaz aktywna na danej platformie, wymagany osobny Darwin.
 ///
 /// @note Petla slotow spi tak w kazdym trybie taktowanym, nie tylko z --realtime: termin od stalej kotwicy

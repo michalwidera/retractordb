@@ -16,18 +16,12 @@ namespace {
 constexpr size_t kBitsPerByte = 8;
 }
 
-static std::string resolveMetaPath(const CommandContext &ctx) {
-  return (ctx.storageParam.empty() ? std::filesystem::path(ctx.file) : std::filesystem::path(ctx.storageParam) / ctx.file)
-             .string() +
-         ".meta";
-}
-
 std::pair<std::string, std::vector<std::string>> MetaCmd::usage() const {
   return {"meta", {"show meta index (null patterns) for open db"}};
 }
 
 bool MetaCmd::execute(CommandContext &ctx) {
-  const auto path = resolveMetaPath(ctx);
+  const std::string &path = ctx.dacc->metaIndexFile();
   if (!std::filesystem::exists(path)) {
     std::print("{}meta file not found: {}\n{}", ctx.colors.RED, path, ctx.colors.RESET);
     return false;
@@ -64,7 +58,7 @@ std::pair<std::string, std::vector<std::string>> MetaRawCmd::usage() const {
 }
 
 bool MetaRawCmd::execute(CommandContext &ctx) {
-  const auto path = resolveMetaPath(ctx);
+  const std::string &path = ctx.dacc->metaIndexFile();
   if (!std::filesystem::exists(path)) {
     std::print("{}meta file not found: {}\n{}", ctx.colors.RED, path, ctx.colors.RESET);
     return false;

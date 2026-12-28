@@ -515,6 +515,21 @@ TEST(MemoryStoreTest, storage_passes_its_store_down_to_the_accessor) {
   EXPECT_TRUE(untouched.empty()) << "zapis trafil do cudzego Memory Store";
 }
 
+TEST(MemoryTest, first_retained_follows_the_ring) {
+  // covers: faccmemory.memory-file.10~1
+  rdb::MemoryStore store;
+  rdb::memoryFile ring("first_retained_ring", makeDesc(sizeof(BYTE)), {"MEMORY", 3}, store);
+  rdb::memoryFile unlimited("first_retained_unlimited", makeDesc(sizeof(BYTE)), {"MEMORY", rdb::memoryFile::no_retention},
+                            store);
+  for (const size_t expected : {0, 0, 0, 0, 1, 2}) {
+    EXPECT_EQ(ring.firstRetained(), expected);
+    const BYTE record = 7;
+    ASSERT_EQ(ring.write(&record), EXIT_SUCCESS);
+    ASSERT_EQ(unlimited.write(&record), EXIT_SUCCESS);
+  }
+  EXPECT_EQ(unlimited.firstRetained(), 0U);
+}
+
 // Nadpisanie w miejscu rekordu, ktory opuscil pierscien, trafialo do slotu nowszego rekordu
 // i zglaszalo sukces. Teraz jest odmowa, a rekordy w oknie zostaja nietkniete.
 TEST(MemoryTest, update_outside_retention_window_keeps_newer_records) {

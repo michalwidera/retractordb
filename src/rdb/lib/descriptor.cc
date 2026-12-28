@@ -255,7 +255,7 @@ size_t Descriptor::fieldByteOffset(const std::string_view fieldName) const {
     if (fieldName == field.rname) return offset;
     offset += fieldSize(field);
   }
-  // Warunek wstepny jak w fieldIndex(): hasField() sprawdza wolajacy (straz wiazania, operator>>).
+  // Warunek wstepny jak w fieldIndex(): hasField() sprawdza wolajacy (straz wiazania).
   rdb::fatal(fmt::format("descriptor: no field named '{}' (byte offset lookup)", fieldName));
 }
 

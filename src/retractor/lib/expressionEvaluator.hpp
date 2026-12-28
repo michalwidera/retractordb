@@ -24,10 +24,11 @@
 /// - [expressionevaluator.expression-evaluator.6~1] dla mieszanej pary INTEGER/UINT wykonywać +, -, *, / i porównania na dokładnych wartościach także
 ///   przy ujemnym INTEGER; wynik arytmetyczny zwracać jako UINT albo NULL, jeśli nie mieści się w UINT,
 ///   a porównanie jako UINT 0 lub 1; dla potęgowania takiej pary zawężać do UINT dopiero obliczony wynik,
-/// - [expressionevaluator.expression-evaluator.7~1] dla BYTE, INTEGER, UINT i RATIONAL z nieujemnym całkowitym wykładnikiem liczyć potęgę jako iloczyn
+/// - [expressionevaluator.expression-evaluator.7~2] dla BYTE, INTEGER, UINT i RATIONAL z nieujemnym całkowitym wykładnikiem liczyć potęgę jako iloczyn
 ///   kolejnych czynników; dla wykładnika zero zwracać jedynkę typu iloczynu (dla BYTE INTEGER, jak przy
 ///   wykładniku dodatnim); pozostałe
-///   potęgi liczyć przez std::pow w double i konwertować do typu po normalizacji; NaN i nieskończoność dają NULL,
+///   potęgi liczyć przez std::pow w double i konwertować do typu po normalizacji; NaN i nieskończoność, także
+///   powstała dopiero przy konwersji do FLOAT, dają NULL,
 /// - [expressionevaluator.expression-evaluator.8~1] wykonywać CMP_EQUAL (=), CMP_NOT_EQUAL (!=), CMP_LT (<), CMP_GT (>), CMP_LE (<=) i CMP_GE (>=)
 ///   dla liczb oraz STRING; porównania liczb zwracają 0 lub 1 w typie po normalizacji, porównania tekstu
 ///   zwracają INTEGER 0 lub 1; INTPAIR i IDXPAIR w porównaniach odrzucać błędem Errc::Eval,
@@ -43,9 +44,9 @@
 /// - [expressionevaluator.expression-evaluator.12~1] obsługiwać CALL bez rozróżniania wielkości liter dla nazw Floor, Ceil, Sqrt, Round, Sin, Cos, Exp,
 ///   Tan, Log, Log2, Trunc, IsNull, Null2Zero, Abs, IsZero, IsNonZero, Length, to_integer, to_float,
 ///   to_double i to_string; CALL2 obsługuje wyłącznie nazwę to_string (dokladnie ta pisownia), również konwertując przez cast<descFldVT>,
-/// - [expressionevaluator.expression-evaluator.13~1] dla liczbowych Floor, Ceil, Sqrt, Round, Tan, Log, Log2 i Trunc liczyć funkcję w double i konwertować
-///   wynik z powrotem do typu argumentu; Sin, Cos i Exp zwracają DOUBLE albo NULL dla wyniku niefinitywnego;
-///   Abs zachowuje typ liczbowy; IsZero i IsNonZero zwracają INTEGER 0 lub 1 dla liczb; Length zwraca
+/// - [expressionevaluator.expression-evaluator.13~2] dla liczbowych Floor, Ceil, Sqrt, Round, Tan, Log, Log2 i Trunc liczyć funkcję w double i konwertować
+///   wynik z powrotem do typu argumentu; Sin, Cos i Exp zwracają DOUBLE; Abs zachowuje typ liczbowy; wynik niefinitywny
+///   każdej z tych funkcji to NULL; IsZero i IsNonZero zwracają INTEGER 0 lub 1 dla liczb; Length zwraca
 ///   długość STRING w bajtach jako INTEGER; wymienione funkcje propagują NULL i odrzucają inne typy błędem Errc::Eval,
 /// - [expressionevaluator.expression-evaluator.14~1] zwracać z IsNull INTEGER 1 dla NULL i 0 dla pozostałych wartości, a z Null2Zero INTEGER 0 dla NULL
 ///   i niezmieniony argument w pozostałych przypadkach; to_integer, to_float, to_double i to_string

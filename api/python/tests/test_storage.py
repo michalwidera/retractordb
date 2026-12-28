@@ -7,6 +7,7 @@ import fcntl
 import os
 import subprocess
 import time
+import warnings
 from pathlib import Path
 
 import pytest
@@ -89,6 +90,35 @@ def test_a_shadow_update_wins_over_the_data_file(rdb, shadowed_storage: Path) ->
     with open_plain(rdb, shadowed_storage) as storage:
         assert tuple(storage.read(0)) == (0, 0)
         assert tuple(storage.read(1)) == (2, 20)
+
+
+def test_index_that_disagrees_with_the_data_warns_and_still_reads(rdb, plain_storage: Path) -> None:
+    # covers: module.bound-storage.4~1
+    with warnings.catch_warnings(record=True) as consistent:
+        warnings.simplefilter("always")
+        open_plain(rdb, plain_storage).close()
+    assert not [entry for entry in consistent if "record(s)" in str(entry.message)]
+
+    (plain_storage / "plain_file.meta").unlink()
+    with pytest.warns(UserWarning, match=r"holds 4 record\(s\).*describes 0"):
+        storage = open_plain(rdb, plain_storage)
+    with storage:
+        assert tuple(storage.read(3)) != (None, None)
+
+
+def test_rotation_archive_keeps_its_nulls_and_its_files(rdb, shadowed_storage: Path) -> None:
+    # covers: module.bound-storage.5~1
+    with open_plain(rdb, shadowed_storage) as storage:
+        expected = [tuple(record) for record in storage]
+    for suffix in ("", ".meta", ".shadow"):
+        (shadowed_storage / f"plain_file{suffix}").rename(shadowed_storage / f"plain_file{suffix}.old3")
+    before = {file.name: file.read_bytes() for file in shadowed_storage.iterdir()}
+    with rdb.Storage("plain_file", "plain_file.old3", storage_param=str(shadowed_storage)) as storage:
+        assert [tuple(record) for record in storage] == expected
+        assert expected[3] == (None, None)
+    with pytest.raises(rdb.RetractorDBError):
+        rdb.Storage("plain_file", "plain_file.old4", storage_param=str(shadowed_storage))
+    assert {file.name: file.read_bytes() for file in shadowed_storage.iterdir()} == before
 
 
 def test_missing_storage_directory_raises(rdb, tmp_path: Path) -> None:
