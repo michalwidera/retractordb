@@ -631,8 +631,10 @@ jobs:
   # odtwarza tamto poddrzewo. Sciezka bezwzgledna, bo w `environment:` `~` nie
   # jest rozwijane - working_directory ~/retractordb to /home/developer/retractordb.
   # UBSan z GCC 14 obrazu pisze na stderr mimo log_path (sprawdzone 2026-11-28),
-  # a dzieki -fno-sanitize-recover=undefined konczy proces kodem 1 - trafienie
-  # UBSan wykrywa wiec sam test, po kodzie wyjscia albo stderr.
+  # a dzieki -fno-sanitize-recover=undefined,float-cast-overflow konczy proces
+  # kodem 1 - trafienie UBSan wykrywa wiec sam test, po kodzie wyjscia albo
+  # stderr. float-cast-overflow dopisuje CMakeLists.txt, bo GCC nie ma go w
+  # grupie undefined (#258); pilnuja tego testy sanitizer_canary-*.
   build-debug-sanitize-mydocker:
     working_directory: ~/retractordb
     executor: debian-mydocker
