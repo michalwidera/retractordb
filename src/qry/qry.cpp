@@ -71,8 +71,8 @@ bool qry::adhoc(const std::string &sAdhoc) {
 
 namespace {
 
-/// Werdykt serwera wyjety z odpowiedzi. Ten sam ksztalt co w qry::adhoc: serwer wpisuje
-/// jedna wartosc pod kluczem `db` albo `error.response`.
+/// Werdykt serwera wyjety z odpowiedzi: jedna wartosc pod kluczem `db`. Powod z `error.response`
+/// lezy poziom nizej i tu daje napis pusty - komu jest potrzebny, czyta go wczesniej sam.
 std::string serverVerdict(const boost::property_tree::ptree &pt) {
   std::string rcv("fail.");
   for (const auto &[first, second] : pt) {
@@ -153,28 +153,33 @@ selectResult toSelectResult(answerVerdict verdict) {
 bool qry::reset(const std::string &planText) {
   const std::size_t chunkCount = (planText.size() + kResetChunkBytes - 1) / kResetChunkBytes;
 
-  const auto refuse = [](const std::string &stage, const std::string &verdict) {
-    // Werdykt idzie na stderr raz. SPDLOG w xqry pisze wlasnie na stderr (i do pliku logu),
-    // wiec dolozenie tam drugiej kopii dawalo operatorowi ten sam komunikat dwa razy.
-    std::println(std::cerr, "xqry: plan reload refused at {}: {}", stage, verdict);
-    return true;
+  // Prawda, gdy etap nie dostal zgody serwera. Komunikat idzie na stderr raz: SPDLOG w xqry pisze
+  // wlasnie na stderr (i do pliku logu), wiec dolozenie tam drugiej kopii dawalo operatorowi ten
+  // sam tekst dwa razy.
+  const auto failed = [this](const std::string &stage, const std::string &argument) {
+    const ptree reply = netClient(stage, argument);
+    // `error.response` to brak werdyktu, a nie odmowa: serwer mogl nie zdazyc z odpowiedzia i przyjac
+    // plan juz po terminie klienta.
+    if (const auto reason = reply.get_optional<std::string>("error.response")) {
+      std::println(std::cerr, "xqry: plan reload not confirmed at {}: {}{}", stage, *reason,
+                   stage == "reset-commit" ? "; the server may still have accepted the plan, check it with 'xqry -d'" : "");
+      return true;
+    }
+    if (const std::string verdict = serverVerdict(reply); verdict != "OK") {
+      std::println(std::cerr, "xqry: plan reload refused at {}: {}", stage, verdict);
+      return true;
+    }
+    return false;
   };
 
-  if (const std::string verdict = serverVerdict(netClient("reset-begin", std::to_string(chunkCount))); verdict != "OK")
-    return refuse("reset-begin", verdict);
+  if (failed("reset-begin", std::to_string(chunkCount))) return true;
 
-  for (std::size_t offset = 0; offset < planText.size(); offset += kResetChunkBytes) {
-    const std::string chunk = planText.substr(offset, kResetChunkBytes);
-    if (const std::string verdict = serverVerdict(netClient("reset-chunk", chunk)); verdict != "OK")
-      return refuse("reset-chunk", verdict);
-  }
+  for (std::size_t offset = 0; offset < planText.size(); offset += kResetChunkBytes)
+    if (failed("reset-chunk", planText.substr(offset, kResetChunkBytes))) return true;
 
   // Dopiero commit uruchamia walidacje po stronie serwera: parsowanie, kompilacje i
   // rozlacznosc nazw. Do tej chwili dzialajacy plan nie jest niczym dotkniety.
-  if (const std::string verdict = serverVerdict(netClient("reset-commit", "")); verdict != "OK")
-    return refuse("reset-commit", verdict);
-
-  return false;
+  return failed("reset-commit", "");
 }
 
 selectResult qry::select(boost::program_options::variables_map &vm, const int iElemLimit, const std::string &input,

@@ -886,7 +886,7 @@ class RecordingQry : public qry {
 }  // namespace
 
 TEST(xqry, reset_preserves_binary_text_across_chunks_and_commits_last) {
-  // covers: qry.qry.10~1
+  // covers: qry.qry.10~2
   RecordingQry client;
   std::string plan(805, 'x');
   plan.replace(398, 7, std::string("\n'\\\"\0\r\n", 7));
@@ -904,7 +904,7 @@ TEST(xqry, reset_preserves_binary_text_across_chunks_and_commits_last) {
 }
 
 TEST(xqry, empty_reset_has_zero_chunks_and_empty_adhoc_sends_nothing) {
-  // covers: qry.qry.9~1, qry.qry.10~1
+  // covers: qry.qry.9~1, qry.qry.10~2
   RecordingQry client;
   EXPECT_TRUE(client.adhoc(""));
   EXPECT_TRUE(client.calls.empty());
@@ -913,7 +913,7 @@ TEST(xqry, empty_reset_has_zero_chunks_and_empty_adhoc_sends_nothing) {
 }
 
 TEST(xqry, reset_stops_at_each_refusal_and_prints_the_stage_once) {
-  // covers: qry.qry.10~1
+  // covers: qry.qry.10~2
   for (std::size_t failed = 0; failed < 5; ++failed) {
     SCOPED_TRACE(failed);
     RecordingQry client;
@@ -927,6 +927,28 @@ TEST(xqry, reset_stops_at_each_refusal_and_prints_the_stage_once) {
     EXPECT_TRUE(refused);
     ASSERT_EQ(client.calls.size(), failed + 1);
     EXPECT_EQ(error, "xqry: plan reload refused at " + client.calls.back().first + ": denied\n");
+  }
+}
+
+// Klient, ktory nie doczekal sie odpowiedzi, nie wie nic o losie planu: serwer mogl go przyjac juz po terminie.
+// Komunikat o odmowie byl wtedy nieprawdziwy i mial pusty powod (CI, job 1478).
+TEST(xqry, reset_without_an_answer_is_not_reported_as_a_refusal) {
+  // covers: qry.qry.10~2
+  for (std::size_t failed = 0; failed < 5; ++failed) {
+    SCOPED_TRACE(failed);
+    RecordingQry client;
+    client.replies.resize(failed + 1);
+    for (auto &reply : client.replies)
+      reply.put("db", "OK");
+    client.replies.back().clear();
+    client.replies.back().put("error.response", "server not found");
+    testing::internal::CaptureStderr();
+    const bool notConfirmed = client.reset(std::string(805, 'x'));
+    const auto error        = testing::internal::GetCapturedStderr();
+    EXPECT_TRUE(notConfirmed);
+    ASSERT_EQ(client.calls.size(), failed + 1);
+    const std::string hint = failed == 4 ? "; the server may still have accepted the plan, check it with 'xqry -d'" : "";
+    EXPECT_EQ(error, "xqry: plan reload not confirmed at " + client.calls.back().first + ": server not found" + hint + "\n");
   }
 }
 
