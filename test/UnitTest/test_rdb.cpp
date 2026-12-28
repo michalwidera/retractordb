@@ -789,10 +789,9 @@ TEST(xrdb, null_index_size_follows_the_retained_records) {
     SCOPED_TRACE(type);
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
-    const bool inMemory  = type == "MEMORY";
-    const bool indexFile = !(inMemory && RDB_MEMORY_INDEX_IN_RAM);
-    const int retained   = inMemory ? 8 : 30;
-    auto descriptor      = rdb::Descriptor("a", 4, 1, rdb::INTEGER) + rdb::Descriptor(type, 0, 0, rdb::TYPE) +
+    const bool inMemory = type == "MEMORY";
+    const int retained  = inMemory ? 8 : 30;
+    auto descriptor     = rdb::Descriptor("a", 4, 1, rdb::INTEGER) + rdb::Descriptor(type, 0, 0, rdb::TYPE) +
                       (inMemory ? rdb::Descriptor("retention-mem", retained, 1, rdb::RETMEMORY)
                                 : rdb::Descriptor("retention", 3, 10, rdb::RETENTION));
 
@@ -815,10 +814,10 @@ TEST(xrdb, null_index_size_follows_the_retained_records) {
         stream.getPayload()->setItem(0, record);
         stream.getPayload()->setNullBitset(nulls);
         ASSERT_EQ(rdbtest::ok(stream.write()), rdb::WriteStatus::Ok);
-        if (indexFile) largest = std::max(largest, std::filesystem::file_size(root / "bounded.meta"));
+        if (!inMemory) largest = std::max(largest, std::filesystem::file_size(root / "bounded.meta"));
       }
       EXPECT_LT(largest, sizeLimit);
-      EXPECT_EQ(std::filesystem::exists(root / "bounded.meta"), indexFile);
+      EXPECT_EQ(std::filesystem::exists(root / "bounded.meta"), !inMemory);
       expectRetained(stream);
     }
     if (!inMemory) {
@@ -1347,10 +1346,9 @@ TEST(xrdb, index_that_disagrees_with_the_data_blocks_writes_until_purge) {
   std::filesystem::remove_all(root);
 }
 
-#if RDB_MEMORY_INDEX_IN_RAM
 // Strumien MEMORY nie zostawia na dysku indeksu, a plik po wczesniejszym wydaniu nie wplywa na magazyn (#711).
 TEST(xrdb, memory_stream_ignores_a_leftover_index_file) {
-  // covers: accessorfactory.make-meta-index.4~1, storage.storage.12~2
+  // covers: accessorfactory.make-meta-index.4~2, storage.storage.12~2
   const std::filesystem::path root = "ut-memory-index";
   std::filesystem::remove_all(root);
   std::filesystem::create_directory(root);
@@ -1382,38 +1380,6 @@ TEST(xrdb, memory_stream_ignores_a_leftover_index_file) {
   }
   std::filesystem::remove_all(root);
 }
-#else
-// Strumien MEMORY zostawia na dysku sam indeks. Otwarcie bez planu nie moze go skasowac ani ostrzegac o braku danych (#707).
-TEST(xrdb, index_of_a_finished_memory_stream_survives_reading) {
-  // covers: storage.storage.12~2, storage.storage.14~1
-  const std::filesystem::path root = "ut-memory-index";
-  std::filesystem::remove_all(root);
-  std::filesystem::create_directory(root);
-  const auto descriptor = rdb::Descriptor("v", 4, 1, rdb::INTEGER) + rdb::Descriptor("MEMORY", 0, 0, rdb::TYPE);
-  const auto meta       = root / "ring.meta";
-  rdb::MemoryStore finished;
-  {
-    auto stream = rdbtest::ok(rdb::storage::create("ring", "ring", root.string(), "MEMORY", false, false, -1, &finished));
-    ASSERT_RDB_OK(stream->attachDescriptor(&descriptor));
-    stream->getPayload()->setItem(0, 5);
-    ASSERT_EQ(rdbtest::ok(stream->write()), rdb::WriteStatus::Ok);
-  }
-  const auto bytes = std::filesystem::file_size(meta);
-  {
-    rdb::MemoryStore empty;
-    auto stream = rdbtest::ok(rdb::storage::create("ring", "ring", root.string(), "MEMORY", false, false, -1, &empty));
-    ASSERT_RDB_OK(stream->attachDescriptor());
-    EXPECT_EQ(stream->getRecordsCount(), 0U);
-    EXPECT_FALSE(stream->isMetaIndexEmpty());
-    EXPECT_EQ(stream->indexWarning(), "");
-    EXPECT_RDB_ERROR(stream->write(), rdb::Errc::Config);
-    EXPECT_EQ(std::filesystem::file_size(meta), bytes);
-    ASSERT_RDB_OK(stream->purge());
-    EXPECT_EQ(rdbtest::ok(stream->write()), rdb::WriteStatus::Ok);
-  }
-  std::filesystem::remove_all(root);
-}
-#endif
 
 // Archiwum czyta sie na miejscu, z NULL-ami i nadpisaniami swojej sesji, i nie zmienia zadnego pliku (#707).
 TEST(xrdb, rotation_archive_opens_read_only_in_place) {

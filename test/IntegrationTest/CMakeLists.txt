@@ -94,6 +94,16 @@ set(IT_VG_SHIM
 set(IT_VG_CHECK
     ${CMAKE_CURRENT_BINARY_DIR}/vg_check.sh
     CACHE INTERNAL "straznik logow valgrinda dla wariantow -vg-")
+# Termin odpowiedzi serwera dla xqry w wariantach -vg-: 10 s zamiast domyslnych
+# 3 s. Pierwszy plan swiezo uruchomionej uslugi serwer pod valgrindem parsuje i
+# kompiluje ok. 1,4 s na szybkim PC; na CI trwalo to raz ponad 3 s i klient
+# konczyl sie przed odpowiedzia (job 1478). Wariant sprawdza pamiec, a termin
+# domyslny zostaje w zwyklych testach tych samych scenariuszy.
+set(IT_VG_CONFIG
+    ${CMAKE_CURRENT_BINARY_DIR}/.vgconfig
+    CACHE INTERNAL "katalog konfiguracji (XDG) dla wariantow -vg-")
+file(WRITE ${IT_VG_CONFIG}/retractor/retractor.toml
+     "[ipc]\nclient_response_max_fails = 1000\n")
 string(JOIN " " _it_vg_command ${IT_VALGRIND})
 foreach(_it_vg_program xretractor xqry xtrdb)
   if(IT_VALGRIND)
@@ -254,6 +264,10 @@ macro(it_add_vg_test)
       WORKING_DIRECTORY ${_vg_WORKING_DIRECTORY}
       COMMAND bash ${IT_VG_CHECK} ${CMAKE_CURRENT_BINARY_DIR}/vglog-${_vg_NAME}
               ${_vg_COMMAND})
+    set_property(
+      TEST ${_vg_NAME}
+      APPEND
+      PROPERTY ENVIRONMENT_MODIFICATION "XDG_CONFIG_HOME=set:${IT_VG_CONFIG}")
   else()
     add_test(
       NAME ${_vg_NAME}
