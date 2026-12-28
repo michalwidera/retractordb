@@ -37,7 +37,7 @@ def accelerator() -> torch.device | None:
         # Jawnie nazwane urzadzenie musi dzialac: wyjatek stad to blad odbioru, nie skip.
         torch.empty(1, device=name)
         return torch.device(name)
-    return torch.accelerator.current_accelerator(check_available=True)
+    return torch.accelerator.current_accelerator() if torch.accelerator.is_available() else None
 
 
 @pytest.fixture
@@ -325,11 +325,20 @@ def test_a_dataloader_worker_is_refused_before_touching_the_engine(engine, monke
 
 def test_default_device_is_the_accelerator_or_the_cpu(engine) -> None:
     engine.run(slots=6)
-    found = torch.accelerator.current_accelerator(check_available=True)
+    found = torch.accelerator.current_accelerator() if torch.accelerator.is_available() else None
     loader = loader_for(engine, None, window=3)
     assert loader.device.type == ("cpu" if found is None else found.type)
     assert all(batch.device.type == loader.device.type for batch in loader)
     assert "DeviceWindowLoader('dst'" in repr(loader) and "records=6" in repr(loader)
+
+
+def test_a_default_device_of_the_user_does_not_break_the_loader(engine, device) -> None:
+    engine.run(slots=12)
+    # To samo robi torch.set_default_device(): tensor bez jawnego device= powstaje na tym urzadzeniu,
+    # a na CUDA bufor posredni musi zostac w pamieci hosta, bo tylko ja mozna przypiac.
+    with torch.device(device):
+        loader = loader_for(engine, device, window=3, batch_size=4)
+        assert_same_bits(stacked(loader), reference(engine, 3))
 
 
 def test_a_cpu_generator_is_refused_on_the_accelerator(engine, accelerated) -> None:

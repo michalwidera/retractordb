@@ -81,8 +81,8 @@ def resident_peak() -> int:
 def environment(device_name: str | None) -> dict:
     numpy, torch, retractordb = import_modules()
     device = torch.device(device_name or "cpu")
-    if not device_name:
-        device = torch.accelerator.current_accelerator(check_available=True) or device
+    if not device_name and torch.accelerator.is_available():
+        device = torch.accelerator.current_accelerator()
     if device.type == "cuda":
         hardware = f"{torch.cuda.get_device_name(device)}, CUDA {torch.version.cuda}"
     elif device.type == "mps":

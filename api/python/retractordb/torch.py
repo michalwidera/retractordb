@@ -123,7 +123,8 @@ def _accelerator() -> torch.device:
     accelerator = getattr(torch, "accelerator", None)
     if accelerator is None:
         raise ValueError("device=None needs torch.accelerator (torch 2.6 or newer); name the device instead")
-    found = accelerator.current_accelerator(check_available=True)
+    # Bez check_available=True: ten argument doszedl w torch 2.7.
+    found = accelerator.current_accelerator() if accelerator.is_available() else None
     return torch.device("cpu") if found is None else found
 
 
@@ -314,7 +315,10 @@ class DeviceWindowLoader:
         self._copy_stream.synchronize()  # type: ignore[union-attr]
         if self._staging is None or self._staging.shape[0] < rows:
             held = 0 if self._staging is None else self._staging.shape[0]
-            self._staging = torch.empty((max(rows, 2 * held), self._values), dtype=self.dtype, pin_memory=True)
+            shape = (max(rows, 2 * held), self._values)
+            # Jawnie "cpu": po torch.set_default_device("cuda") tensor powstalby na karcie, a tej
+            # pamieci nie da sie przypiac.
+            self._staging = torch.empty(shape, dtype=self.dtype, device="cpu", pin_memory=True)
         staged = self._staging[:rows]
         staged.copy_(torch.from_numpy(block))
         return staged
