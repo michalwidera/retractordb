@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gc
 import os
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -272,17 +273,60 @@ def test_retention_gap_is_refused_and_changes_nothing(engine, device) -> None:
     assert fresh.first_record == engine.retained_from("src")
 
 
-def test_a_plan_compiled_again_is_refused(engine, tmp_path: Path) -> None:
+def recompile(engine, plan: str) -> None:
+    engine.compile(plan, until_eof=False)
+
+
+def recompile_with_a_syntax_error(engine, plan: str) -> None:
+    with pytest.raises(ValueError):
+        engine.compile("SELEKT nonsense FROM nowhere\n")
+    assert not engine.has_plan
+
+
+def recompile_with_warnings_as_errors(engine, plan: str) -> None:
+    # Ostrzezenie wychodzi z compile() juz po zbudowaniu planu: jest wyjatek i jest nowy plan.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        with pytest.raises(DeprecationWarning):
+            engine.compile(plan.replace("TEXTFILE", "FILE"), until_eof=False)
+    assert engine.has_plan
+
+
+@pytest.mark.parametrize(
+    "compile_again,slots",
+    [
+        pytest.param(recompile, 2, id="fewer records"),
+        pytest.param(recompile, 9, id="as many records"),
+        pytest.param(recompile, 14, id="more records"),
+        pytest.param(recompile_with_a_syntax_error, 0, id="failed compile"),
+        pytest.param(recompile_with_warnings_as_errors, 14, id="warnings as errors"),
+    ],
+)
+def test_a_plan_compiled_again_is_refused(engine, tmp_path: Path, compile_again, slots: int) -> None:
     from retractordb.torch import RetentionGap
 
     engine.run(slots=9)
     loader = loader_for(engine, "cpu", window=3)
-    engine.compile(pair_plan(tmp_path), until_eof=False)
+    held = stacked(loader)
+    # Inny mnoznik niz w pierwszym planie: rekord nowego planu w loaderze zmienilby bajty.
+    plan = pair_plan(tmp_path).replace("a*2", "a*200")
+    compile_again(engine, plan)
+    if engine.has_plan:
+        engine.run(slots=slots)
+    for _ in range(2):
+        with pytest.raises(IndexError, match="compiled again") as refused:
+            loader.refresh()
+        assert not isinstance(refused.value, RetentionGap)
+        assert (loader.record_count, loader.transferred_bytes) == (9, 9 * ITEM_BYTES)
+        assert_same_bits(stacked(loader), held)
+
+    # Nowy loader nalezy do nowego planu i czyta tylko jego rekordy.
+    recompile(engine, plan)
+    engine.run(slots=5)
+    fresh = loader_for(engine, "cpu", window=3)
     engine.run(slots=2)
-    with pytest.raises(IndexError, match="compiled again") as refused:
-        loader.refresh()
-    assert not isinstance(refused.value, RetentionGap)
-    assert loader.record_count == 9
+    assert fresh.refresh() == 2
+    assert_same_bits(stacked(fresh), reference(engine, 3))
 
 
 def test_arguments_are_checked_before_the_engine_is_read(engine) -> None:
