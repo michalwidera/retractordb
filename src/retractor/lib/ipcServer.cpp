@@ -49,14 +49,13 @@ bool hasInfoDirective(std::string_view text) {
   return false;
 }
 
-// Czy wyjatek zajecia wewnetrznego muteksu kolejki znaczy, ze muteks porzucil proces, ktory z nim
-// umarl. Robust mutex zglasza to od razu jako not_recoverable. Bez robust mutexa Boost bierze
-// spin_mutex, ktory wlasciciela nie zna i jego smierci nie wykrywa: zajecie krecilo sie bez konca
-// (#410). Tam glowny CMakeLists.txt buduje Boosta z limitem czasu zajecia (RDB_IPC_LOCK_TIMEOUT_MS)
-// i porzucony muteks wychodzi po tym limicie jako timeout_when_locking_error. Limit nie odroznia
-// martwego od zatrzymanego: klient stojacy z muteksem w reku dluzej niz limit (SIGSTOP, debugger)
-// traci kolejke tak samo. Muteks jest trzymany tylko na czas kopiowania komunikatu, wiec poza
-// zatrzymaniem z zewnatrz zywy klient limitu nie przekracza.
+// Czy wyjatek zajecia wewnetrznego muteksu kolejki znaczy, ze jego wlasciciel umarl albo stoi. Smierc robust
+// mutex zglasza od razu jako not_recoverable. Zatrzymania (SIGSTOP, Ctrl+Z, debugger) nie wykrywa zaden
+// muteks, a smierci nie wykrywa spin_mutex, ktory Boost bierze bez robust mutexa: zajecie czekalo wtedy
+// bez konca (#732, #410). Glowny CMakeLists.txt buduje Boosta z limitem czasu zajecia
+// (RDB_IPC_LOCK_TIMEOUT_MS) i oba przypadki wychodza po nim jako timeout_when_locking_error. Muteks jest
+// trzymany tylko na czas kopiowania komunikatu, wiec poza zatrzymaniem z zewnatrz zywy klient limitu nie
+// przekracza.
 bool queueLockAbandoned(const IPC::interprocess_exception &ex) {
   const auto code = ex.get_error_code();
   return code == IPC::not_recoverable || code == IPC::timeout_when_locking_error;
@@ -447,17 +446,18 @@ bool IpcServer::subscribe(int clientId, const std::string &streamName, int maxEl
 /// serwer. Taka kolejka nalezy do martwego klienta, wiec traktujemy ja jak kolejke przepelniona:
 /// falsz, a wolajacy ja kasuje i wypisuje klienta.
 ///
-/// Bez robust mutexa (Darwin) to samo zdarzenie nie dawalo wyjatku, tylko zajecie bez konca:
-/// try_send stal w slocie i silnik przestawal liczyc (#410). Z limitem czasu zajecia wychodzi po
-/// nim jako timeout_when_locking_error i konczy sie tak samo - patrz queueLockAbandoned. Slot
-/// placi za martwego klienta jeden raz, dlugoscia limitu: po tym wywolaniu klient jest wypisany
-/// i jego kolejki emisja juz nie dotyka.
+/// Klient zatrzymany z muteksem w reku (#732), a bez robust mutexa (Darwin) takze martwy (#410), nie
+/// dawal wyjatku, tylko zajecie bez konca: try_send stal w slocie i silnik przestawal liczyc. Z limitem
+/// czasu zajecia wychodzi po nim jako timeout_when_locking_error i konczy sie tak samo - patrz
+/// queueLockAbandoned. Slot placi za takiego klienta jeden raz, dlugoscia limitu: po tym wywolaniu
+/// klient jest wypisany i jego kolejki emisja juz nie dotyka.
 bool IpcServer::trySendOrAbandoned(IPC::message_queue &queue, const std::string &row, int clientId) {
   try {
     return queue.try_send(row.c_str(), row.length(), 0);
   } catch (const IPC::interprocess_exception &ex) {
     if (!queueLockAbandoned(ex)) throw;
-    SPDLOG_ERROR("response queue of client {} abandoned by a process that died holding its lock: {}", clientId, ex.what());
+    SPDLOG_ERROR("response queue of client {} abandoned by a process that died or stopped while holding its lock: {}", clientId,
+                 ex.what());
     return false;
   }
 }
@@ -611,15 +611,16 @@ void IpcServer::commandLoop() {
     // nowa pod ta sama nazwa. Komendy, ktore w niej czekaly, przepadaja: ich klienci koncza sie
     // limitem czasu, a kazdy nastepny otwiera juz nowa kolejke.
     //
-    // Bez robust mutexa try_receive nie rzucal, tylko krecil sie bez konca, a z nim kazdy nowy
-    // klient wysylajacy komende (#410). Z limitem czasu zajecia porzucony muteks wychodzi jako
-    // timeout_when_locking_error i kolejka jest odtwarzana tak samo - patrz queueLockAbandoned.
+    // Klient zatrzymany w tym miejscu (#732), a bez robust mutexa takze martwy (#410), nie dawal
+    // wyjatku: try_receive czekal bez konca, a z nim kazdy nowy klient wysylajacy komende. Z limitem
+    // czasu zajecia muteks wychodzi jako timeout_when_locking_error i kolejka jest odtwarzana tak
+    // samo - patrz queueLockAbandoned.
     const auto tryReceive = [&] {
       try {
         return mq->try_receive(message.data(), ipc::kQueryQueueMaxMessageSize, recvd_size, priority);
       } catch (const IPC::interprocess_exception &ex) {
         if (!queueLockAbandoned(ex)) throw;
-        SPDLOG_ERROR("command queue '{}' abandoned by a process that died holding its lock; recreating it: {}",
+        SPDLOG_ERROR("command queue '{}' abandoned by a process that died or stopped while holding its lock; recreating it: {}",
                      names_.queryQueue, ex.what());
         mq.reset();
         if (!ipc::security::removeOwned(names_.queryQueue))

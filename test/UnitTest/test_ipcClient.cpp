@@ -14,6 +14,7 @@
 #include <boost/property_tree/ptree.hpp>
 
 #include "constants.hpp"
+#include "heldQueueLock.hpp"
 #include "ipcResponses.hpp"
 #include "ipcSecurity.hpp"
 #include "logCapture.hpp"
@@ -130,7 +131,7 @@ TEST(IpcClient, producer_reports_missing_queue_distinctly_from_normal_end) {
 }
 
 TEST(IpcClient, full_consumer_queue_does_not_prevent_shutdown) {
-  // covers: ipcclient.ipc-client.9~1, ipcclient.ipc-client.11~1
+  // covers: ipcclient.ipc-client.9~2, ipcclient.ipc-client.11~2
   QueueEraser eraser;
   using boost::interprocess::message_queue;
   message_queue::remove(responseQueueName().c_str());
@@ -208,7 +209,7 @@ class SilentServer {
 // CPU. 100 ms nie wystarczało: okno throttlingu RT ma okres rzędu sekundy, więc
 // klient poddawał się, zanim wątek komunikacyjny w ogóle został zaszeregowany.
 TEST(IpcClient, netClient_default_budget_survives_briefly_starved_server) {
-  // covers: ipcclient.ipc-client.3~1
+  // covers: ipcclient.ipc-client.3~2
   const SilentServer server;
 
   IpcClient transport;  // domyślny budżet - to on był defektem
@@ -224,7 +225,7 @@ TEST(IpcClient, netClient_default_budget_survives_briefly_starved_server) {
 // obrotów przeciążony klient (albo dłuższy `lock`) skracał faktyczne czekanie
 // poniżej zadeklarowanego, czyli dokładnie wtedy, gdy potrzebne było najdłuższe.
 TEST(IpcClient, netClient_honours_configured_budget_by_wall_clock) {
-  // covers: ipcclient.ipc-client.1~1, ipcclient.ipc-client.3~1, ipcclient.ipc-client.5~1
+  // covers: ipcclient.ipc-client.1~1, ipcclient.ipc-client.3~2, ipcclient.ipc-client.5~2
   const SilentServer server;
 
   IpcClient transport(120, kIpcClientDefaultResponseQueueOpenMaxFails);  // 120 × 10 ms = 1200 ms
@@ -306,7 +307,7 @@ TEST_F(ClientContract, requests_from_distinct_objects_have_distinct_sequences_an
 }
 
 TEST_F(ClientContract, incompatible_layout_is_refused_before_sending) {
-  // covers: ipcclient.ipc-client.5~1
+  // covers: ipcclient.ipc-client.5~2
   const ipc::responses::Mapping responses(boost::interprocess::create_only, names.shmemSegment);
   const auto queue                     = ipc::security::createQueue(names.queryQueue, 1, ipc::kQueryQueueMaxMessageSize);
   responses.segment().header.slotCount = 0;
@@ -319,7 +320,7 @@ TEST_F(ClientContract, incompatible_layout_is_refused_before_sending) {
 // #522: termin steady_clock trafial do timed_send Boosta jako CLOCK_REALTIME, wiec pelna kolejka
 // odmawiala po ulamku milisekundy zamiast po budzecie.
 TEST_F(ClientContract, full_command_queue_waits_until_the_deadline_without_overwriting_the_old_command) {
-  // covers: ipcclient.ipc-client.3~1, ipcclient.ipc-client.4~1, ipcclient.ipc-client.5~1
+  // covers: ipcclient.ipc-client.3~2, ipcclient.ipc-client.4~1, ipcclient.ipc-client.5~2
   const ipc::responses::Mapping responses(boost::interprocess::create_only, names.shmemSegment);
   const auto queue = ipc::security::createQueue(names.queryQueue, 1, ipc::kQueryQueueMaxMessageSize);
   queue->send("sentinel", 8, 0);
@@ -340,7 +341,7 @@ TEST_F(ClientContract, full_command_queue_waits_until_the_deadline_without_overw
 
 // Kontrola dodatnia do poprzedniego: miejsce zwolnione przed terminem pozwala wyslac komende.
 TEST_F(ClientContract, command_is_sent_when_queue_space_frees_before_the_deadline) {
-  // covers: ipcclient.ipc-client.3~1, ipcclient.ipc-client.4~1
+  // covers: ipcclient.ipc-client.3~2, ipcclient.ipc-client.4~1
   const ipc::responses::Mapping responses(boost::interprocess::create_only, names.shmemSegment);
   const auto queue = ipc::security::createQueue(names.queryQueue, 1, ipc::kQueryQueueMaxMessageSize);
   queue->send("sentinel", 8, 0);
@@ -362,8 +363,50 @@ TEST_F(ClientContract, command_is_sent_when_queue_space_frees_before_the_deadlin
   EXPECT_FALSE(client.done);
 }
 
+// #732: serwer zatrzymany (SIGSTOP) w srodku odbioru trzyma muteks kolejki komend. Klient czekal na ten
+// muteks poza swoim terminem, az do wznowienia serwera (it_xqry_server_silent, przekroczony limit testu).
+TEST_F(ClientContract, command_queue_locked_by_a_stopped_server_is_given_up_at_the_deadline) {
+  // covers: ipcclient.ipc-client.3~2, ipcclient.ipc-client.5~2
+  const ipc::responses::Mapping responses(boost::interprocess::create_only, names.shmemSegment);
+  const auto queue = ipc::security::createQueue(names.queryQueue, 1, ipc::kQueryQueueMaxMessageSize);
+  const HeldQueueLock held(names.queryQueue);
+  const LogCapture log;
+  IpcClient client(100, 1, serverName);
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(client.netClient("hello", "").get<std::string>("error.response", ""), "server not found");
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_GE(elapsed, 100 * ipc::kClientResponsePollInterval) << "zajety muteks skrocil termin";
+  EXPECT_LT(elapsed, HeldQueueLock::kBounded) << "klient czekal na muteks poza terminem";
+  EXPECT_TRUE(client.done);
+  EXPECT_NE(log.text().find("stayed locked"), std::string::npos) << log.text();
+}
+
+// Muteks trzyma inny zatrzymany klient: serwer odtwarza wtedy kolejke pod ta sama nazwa, a komenda
+// ma trafic do nowej kolejki, nie do odlinkowanej.
+TEST_F(ClientContract, command_goes_to_the_queue_recreated_after_a_lock_timeout) {
+  // covers: ipcclient.ipc-client.3~2
+  const ipc::responses::Mapping responses(boost::interprocess::create_only, names.shmemSegment);
+  auto queue = ipc::security::createQueue(names.queryQueue, 1, ipc::kQueryQueueMaxMessageSize);
+  const HeldQueueLock held(names.queryQueue);
+  IpcClient client(300, 1, serverName);
+  auto result = std::async(std::launch::async, [&] { return client.netClient("inspect", ""); });
+  std::this_thread::sleep_for(10 * ipc::kClientResponsePollInterval);
+  ASSERT_TRUE(ipc::security::removeOwned(names.queryQueue));
+  // Przerwa dluzsza niz limit zajecia: chwilowy brak nazwy tez nie moze zakonczyc proby.
+  std::this_thread::sleep_for(50 * ipc::kClientResponsePollInterval);
+  queue              = ipc::security::createQueue(names.queryQueue, 1, ipc::kQueryQueueMaxMessageSize);
+  const auto request = receive(*queue);
+  ASSERT_EQ(request.get<std::string>("db.message", ""), "inspect");
+  ipc::responses::publish(
+      responses.segment(),
+      {.pid = getpid(), .startTime = osplat::inspectProcess(getpid()).startTime, .seq = request.get<std::uint64_t>("db.seq")},
+      "result sent\n");
+  EXPECT_EQ(result.get().get<std::string>("result", ""), "sent");
+  EXPECT_FALSE(client.done);
+}
+
 TEST_F(ClientContract, nonpositive_budgets_are_clamped_to_one_attempt) {
-  // covers: ipcclient.ipc-client.1~1, ipcclient.ipc-client.5~1, qry.qry.1~1
+  // covers: ipcclient.ipc-client.1~1, ipcclient.ipc-client.5~2, qry.qry.1~1
   const ipc::responses::Mapping responses(boost::interprocess::create_only, names.shmemSegment);
   const auto queue = ipc::security::createQueue(names.queryQueue, 1, ipc::kQueryQueueMaxMessageSize);
   IpcClient request(-3, -5, serverName);
@@ -413,7 +456,7 @@ TEST_F(ClientContract, stopping_before_queue_open_does_not_blame_the_server) {
 }
 
 TEST_F(ClientContract, producer_preserves_fifo_across_spsc_backpressure) {
-  // covers: ipcclient.ipc-client.9~1, ipcclient.ipc-client.10~1
+  // covers: ipcclient.ipc-client.9~2, ipcclient.ipc-client.10~1
   const int count  = kSpscQueueCapacity + 1;
   const auto queue = ipc::security::createQueue(names.responseQueue(getpid()), count, ipc::kResponseQueueMaxMessageSize);
   for (int i = 0; i < count; ++i) {
@@ -437,8 +480,45 @@ TEST_F(ClientContract, producer_preserves_fifo_across_spsc_backpressure) {
   EXPECT_FALSE(client.responseQueueMissing);
 }
 
+// #732: zajety muteks kolejki odpowiedzi to dla producenta "jeszcze nic nie przyszlo", nie awaria odbioru.
+TEST_F(ClientContract, producer_keeps_receiving_after_the_response_queue_was_locked) {
+  // covers: ipcclient.ipc-client.9~2
+  const auto queue = ipc::security::createQueue(names.responseQueue(getpid()), 1, ipc::kResponseQueueMaxMessageSize);
+  HeldQueueLock held(names.responseQueue(getpid()));
+  IpcClient client(1, 1, serverName);
+  const std::jthread producer([&](std::stop_token stop) {
+    std::stop_callback finish(stop, [&] { client.done = true; });
+    client.producer();
+  });
+  // Kilka limitow zajecia: producent, ktory traktuje limit jak awarie, konczy sie w tym czasie.
+  std::this_thread::sleep_for(std::chrono::seconds(1));
+  EXPECT_FALSE(client.done) << "producent zakonczyl odbior na zajetym muteksie";
+  EXPECT_FALSE(client.receiveFailed);
+  held.release();
+  queue->send("number 7\n", 9, 0);
+  boost::property_tree::ptree row;
+  ASSERT_TRUE(awaitClient([&] { return client.popQueue(row); })) << "producent nie odebral wiersza po zwolnieniu muteksu";
+  EXPECT_EQ(row.get<int>("number", -1), 7);
+}
+
+// #732: serwer zatrzymany w srodku broadcast trzyma muteks kolejki odpowiedzi. select dolacza producenta po
+// uplywie limitu ciszy, wiec producent czekajacy na muteks bez konca zawieszal calego klienta.
+TEST_F(ClientContract, producer_stops_while_the_response_queue_is_locked) {
+  // covers: ipcclient.ipc-client.11~2
+  const auto queue = ipc::security::createQueue(names.responseQueue(getpid()), 1, ipc::kResponseQueueMaxMessageSize);
+  const HeldQueueLock held(names.responseQueue(getpid()));
+  IpcClient client(1, 1, serverName);
+  std::thread producer([&] { client.producer(); });
+  std::this_thread::sleep_for(10 * ipc::kClientResponsePollInterval);
+  const auto start = std::chrono::steady_clock::now();
+  client.done      = true;
+  producer.join();
+  EXPECT_LT(std::chrono::steady_clock::now() - start, HeldQueueLock::kBounded) << "producent czekal na muteks mimo done";
+  EXPECT_FALSE(client.receiveFailed);
+}
+
 TEST_F(ClientContract, malformed_stream_row_stops_producer_and_logs_the_cause) {
-  // covers: ipcclient.ipc-client.11~1
+  // covers: ipcclient.ipc-client.11~2
   const auto queue = ipc::security::createQueue(names.responseQueue(getpid()), 1, ipc::kResponseQueueMaxMessageSize);
   queue->send("}", 1, 0);
   const LogCapture log;
@@ -446,6 +526,7 @@ TEST_F(ClientContract, malformed_stream_row_stops_producer_and_logs_the_cause) {
   client.producer();
   EXPECT_TRUE(client.done);
   EXPECT_FALSE(client.responseQueueMissing);
+  EXPECT_TRUE(client.receiveFailed);
   EXPECT_NE(log.text().find("IPC:"), std::string::npos);
   EXPECT_NE(log.text().find(names.responseQueue(getpid())), std::string::npos);
   boost::property_tree::ptree row;

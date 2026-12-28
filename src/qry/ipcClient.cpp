@@ -40,6 +40,10 @@ std::uint64_t selfStartTime() {
   return retVal;
 }
 
+/// Czy zajecie muteksu kolejki przekroczylo limit (RDB_IPC_LOCK_TIMEOUT_MS): po drugiej stronie stoi proces
+/// zatrzymany w srodku operacji na kolejce, najczesciej serwer (#732). O smierci serwera to nie mowi.
+bool lockTimedOut(const IPC::interprocess_exception &ex) { return ex.get_error_code() == IPC::timeout_when_locking_error; }
+
 }  // namespace
 
 IpcClient::IpcClient(int clientResponseMaxFails, int responseQueueOpenMaxFails, std::string_view serverName)
@@ -105,6 +109,16 @@ void IpcClient::producer() {
     std::array<char, ipc::kResponseQueueMaxMessageSize + ipc::kNullTerminatorBytes> message;
     unsigned int priority{0};
     IPC::message_queue::size_type recvd_size = ipc::kResponseQueueMaxMessageSize;
+    // Zajety muteks to dla odbiorcy to samo co pusta kolejka: nic jeszcze nie przyszlo. O tym, jak dlugo
+    // czekac, rozstrzyga limit ciszy w select, a `done` przerywa czekanie najdalej po limicie zajecia.
+    const auto tryReceive = [&] {
+      try {
+        return mq->try_receive(message.data(), ipc::kResponseQueueMaxMessageSize, recvd_size, priority);
+      } catch (const IPC::interprocess_exception &ex) {
+        if (!lockTimedOut(ex)) throw;
+        return false;
+      }
+    };
     while (!done) {
       bool messageReceived = false;
       // Interwal odpytywania nalezy do kolejki PUSTEJ. Sen po UDANYM odbiorze narzucal
@@ -113,7 +127,7 @@ void IpcClient::producer() {
       // szedl biezacy strumien. Oproznienie pelnej kolejki (1024 wiersze) kosztowalo przez
       // to ponad sekunde samego spania, i to na kazdym czekaniu, ktore jest juz obsluzone.
       while (!messageReceived && !done) {
-        messageReceived = mq->try_receive(message.data(), ipc::kResponseQueueMaxMessageSize, recvd_size, priority);
+        messageReceived = tryReceive();
         if (!messageReceived) std::this_thread::sleep_for(ipc::kQueuePollInterval);
       }
       if (done) continue;
@@ -128,7 +142,8 @@ void IpcClient::producer() {
     }
   } catch (const std::exception &e) {
     SPDLOG_ERROR("IPC: {} (producer queue:{})", e.what(), names_.responseQueue(getpid()));
-    done = true;
+    receiveFailed = true;  // przed done: select czyta te flage po wyjsciu z petli na done
+    done          = true;
   }
 }
 
@@ -160,19 +175,38 @@ ptree IpcClient::netClient(const std::string &netCommand, const std::string &net
     // czekania - na miejsce w kolejce komend i na odpowiedź - więc żadne nie trwa bez końca.
     const auto deadline = std::chrono::steady_clock::now() + clientResponseMaxFails_ * ipc::kClientResponsePollInterval;
 
-    const auto mq = ipc::security::openQueue(names_.queryQueue);
+    auto mq = ipc::security::openQueue(names_.queryQueue);
     std::stringstream request_stream;
     write_info(request_stream, pt_request);
     const std::string request = request_stream.str();
     // Nie timed_send: natywny backend POSIX Boosta czyta termin steady_clock jako CLOCK_REALTIME, czyli
     // chwilę dawno minioną, i pełna kolejka odmawiała od razu (#522). Odpytujemy własnym zegarem, jak take.
-    bool sent = mq->try_send(request.c_str(), request.length(), 0);
+    //
+    // Muteks kolejki trzymany dluzej niz limit zajecia nalezy do procesu zatrzymanego. Jesli to serwer,
+    // zostaje czekac do terminu. Jesli inny klient, serwer odtwarza kolejke pod ta sama nazwa, wiec
+    // nastepna proba otwiera ja od nowa; chwilowy brak nazwy to wtedy odtwarzanie, a nie brak serwera.
+    bool locked        = false;
+    const auto trySend = [&] {
+      try {
+        if (!mq) mq = ipc::security::openQueue(names_.queryQueue);
+        const bool accepted = mq->try_send(request.c_str(), request.length(), 0);
+        locked              = false;
+        return accepted;
+      } catch (const IPC::interprocess_exception &ex) {
+        if (!lockTimedOut(ex) && !(locked && ex.get_error_code() == IPC::not_found_error)) throw;
+        locked = true;
+        mq.reset();
+        return false;
+      }
+    };
+    bool sent = trySend();
     while (!sent && std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(ipc::kClientResponsePollInterval);
-      sent = mq->try_send(request.c_str(), request.length(), 0);
+      sent = trySend();
     }
     if (!sent) {
-      SPDLOG_ERROR("ipcClient: command queue '{}' stayed full until the deadline", names_.queryQueue);
+      SPDLOG_ERROR("ipcClient: command queue '{}' stayed {} until the deadline", names_.queryQueue,
+                   locked ? "locked by a stopped process" : "full");
       done = true;
       pt_response.put("error.response", "server not found");
       return pt_response;

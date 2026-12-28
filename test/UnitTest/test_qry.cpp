@@ -544,7 +544,7 @@ TEST(xqry, select_reports_stream_not_found_separately) {
 // ani jeden element. Wcześniej `select()` zwracał `true` i klient kończył się
 // ZEREM; teraz musi zameldować, że kolejki nie było.
 TEST(xqry, select_does_not_report_success_when_no_element_was_read) {
-  // covers: qry.qry.8~2
+  // covers: qry.qry.8~3
   qry_fake_known_stream obj_known(2);  // dwie proby otwarcia, zeby test byl szybki
   boost::program_options::variables_map vm;
   // Przebieg z zadeklarowanym budzetem elementow (-m N), a nie nieograniczony: tylko taki
@@ -560,7 +560,7 @@ TEST(xqry, select_does_not_report_success_when_no_element_was_read) {
 }
 
 TEST(xqry, end_of_stream_before_the_first_row_reports_no_data) {
-  // covers: qry.qry.8~2
+  // covers: qry.qry.8~3
   namespace IPC   = boost::interprocess;
   const auto name = ipc::names().responseQueue(getpid());
   struct RemoveQueue {
@@ -583,6 +583,42 @@ TEST(xqry, end_of_stream_before_the_first_row_reports_no_data) {
   const auto output = testing::internal::GetCapturedStdout();
   EXPECT_EQ(result, selectResult::noData);
   EXPECT_TRUE(output.empty());
+}
+
+// #732: wyjatek w odbiorze konczyl petle jak koniec strumienia, wiec klient, ktory dostal czesc zamowionych
+// wierszy, konczyl sie sukcesem. Trzy przypadki: przed pierwszym wierszem, po nim i po wyczerpaniu limitu.
+TEST(xqry, broken_reception_is_not_reported_as_success) {
+  // covers: qry.qry.8~3
+  namespace IPC   = boost::interprocess;
+  const auto name = ipc::names().responseQueue(getpid());
+  struct RemoveQueue {
+    std::string name;
+    ~RemoveQueue() { IPC::message_queue::remove(name.c_str()); }
+  } cleanup{name};
+  const std::array cases{std::tuple{"przed pierwszym wierszem", 3, 0, selectResult::renderFailed},
+                         std::tuple{"po czesci wierszy", 3, 1, selectResult::renderFailed},
+                         std::tuple{"po zamowionych wierszach", 1, 1, selectResult::ok}};
+  for (const auto &[label, limit, rows, expected] : cases) {
+    SCOPED_TRACE(label);
+    IPC::message_queue::remove(name.c_str());
+    IPC::message_queue queue(IPC::create_only, name.c_str(), 2, ipc::kResponseQueueMaxMessageSize,
+                             IPC::permissions(ipc::kObjectPermissions));
+    const std::string_view row = "stream core0\ncount 1\n0 17\n";
+    for (int i = 0; i < rows; ++i)
+      ASSERT_TRUE(queue.try_send(row.data(), row.size(), 0));
+    // Wadliwy wiersz dopiero po wypisaniu poprzednich: inaczej petla moglaby skonczyc sie przed nimi.
+    std::jthread sender([&queue] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      queue.try_send("}", 1, 0);
+    });
+    qry_fake_known_stream client(2);
+    boost::program_options::variables_map options;
+    testing::internal::CaptureStdout();
+    const auto actual = client.select(options, limit, "core0", {0, 0, 0});
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(actual, expected) << toString(actual);
+    EXPECT_EQ(output.find("17") != std::string::npos, rows > 0) << output;
+  }
 }
 
 TEST(xqry, completed_select_takes_precedence_over_the_silence_timeout) {
