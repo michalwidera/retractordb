@@ -628,8 +628,8 @@ set(RDB_IPC_LOCK_TIMEOUT_MS
 # Ta sama galaz na platformie Z robust mutexem: Boost budowany z emulacja ogolna
 # bierze spin_mutex jak na Darwinie, wiec obsluge martwego klienta bez robust
 # mutexa da sie sprawdzic na Linuksie (ut_ipcServer). Opcja obejmuje wszystkie
-# cele z tego samego powodu co makra limitu. Uzycie: scripts/buildrdb.sh debug
-# -DRDB_IPC_GENERIC_EMULATION=ON
+# cele z tego samego powodu co makra limitu. Uzycie: w build/Debug `cmake
+# -DRDB_IPC_GENERIC_EMULATION=ON .`, potem ninja; buildrdb.sh nie przyjmuje -D.
 option(
   RDB_IPC_GENERIC_EMULATION
   "Build Boost.Interprocess locks as the generic spin emulation (the path of platforms without robust mutexes); NOT for production"
