@@ -214,6 +214,10 @@ class query {
   /// utworzeniu, wiec ponowna kompilacja (ad hoc) nie laczy go juz z wezlem o innej nazwie - patrz
   /// compiler::deduplicateSubstrats() (#745).
   bool isCompiled = false;
+  /// Podwyrazenie FROM, z ktorego powstal substrat, zapisane nazwami strumieni planu uzytkownika; puste dla innych
+  /// wezlow. Przebiegi za RDB_OPT_* przepisuja lProgram dzialajacego substratu, a tego zapisu nie, wiec tylko po nim
+  /// widac, ze zapytanie ad hoc powtarza to samo podwyrazenie (#748).
+  std::string fromExpression;
 
   /// Rodzaj zrodla deklaracji; `none` dla SELECT i dyrektyw.
   sourceKind kind = sourceKind::none;

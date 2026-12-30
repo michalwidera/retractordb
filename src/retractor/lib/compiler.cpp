@@ -580,6 +580,20 @@ std::string compiler::composeStreamName(const std::string &sName1, const std::st
 }
 
 namespace {
+/// Zapis podwyrazenia `operator(arg2,arg1)` dla query::fromExpression. Ta sama trojka co w composeStreamName(), ale
+/// z nawiasami, ktorych nazwa strumienia miec nie moze - dlatego `A_B + C` i `A + B_C` maja rozne zapisy (#474).
+std::string composeFromExpression(const std::string &arg1, const std::string &arg2, const token &cmd) {
+  std::string parameter;
+  if (carriesParameterInToken(cmd.getCommandID())) parameter = streamNameFragment(cmd.getVT());
+  return std::format("{}[{}]({},{})", GetStringcommand_id(cmd.getCommandID()), parameter, arg2, arg1);
+}
+
+/// Zapis operandu: dla substratu jego podwyrazenie, dla kazdego innego strumienia sama nazwa.
+std::string fromExpressionOf(qTree &plan, const std::string &stream) {
+  const std::string &expression = plan.getQuery(stream).fromExpression;
+  return expression.empty() ? stream : expression;
+}
+
 /// Czy operator klauzuli FROM zjada DWA poprzedzające tokeny, czy jeden.
 ///
 /// Rozstrzyga o tym miejsce parametru, nie „dwuargumentowość" w potocznym sensie:
@@ -687,6 +701,7 @@ std::list<field> flattenArrayFields(const std::list<field> &schema) {
 TODO: Stream_MAX,MIN,AVG...
 */
 std::string compiler::extractIntermediateStreams() {
+  runningPrograms_.clear();
   coreInstance.sort();
 
   auto substratType_C = std::string(coreInstance.exists(":DEFAULT") ? "MEMORY" : "DEFAULT");
@@ -753,9 +768,24 @@ std::string compiler::extractIntermediateStreams() {
           newQuery.policy     = std::make_pair(substratType_C, 1);
           newQuery.id         = composeStreamName(arg1, arg2, *it2);
           newQuery.isSubstrat = true;
-          it2                 = currentQuery.lProgram.erase(firstArg, afterOperator);
+          const auto operand  = [this](const token &t) {
+            return t.getCommandID() == PUSH_STREAM ? fromExpressionOf(coreInstance, t.getStr_()) : streamNameFragment(t.getVT());
+          };
+          newQuery.fromExpression = composeFromExpression(operand(*argIt), argCount == 2 ? operand(*firstArg) : "", *it2);
+          it2                     = currentQuery.lProgram.erase(firstArg, afterOperator);
           currentQuery.lProgram.insert(it2, token(PUSH_STREAM, newQuery.id));
-          coreInstance.push_back(newQuery);
+          // Zapytanie ad hoc powtarza podwyrazenie dzialajacego substratu: czyta z niego, drugi wezel nie powstaje. Jego
+          // program mogl zostac przepisany (`m>1` zamiast `(src>1)>1`), a przez `m` nie widac nazwy `src`, wiec do
+          // returnRunningPrograms() wezel dostaje program pierwotny (#748).
+          const auto running = std::ranges::find_if(coreInstance, [&newQuery](const query &q) {
+            return q.isCompiled && q.id == newQuery.id && q.fromExpression == newQuery.fromExpression;
+          });
+          if (running == std::end(coreInstance)) {
+            coreInstance.push_back(newQuery);
+          } else {
+            runningPrograms_.try_emplace(running->id, running->lProgram);
+            running->lProgram = newQuery.lProgram;
+          }
           extracted = true;
           break;
         }  // Endif PUSH_STREAM, PUSH_VAL
@@ -769,6 +799,36 @@ std::string compiler::extractIntermediateStreams() {
     }  // Endwhile
   }  // Endfor
   return {"OK"};
+}
+
+/// Oddaje dzialajacym substratom programy sprzed extractIntermediateStreams() (#748).
+///
+/// MUSI stac ZA localizeFieldOffsets(): tam odwolania po nazwach staja sie numerami slotow, wiec dalej nikt nie szuka
+/// zrodel przez substraty. Musi tez stac PRZED computeLogicalOrigin(), bo poczatek, ogon i pojemnosc historii maja
+/// wyjsc dla programu, ktory naprawde dziala. Nowe substraty potrzebne tylko pierwotnemu programowi znikaja.
+void compiler::returnRunningPrograms() {
+  if (runningPrograms_.empty()) return;
+  for (auto &[id, program] : runningPrograms_)
+    coreInstance.getQuery(id).lProgram = std::move(program);
+  runningPrograms_.clear();
+  eraseUnreferencedSubstrats();
+}
+
+/// Usuwa substraty, z ktorych nikt nie czyta. Wezel skompilowany wczesniej zostaje: dziala, a program, ktory go czyta,
+/// moze czekac w runningPrograms_.
+void compiler::eraseUnreferencedSubstrats() {
+  bool removed = true;
+  while (removed) {
+    std::set<std::string> referenced;
+    for (const auto &qry : coreInstance)
+      for (const auto &item : qry.lProgram)
+        if (item.getCommandID() == PUSH_STREAM) referenced.insert(item.getStr_());
+
+    auto newEnd = std::ranges::remove_if(
+        coreInstance, [&](const query &qry) { return qry.isSubstrat && !qry.isCompiled && !referenced.contains(qry.id); });
+    removed = newEnd.begin() != coreInstance.end();
+    coreInstance.erase(newEnd.begin(), newEnd.end());
+  }
 }
 
 // Goal of this procedure is to unroll schema based of given command
@@ -2762,6 +2822,9 @@ std::string compiler::factorMatchedHashTimeMoves() {
     changed = false;
     for (size_t queryIndex = 0; queryIndex < coreInstance.size(); ++queryIndex) {
       auto &q = coreInstance.at(queryIndex);
+      // Wezel dzialajacego planu ma juz instancje, ktora czyta ze swoich zrodel. Warunki reguly potrafia zajsc dopiero
+      // w drugiej kompilacji, bo namedSourceRefs_ nie zna odwolan zamienionych w pierwszej na numery slotow.
+      if (q.isCompiled) continue;
       if (q.lProgram.size() != 3) continue;
 
       auto programIt = q.lProgram.begin();
@@ -2827,11 +2890,14 @@ std::string compiler::factorMatchedHashTimeMoves() {
         // zarazem warunkiem "brak współdzielenia", więc wyłączał regułę dokładnie
         // w planach wielozapytaniowych. Mutacja w miejscu bez niego psuje plan,
         // w którym A>i karmi także konsumenta niepasującego do wzorca reguły.
-        query hashQuery      = coreInstance.at(leftShiftIndex);
-        hashQuery.id         = hashName;
-        hashQuery.rInterval  = queryInterval;
-        hashQuery.isSubstrat = true;
-        hashQuery.lProgram   = {
+        query hashQuery          = coreInstance.at(leftShiftIndex);
+        hashQuery.id             = hashName;
+        hashQuery.rInterval      = queryInterval;
+        hashQuery.isSubstrat     = true;
+        hashQuery.isCompiled     = false;
+        hashQuery.fromExpression = composeFromExpression(fromExpressionOf(coreInstance, rightSource),
+                                                         fromExpressionOf(coreInstance, leftSource), token(STREAM_HASH));
+        hashQuery.lProgram       = {
             token(PUSH_STREAM, leftSource),
             token(PUSH_STREAM, rightSource),
             token(STREAM_HASH),
@@ -2862,7 +2928,8 @@ std::string compiler::factorMatchedHashTimeMoves() {
       const bool rightOrphaned = countConsumers(rightShiftName) == 0;
       if (leftOrphaned || rightOrphaned) {
         auto removed = std::ranges::remove_if(coreInstance, [&](const query &candidate) {
-          return (leftOrphaned && candidate.id == leftShiftName) || (rightOrphaned && candidate.id == rightShiftName);
+          return !candidate.isCompiled &&
+                 ((leftOrphaned && candidate.id == leftShiftName) || (rightOrphaned && candidate.id == rightShiftName));
         });
         coreInstance.erase(removed.begin(), removed.end());
       }
@@ -2938,8 +3005,9 @@ std::string compiler::deduplicateSubstrats() {
         if (it2 == it) continue;
         // Wezel skompilowany wczesniej liczy juz w dzialajacym planie. Zastapiony - zabralby konsumentom historie;
         // podstawiony pod nowe zapytanie - moze miec za krotki pierscien albo niesc wyrazenia zamiast rekordu FROM
-        // (substrat z shareEquivalentSelectComputations()). Rowna nazwa to ten sam wezel, importFrom() go nie powiela.
-        if (it->id != it2->id && (it->isCompiled || it2->isCompiled)) continue;
+        // (substrat z shareEquivalentSelectComputations()). Powtorzonego podwyrazenia tu nie ma: nie powstaje dla niego
+        // drugi wezel (extractIntermediateStreams()).
+        if (it->isCompiled || it2->isCompiled) continue;
         if (it2->rInterval != it->rInterval) continue;
         if (it2->lProgram.size() != it->lProgram.size()) continue;
         if (it2->lSchema.size() != it->lSchema.size()) continue;
@@ -3173,19 +3241,7 @@ std::string compiler::shareEquivalentSelectComputations() {
 
   if (!changed) return {"OK"};
 
-  bool removed = true;
-  while (removed) {
-    std::set<std::string> referenced;
-    for (const auto &qry : coreInstance)
-      for (const auto &item : qry.lProgram)
-        if (item.getCommandID() == PUSH_STREAM) referenced.insert(item.getStr_());
-
-    auto newEnd =
-        std::ranges::remove_if(coreInstance, [&](const query &qry) { return qry.isSubstrat && !referenced.contains(qry.id); });
-    removed = newEnd.begin() != coreInstance.end();
-    coreInstance.erase(newEnd.begin(), newEnd.end());
-  }
-
+  eraseUnreferencedSubstrats();
   coreInstance.topologicalSort();
   return {"OK"};
 }
@@ -4208,6 +4264,7 @@ void compiler::reset() {
   selectSharingScope_.clear();
   namedSourceRefs_.clear();
   fieldNameWarnings_.clear();
+  runningPrograms_.clear();
 }
 
 /// Nie rzuca. Blad planu wraca STATUSEM - to jest cala umowa tej funkcji. Wolajacych jest
@@ -4346,6 +4403,8 @@ std::string compiler::compile() {
 
   result = localizeFieldOffsets();
   if (result != "OK") return result;
+
+  returnRunningPrograms();
 
   // Po wszystkich przepisaniach planu - ogon liczymy dla planu, który faktycznie pójdzie do wykonania.
   // Pojemność historii zależy od tej wartości: opóźniony konsument może nadal

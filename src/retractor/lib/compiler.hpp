@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <list>
 #include <map>
 #include <optional>
 #include <set>
@@ -77,6 +78,7 @@ inline constexpr std::string_view kInternalCompilerError = "internal compiler er
 /// - [compiler.compiler.28~1] plan, w którym strumień użytkownika albo deklaracja nosi nazwę substratu, odrzucać z tą nazwą niezależnie od kolejności zapytań i przełączników RDB_OPT_*, także przy dołączaniu zapytania do działającego planu; nazwę zgodną z konwencją kompilatora przyjmować, dopóki w planie nie powstaje taki substrat (#747).
 /// - [compiler.compiler.29~1] plan, w którym dwa strumienie użytkownika albo deklaracje mają tę samą nazwę, odrzucać z tą nazwą, także przy równych definicjach, niezależnie od ich kolejności i przełączników RDB_OPT_*; powtórzonych dyrektyw nie traktować jak strumieni (#763).
 /// - [compiler.compiler.30~1] z listy `X.*` oddawać tylko pola strumienia `X`, o nazwach `X_0`, `X_1`, ..., a cały rekord FROM pod nazwami z `*`, gdy `X` wypełnia go samo albo jest nazwą zapytania; `X` spoza FROM, spoza planu i bez spójnego bloku pól w FROM odrzucać, niezależnie od przełączników RDB_OPT_* (#756).
+/// - [compiler.compiler.31~1] zapytanie dołączane do działającego planu, które powtarza podwyrażenie jego strumienia pośredniego, przyjmować także wtedy, gdy optymalizacja przepisała program tego strumienia: czytać z niego bez zmiany jego programu i bez dodatkowych strumieni pośrednich, a nazwy w zapytaniu rozwiązywać według pierwotnego podwyrażenia (#748).
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;
@@ -134,6 +136,9 @@ struct compiler {
   std::map<std::string, int> fromWidthMemo_;
   std::map<std::pair<std::string, std::string>, std::optional<int>> fromSpanMemo_;
   std::vector<std::string> fieldNameWarnings_;
+  /// Programy dzialajacych substratow, ktorym extractIntermediateStreams() przywrocilo na czas rozwiazywania nazw
+  /// program pierwotny (#748); oddaje je returnRunningPrograms().
+  std::map<std::string, std::list<token>> runningPrograms_;
   [[nodiscard]] std::string checkRecordShape(const query &q, std::int64_t *planElements) const;
   std::string checkInputRecord(query &q);
   /// "OK" i schemat w `schema` albo status odmowy (schemat nietkniety). Status, a nie
@@ -158,6 +163,8 @@ struct compiler {
   std::string substituteOrdinal(query &instance, int ordinal);
   std::string resolveStreamIntervals();
   std::string extractIntermediateStreams();
+  void returnRunningPrograms();
+  void eraseUnreferencedSubstrats();
   std::string expandSchemaWildcards();
   std::string keepFieldsOfStream(query &q, const std::string &name);
   std::string expandIndexWildcards(query &q);

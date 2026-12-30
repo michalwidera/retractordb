@@ -7624,3 +7624,236 @@ TEST(xcompiler, qualified_star_follows_the_same_rules_next_to_a_compiled_plan) {
       attach(copy, "SELECT aux.* STREAM y FROM m").starts_with("Stream 'y' refers to 'aux', which is not in its FROM clause."));
   EXPECT_EQ(attach(copy, "SELECT nosuch.* STREAM y FROM m"), "Stream 'y' refers to 'nosuch.*', but there is no stream 'nosuch'");
 }
+
+// ---- #748: zapytanie ad hoc powtarza podwyrazenie, ktorego program przepisala optymalizacja ----
+
+namespace {
+struct attachOutcome {
+  std::string status;
+  std::set<std::string> added;
+};
+
+/// Droga executorsm::getAdHoc(): kompilacja kopii planu, import nowych wezlow i kompilacja planu dzialajacego.
+attachOutcome attachTo(qTree &live, compiler &liveCompiler, const std::string &statement) {
+  qTree copy                             = live;
+  const auto [status, keyword, attached] = parserRQLString(copy, statement);
+  if (status != "OK") return {.status = "parse: " + status, .added = {}};
+  if (const std::string response = compiler(copy).compile(); response != "OK") return {.status = response, .added = {}};
+  const auto added = liveCompiler.importFrom(copy);
+  return {.status = liveCompiler.compile(), .added = {added.begin(), added.end()}};
+}
+
+std::map<std::string, std::string> programsOf(qTree &plan) {
+  std::map<std::string, std::string> programs;
+  for (auto &q : plan)
+    programs[q.id] = fromProgram(q);
+  return programs;
+}
+
+const std::string kCopyOfShift  = "SELECT * STREAM m FROM src>1\n";
+const std::string kDoubleShift  = "SELECT * STREAM y FROM ((src>1)>1)+aux\n";
+const std::string kShiftedPair  = "SELECT * STREAM y FROM ((src>1)#(src2>1))+aux\n";
+const std::string kTripleShift  = "SELECT * STREAM y FROM (((src>1)>1)>5)+aux\n";
+const std::string kShiftOfCopy  = "SELECT * STREAM p FROM ((m>1)>3)+aux\n";
+const std::string kDoubleShiftN = "STREAM_TIMEMOVE_1_STREAM_TIMEMOVE_1_src";
+}  // namespace
+
+// Zapytanie czyta z wezla, ktory juz dziala. Nowy jest tylko strumien uzytkownika, a dzialajace programy sie nie zmieniaja.
+TEST(xcompiler, attached_query_reads_the_running_substrate_of_a_repeated_subexpression) {
+  // covers: compiler.compiler.31~1
+  using names = std::vector<std::string>;
+  using added = std::set<std::string>;
+  struct attachment {
+    std::string running;
+    std::string statement;
+    std::string stream;
+    names sources;
+    std::vector<int> slots;
+    added created;
+  };
+  const std::string twice = "STREAM_ADD_" + kDoubleShiftN + "_" + kDoubleShiftN;
+#if RDB_OPT_DEDUP_SUBSTRATES
+  const added shifted{"STREAM_TIMEMOVE_1_src", "q"};
+#else
+  const added shifted{"q"};  // `src>1` dziala dalej, bo `m` go nie zastapilo
+#endif
+#if RDB_OPT_FACTOR_MATCHED_HASH_TIMEMOVES
+  const added factored{"q"};
+#else
+  const added factored{"STREAM_HASH_STREAM_TIMEMOVE_1_src_STREAM_TIMEMOVE_1_src2", "q"};
+#endif
+  const std::vector<attachment> cases{
+      {kCopyOfShift + kDoubleShift, "SELECT * STREAM q FROM ((src>1)>1)+aux", "q", {kDoubleShiftN, "aux"}, {0, 1, 2}, {"q"}},
+      {kDoubleShift + kCopyOfShift, "SELECT * STREAM q FROM ((src>1)>1)+aux", "q", {kDoubleShiftN, "aux"}, {0, 1, 2}, {"q"}},
+      {kCopyOfShift + kDoubleShift,
+       "SELECT * STREAM q FROM ((src>1)>1)+src2",
+       "q",
+       {kDoubleShiftN, "src2"},
+       {0, 1, 2, 3},
+       {"q"}},
+      {kCopyOfShift + kDoubleShift, "SELECT * STREAM q FROM (src>1)>1", "q", {"STREAM_TIMEMOVE_1_src"}, {0, 1}, shifted},
+      // Nazwy znacza to, co w zapisanym podwyrazeniu, choc dzialajacy wezel czyta z `m`.
+      {kCopyOfShift + kDoubleShift,
+       "SELECT src[0], w, u STREAM q FROM ((src>1)>1)+aux",
+       "q",
+       {kDoubleShiftN, "aux"},
+       {0, 1, 2},
+       {"q"}},
+      {kCopyOfShift + kDoubleShift, "SELECT src.* STREAM q FROM aux+((src>1)>1)", "q", {"aux", kDoubleShiftN}, {1, 2}, {"q"}},
+      {kCopyOfShift + kDoubleShift,
+       "SELECT " + kDoubleShiftN + "[1] STREAM q FROM ((src>1)>1)+aux",
+       "q",
+       {kDoubleShiftN, "aux"},
+       {1},
+       {"q"}},
+      // To samo podwyrazenie dwa razy w jednym zapytaniu i w rodzinie generatora.
+      {kCopyOfShift + kDoubleShift,
+       "SELECT * STREAM q FROM (((src>1)>1)+((src>1)>1))+aux",
+       "q",
+       {twice, "aux"},
+       {0, 1, 2, 3, 4},
+       {twice, "q"}},
+      {kCopyOfShift + kDoubleShift,
+       "SELECT src[$] STREAM cell[2] FROM ((src>1)>1)+aux",
+       "cell$1",
+       {kDoubleShiftN, "aux"},
+       {1},
+       {"cell$0", "cell$1"}},
+      // Program przepisala faktoryzacja przeplotu: kopii `m` w planie nie ma.
+      {kShiftedPair,
+       "SELECT * STREAM q FROM ((src>1)#(src2>1))+aux",
+       "q",
+       {"STREAM_HASH_STREAM_TIMEMOVE_1_src_STREAM_TIMEMOVE_1_src2", "aux"},
+       {0, 1, 2},
+       {"q"}},
+      // Wezel `(src>1)#(src2>1)` utworzyla dla `y` faktoryzacja i sama go przepisala na `(src#src2)>2`.
+      {"SELECT * STREAM y FROM ((src>1)>1)#((src2>1)>1)",
+       "SELECT * STREAM q FROM ((src>1)#(src2>1))+aux",
+       "q",
+       {"STREAM_HASH_STREAM_TIMEMOVE_1_src_STREAM_TIMEMOVE_1_src2", "aux"},
+       {0, 1, 2},
+       factored},
+      // Substrat `(src>1)>1` ustapil miejsca substratowi `m>1`, wiec przepisany jest wezel nad nim.
+      {kCopyOfShift + kTripleShift + kShiftOfCopy,
+       "SELECT * STREAM q FROM (((src>1)>1)>5)+aux",
+       "q",
+       {"STREAM_TIMEMOVE_5_" + kDoubleShiftN, "aux"},
+       {0, 1, 2},
+       {"q"}},
+  };
+  for (const auto &[running, statement, stream, sources, slots, created] : cases) {
+    SCOPED_TRACE(running + "<- " + statement);
+    qTree live;
+    ASSERT_EQ(parsePlanText(live, std::string(kStarSources) + kPairSource + running).status, "OK");
+    compiler liveCompiler(live);
+    ASSERT_EQ(liveCompiler.compile(), "OK");
+    const auto before = programsOf(live);
+
+    const auto outcome = attachTo(live, liveCompiler, statement);
+    ASSERT_EQ(outcome.status, "OK");
+    EXPECT_EQ(outcome.added, created);
+    EXPECT_EQ(sourcesOf(live, stream), sources);
+    EXPECT_EQ(slotsOf(live, stream), slots);
+    const auto after = programsOf(live);
+    for (const auto &[id, program] : before)
+      EXPECT_EQ(after.at(id), program) << id;
+  }
+}
+
+// Kolejne dolaczenie widzi wezly dodane przez poprzednie tak samo jak wezly planu startowego.
+TEST(xcompiler, repeated_subexpression_is_recognised_after_an_earlier_attachment) {
+  // covers: compiler.compiler.31~1
+  using added = std::set<std::string>;
+  qTree live;
+  ASSERT_EQ(parsePlanText(live, std::string(kStarSources) + kPairSource + kCopyOfShift).status, "OK");
+  compiler liveCompiler(live);
+  ASSERT_EQ(liveCompiler.compile(), "OK");
+  const auto first = attachTo(live, liveCompiler, "SELECT * STREAM q FROM ((src>1)#(src2>1))+aux");
+  ASSERT_EQ(first.status, "OK");
+  EXPECT_TRUE(first.added.contains("STREAM_HASH_STREAM_TIMEMOVE_1_src_STREAM_TIMEMOVE_1_src2"));
+  for (const std::string name : {"q2", "q3"}) {
+    const auto next = attachTo(live, liveCompiler, "SELECT * STREAM " + name + " FROM ((src>1)#(src2>1))+src2");
+    ASSERT_EQ(next.status, "OK");
+    EXPECT_EQ(next.added, added{name});
+  }
+}
+
+// Odmowa nie zalezy od tego, czy podwyrazenie juz dziala: `m` nie wchodzi do FROM, a skladowej przeplotu nie widac.
+TEST(xcompiler, repeated_subexpression_does_not_widen_the_names_of_from) {
+  // covers: compiler.compiler.31~1
+  const auto refusal = [](const std::string &running, const std::string &statement) {
+    qTree live;
+    const std::string status = compilePlan(live, running);
+    if (status != "OK") return "running: " + status;
+    compiler liveCompiler(live);
+    return attachTo(live, liveCompiler, statement).status;
+  };
+  EXPECT_TRUE(refusal(kCopyOfShift + kDoubleShift, "SELECT m[0] STREAM q FROM ((src>1)>1)+aux")
+                  .starts_with("Stream 'q' refers to 'm', which is not in its FROM clause."));
+  EXPECT_TRUE(refusal(kShiftedPair, "SELECT src[0] STREAM q FROM ((src>1)#(src2>1))+aux")
+                  .starts_with("Stream 'q' refers to 'src', which is a constituent of an interleave (#)."));
+}
+
+// Rowna nazwa nie wystarcza (#474): `A_B + C` i `A + B_C` daja STREAM_ADD_A_B_C przy roznych programach.
+TEST(xcompiler, colliding_substrate_names_stay_refused_next_to_a_running_plan) {
+  // covers: compiler.compiler.5~1, compiler.compiler.31~1
+  const std::string sources =
+      "DECLARE v INTEGER STREAM A_B, 1 TEXTFILE 'ab.txt'\nDECLARE v INTEGER STREAM C, 1 TEXTFILE 'c.txt'\n"
+      "DECLARE v INTEGER STREAM A, 1 TEXTFILE 'a.txt'\nDECLARE v INTEGER STREAM B_C, 1 TEXTFILE 'bc.txt'\n";
+  // Z kopia `m` nazwa STREAM_ADD_A_B_C jest w dzialajacym planie wolna, a rozne sa dopiero wezly nad nia.
+  for (const std::string copy : {"", "SELECT * STREAM m FROM A_B+C\n"}) {
+    SCOPED_TRACE(copy);
+    qTree live;
+    ASSERT_EQ(compilePlan(live, sources + copy + "SELECT * STREAM y FROM ((A_B+C)>1)+aux"), "OK");
+    compiler liveCompiler(live);
+    const std::string refused = attachTo(live, liveCompiler, "SELECT * STREAM q FROM ((A+B_C)>1)+aux").status;
+    EXPECT_TRUE(refused.starts_with("Substrate name '") && refused.ends_with("' denotes two different programs")) << refused;
+    EXPECT_FALSE(live.exists("q"));
+    EXPECT_EQ(attachTo(live, liveCompiler, "SELECT * STREAM q FROM ((A_B+C)>1)+aux").status, "OK");
+  }
+}
+
+// Druga kompilacja nie przepisuje ani nie usuwa wezlow, ktore dzialaja, takze gdy warunki optymalizacji zachodza dopiero w niej.
+TEST(xcompiler, attaching_a_query_leaves_running_programs_to_themselves) {
+  // covers: compiler.compiler.22~1, compiler.compiler.31~1
+  const std::vector<std::pair<std::string, std::string>> cases{
+      // `k` nazywa wezel przeplotu, wiec faktoryzacja omija `y`. W drugiej kompilacji nazwy juz nie ma, jest numer slotu.
+      {"SELECT * STREAM y FROM (src>5)#(src2>5)\nSELECT STREAM_HASH_src_src2[0] STREAM k FROM (src#src2)>1",
+       "SELECT * STREAM q FROM aux>1"},
+      // Po zwinieciu stalych instancje rodziny licza to samo. Wspolny SELECT sprzata substraty bez konsumentow, a wezel
+      // z faktoryzacji czeka na oddanie programu.
+      {kShiftedPair, "SELECT aux[0]*2+($-$) STREAM cell[2] FROM ((src>1)#(src2>1))+aux"},
+      // Faktoryzacja nowego przeplotu usuwa przesuniecia bez konsumentow, a `m>1` czyta juz tylko wezel, ktory czeka na
+      // oddanie programu: powstal z `((aux>1)>1)+((src>1)>1)`, a dziala jako `((aux>1)>1)+(m>1)`.
+      {kCopyOfShift + "SELECT * STREAM AA FROM aux>1\nSELECT * STREAM y FROM (((aux>1)>1)+((src>1)>1))+src2\n"
+                      "SELECT * STREAM p FROM ((AA>1)+(m>1))+src2",
+       "SELECT * STREAM q FROM (((aux>1)>1)+((src>1)>1))+((m>1)#(src2>1))"},
+  };
+  for (const auto &[running, statement] : cases) {
+    SCOPED_TRACE(running + "<- " + statement);
+    qTree live;
+    ASSERT_EQ(compilePlan(live, running), "OK");
+    const auto before = programsOf(live);
+    compiler liveCompiler(live);
+    ASSERT_EQ(attachTo(live, liveCompiler, statement).status, "OK");
+    const auto after = programsOf(live);
+    for (const auto &[id, program] : before) {
+      ASSERT_TRUE(after.contains(id)) << id;
+      EXPECT_EQ(after.at(id), program) << id;
+    }
+  }
+}
+
+// Nowy przeplot przechodzi faktoryzacje do konca, choc przesuniecia, z ktorych powstaje, juz dzialaja.
+TEST(xcompiler, attached_query_is_factored_like_in_the_startup_plan) {
+  // covers: compiler.compiler.10~1, compiler.compiler.31~1
+  const std::string running   = "SELECT * STREAM p FROM ((src>1)>1)+aux\nSELECT * STREAM r FROM ((src2>1)>1)+aux\n";
+  const std::string statement = "SELECT * STREAM q FROM ((src>1)>1)#((src2>1)>1)";
+  qTree startup;
+  ASSERT_EQ(compilePlan(startup, running + statement), "OK");
+  qTree live;
+  ASSERT_EQ(compilePlan(live, running), "OK");
+  compiler liveCompiler(live);
+  ASSERT_EQ(attachTo(live, liveCompiler, statement).status, "OK");
+  EXPECT_EQ(programsOf(live), programsOf(startup));
+}
