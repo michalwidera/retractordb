@@ -69,6 +69,7 @@ inline constexpr std::string_view kInternalCompilerError = "internal compiler er
 /// - [compiler.compiler.20~1] po udanej kompilacji przez fieldNameWarnings zwracać po jednym ostrzeżeniu na odwołanie po nazwie z listy SELECT i z reguły, które w wydaniu 0.1.18 wskazywało inne pole, z zapisem obu pól przez indeks; odwołanie do nazwy, którą miało tylko 0.1.18, odrzucać z zapisem dawnego pola.
 /// - [compiler.compiler.21~1] zastępować substrat strumieniem użytkownika tylko wtedy, gdy pole k tego strumienia jest niezmienioną kopią slotu k rekordu FROM, jego retencja zostawia co najmniej tyle rekordów co retencja substratu, a każde odwołanie planu czyta po zastąpieniu ten sam slot co przed nim (#745).
 /// - [compiler.compiler.22~1] przy ponownej kompilacji planu nie łączyć deduplikacją węzła skompilowanego wcześniej z węzłem o innej nazwie, tak aby dołączenie zapytania nie zmieniało źródeł działających strumieni (#745).
+/// - [compiler.compiler.23~1] odwołanie do składowej przeplotu odrzucać tak samo niezależnie od przełączników RDB_OPT_*: przed pierwszym przebiegiem za przełącznikiem wiązać nazwy pól ze strumieniami i sprawdzać składowe, a faktoryzacji przesunięć nie stosować, gdy plan nazywa węzeł przeplotu, który by utworzyła lub użyła ponownie (#749).
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;
@@ -111,7 +112,7 @@ struct compiler {
   std::set<std::string> selectSharingScope_;
   rdb::retention_t defaultRetention_{.segments = 0, .capacity = 0};
   /// Nazwy strumieni, po których sięgnął UŻYTKOWNIK, per zapytanie - sprawdzane przez bramkę
-  /// przeplotu w localizeFieldOffsets(). Zbierane z dwóch miejsc, bo formy zapisu różnią się
+  /// przeplotu w checkInterleaveReferences(). Zbierane z dwóch miejsc, bo formy zapisu różnią się
   /// momentem, w którym znana jest nazwa strumienia:
   ///  * `A[0]` i `A.pole` - snapshotNamedSourceRefs(), przed pierwszym przebiegiem, bo później
   ///    buildOutputSchema() syntetyzuje własne PUSH_ID2 i typ tokenu przestaje odróżniać
@@ -158,6 +159,7 @@ struct compiler {
   std::string checkFieldNameReferences();
   std::string checkFieldNames(const std::list<token> &program, query &q, const std::string &ruleName);
   std::string resolveFieldReferences();
+  std::string checkInterleaveReferences();
   std::string resolveWindowAggregates();
   std::string inferFieldShapes();
   std::string checkRuleConditionShapes();
@@ -165,7 +167,7 @@ struct compiler {
   std::map<std::string, int> sourceOffsetsInFrom(query &q, std::set<std::string> &viaInterleave);
   void collectTransitiveOffsets(const std::string &srcId, int baseOffset, bool viaHash, std::map<std::string, int> &result,
                                 std::set<std::string> &viaInterleave);
-  std::vector<std::pair<std::optional<int>, bool>> referencedInputSlots(query &q);
+  std::vector<std::optional<int>> referencedInputSlots(query &q);
   std::string validateSubstratNameUniqueness();
   std::string validateConstraints();
   std::expected<std::map<std::string, int>, std::string> computeRequiredCapacities();

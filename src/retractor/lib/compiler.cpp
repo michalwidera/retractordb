@@ -1507,7 +1507,7 @@ std::string compiler::checkFieldNames(const std::list<token> &program, query &q,
       const auto [source1, source2, cmd]{GetArgs(q.lProgram)};
       sources.push_back(source1);
       // Strumien dodany do siebie to jedno zrodlo: obie polowy rekordu sa rowne. Przeplot odrzuca
-      // takie odwolanie w localizeFieldOffsets().
+      // takie odwolanie w checkInterleaveReferences().
       if (cmd.getCommandID() == STREAM_ADD && source2 != source1) sources.push_back(source2);
     }
 
@@ -1663,26 +1663,16 @@ std::map<std::string, int> compiler::sourceOffsetsInFrom(query &q, std::set<std:
   return offsetItem;
 }
 
-std::string compiler::localizeFieldOffsets() {
-  std::map<std::string, std::map<std::string, int>> offsetMap;
-  std::map<std::string, std::set<std::string>> interleavedSources;
-
-  // This loop fill&create OffsetMap structure.
-  for (auto &q : coreInstance) {  // for each query
-    if (q.isReductionRequired()) {
-      return internalCompilerError(
-          fmt::format("compiler: query '{}' requires reduction at this stage - pipeline invariant violated", q.id));
-    }  // that has at least two arguments
-    std::set<std::string> viaInterleave;  // składowe, których tożsamość zniosło `#`
-    offsetMap[q.id]          = sourceOffsetsInFrom(q, viaInterleave);
-    interleavedSources[q.id] = viaInterleave;
-  }
-
+/// Odmowa odwolania do skladowej przeplotu.
+///
+/// MUSI stac PRZED przebiegami za RDB_OPT_*: factorMatchedHashTimeMoves() zamienia `(A>i)#(B>j)` na `(A#B)>k`, wiec
+/// `v` wskazywaloby po niej caly przeplot zamiast skladowej i plan przechodzilby tylko przy wlaczonym przelaczniku (#749).
+std::string compiler::checkInterleaveReferences() {
   // Bramka F9 (D-F1 = S3, 2026-08-09). `A[0]` na liście pól nie znaczy „bieżąca wartość
   // strumienia A" - znaczy pozycję w schemacie strumienia z FROM, liczoną od miejsca wejścia
   // A do złączenia. Przeplot wymaga IDENTYCZNYCH schematów obu argumentów i wydaje jeden
   // strumień o tym samym schemacie, więc pozycja k lewej składowej i pozycja k prawej to TA
-  // SAMA pozycja - pętla wyżej zeruje offsety obu. Skutkiem było, że `A[0]-B[0]` nad `A#B`
+  // SAMA pozycja - sourceOffsetsInFrom() zeruje offsety obu. Skutkiem było, że `A[0]-B[0]` nad `A#B`
   // kompilowało się po cichu do `roznica[0]-roznica[0]`, czyli tożsamościowego zera: dwa
   // syntaktycznie różne odwołania dawały tożsamy wynik, a kompilator o tym nie mówił.
   //
@@ -1693,18 +1683,35 @@ std::string compiler::localizeFieldOffsets() {
   // Sprawdzamy WYŁĄCZNIE odwołania napisane przez użytkownika (namedSourceRefs_). PUSH_ID
   // wygenerowane przez buildOutputSchema() dla `SELECT *` i dla substratów wskazują ten jedyny
   // schemat, jaki po `#` istnieje, i dwuznaczne nie są.
-  for (const auto &q : coreInstance) {
+  for (auto &q : coreInstance) {
     const auto refs = namedSourceRefs_.find(q.id);
     if (refs == namedSourceRefs_.end()) continue;
+    std::set<std::string> viaInterleave;  // składowe, których tożsamość zniosło `#`
+    sourceOffsetsInFrom(q, viaInterleave);
     for (const auto &name : refs->second) {
       if (name == q.id) continue;
-      if (!interleavedSources[q.id].contains(name)) continue;
+      if (!viaInterleave.contains(name)) continue;
       SPDLOG_ERROR("Reference to '{}' in stream '{}' reaches a constituent of an interleave (#). q.id={}", name, q.id, q.id);
       return std::string("Stream '" + q.id + "' refers to '" + name +
                          "', which is a constituent of an interleave (#). After # the constituents share one schema, so "
                          "this reference cannot be told apart from the other constituent's. Refer to '" +
                          q.id + "' by its own name, or recover the constituent with de-interleave (& / %).");
     }
+  }
+  return {"OK"};
+}
+
+std::string compiler::localizeFieldOffsets() {
+  std::map<std::string, std::map<std::string, int>> offsetMap;
+
+  // This loop fill&create OffsetMap structure.
+  for (auto &q : coreInstance) {  // for each query
+    if (q.isReductionRequired()) {
+      return internalCompilerError(
+          fmt::format("compiler: query '{}' requires reduction at this stage - pipeline invariant violated", q.id));
+    }  // that has at least two arguments
+    std::set<std::string> viaInterleave;
+    offsetMap[q.id] = sourceOffsetsInFrom(q, viaInterleave);
   }
 
   // This loop converts with help of offsetMap
@@ -2170,7 +2177,7 @@ void compiler::replaceStreamReferences(const std::string &oldName, const std::st
   for (auto &q : coreInstance)
     retargetSchemaReferences(q, oldName, newName);
 
-  // Bramka `#` w localizeFieldOffsets() pyta o nazwe zrodla, wiec zbior nazw idzie za odwolaniami.
+  // localizeFieldOffsets() po tym zbiorze odroznia odwolanie uzytkownika od wlasnego, wiec idzie on za odwolaniami.
   for (auto &names : namedSourceRefs_ | std::views::values)
     if (names.erase(oldName) > 0) names.insert(newName);
 }
@@ -2655,6 +2662,11 @@ std::string compiler::factorMatchedHashTimeMoves() {
       const auto queryInterval = q.rInterval;
 
       const std::string hashName = composeStreamName(rightSource, leftSource, token(STREAM_HASH));
+      // Uzytkownik nazwal ten wezel, choc bez reguly nie musi go byc w FROM - przepisanie wstawiloby go tam
+      // i odwolanie, ktore ma dostac odmowe, przechodziloby tylko przy wlaczonym przelaczniku (#749).
+      if (std::ranges::any_of(namedSourceRefs_ | std::views::values,
+                              [&hashName](const auto &names) { return names.contains(hashName); }))
+        continue;
       const bool hashNameExists =
           std::ranges::any_of(coreInstance, [&hashName](const query &candidate) { return candidate.id == hashName; });
       const size_t hashIndex = findUniqueQueryIndex(hashName);
@@ -2733,16 +2745,16 @@ std::optional<int> inputSlotOfReference(const query &q, const std::map<std::stri
 }  // namespace
 
 /// Slot rekordu wejsciowego dla kazdego odwolania z listy SELECT, w kolejnosci zapisu; nullopt, gdy nazwy nie ma
-/// w FROM. Druga skladowa: tozsamosc zrodla zniosl przeplot, czyli odwolanie po nazwie bedzie odmowa.
-std::vector<std::pair<std::optional<int>, bool>> compiler::referencedInputSlots(query &q) {
+/// w FROM.
+std::vector<std::optional<int>> compiler::referencedInputSlots(query &q) {
   std::set<std::string> viaInterleave;
   const auto offsets = sourceOffsetsInFrom(q, viaInterleave);
-  std::vector<std::pair<std::optional<int>, bool>> slots;
+  std::vector<std::optional<int>> slots;
   for (const auto &f : q.lSchema)
     for (const auto &t : f.lProgram) {
       if (t.getCommandID() != PUSH_ID) continue;
       const auto &[stream, index] = std::get<std::pair<std::string, int>>(t.getVT());
-      slots.emplace_back(inputSlotOfReference(q, offsets, stream, index), viaInterleave.contains(stream));
+      slots.push_back(inputSlotOfReference(q, offsets, stream, index));
     }
   return slots;
 }
@@ -2767,7 +2779,7 @@ bool compiler::canReplaceSubstrat(const query &substrat, query &user) {
       user.lSchema, [](const field &f) { return f.lProgram.size() == 1 && f.lProgram.front().getCommandID() == PUSH_ID; });
   if (!readsOnly) return false;
   int position = 0;
-  for (const auto &[slot, viaInterleave] : referencedInputSlots(user))
+  for (const auto &slot : referencedInputSlots(user))
     if (slot != position++) return false;
 
   qTree replaced = coreInstance;
@@ -4104,9 +4116,18 @@ std::string compiler::compile() {
   result = checkFieldNameReferences();
   if (result != "OK") return result;
 
+  // MUSI stac PRZED przebiegami za RDB_OPT_*, bo obydwa zmieniaja znaczenie samej nazwy pola. Faktoryzacja usuwa
+  // z FROM skladowe przeplotu (#749). Deduplikacja zastepuje substrat strumieniem uzytkownika, ktory ma wlasne nazwy
+  // pol, wiec `v` z `FROM (src>1)+aux` przestawaloby istniec albo znaczyloby inne pole zaleznie od reszty planu (#745).
+  result = resolveFieldReferences();
+  if (result != "OK") return result;
+
+  result = checkInterleaveReferences();
+  if (result != "OK") return result;
+
   // Niezmiennik D3 sprawdzany wokół KAŻDEGO przebiegu przepisującego z osobna. Jednego snapshotu
   // "przed optymalizacjami" zrobić się nie da, bo przebiegi przepisujące są przeplecione
-  // z przebiegami dopełniającymi schemat (resolveFieldReferences) - te legalnie zmieniają
+  // z przebiegami dopełniającymi schemat (inferFieldShapes) - te legalnie zmieniają
   // listę pól. Rozwinięcie [_] jest już za nami: dzieje się w expandSchemaWildcards().
   std::map<std::string, std::vector<std::string>> namesBeforeRewrite;
 
@@ -4117,11 +4138,6 @@ std::string compiler::compile() {
   result = verifyUserFieldNamesPreserved(namesBeforeRewrite);
   if (result != "OK") return result;
 #endif
-
-  // MUSI stac PRZED deduplikacja: ta zastepuje substrat strumieniem uzytkownika, ktory ma wlasne nazwy pol, wiec
-  // `v` z `FROM (src>1)+aux` przestawaloby istniec albo znaczyloby inne pole zaleznie od reszty planu (#745).
-  result = resolveFieldReferences();
-  if (result != "OK") return result;
 
   planBench.capture(rdb::probe::planStage::preDedup, coreInstance);
 #if RDB_OPT_DEDUP_SUBSTRATES

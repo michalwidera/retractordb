@@ -6922,3 +6922,88 @@ TEST(xcompiler, attaching_a_query_does_not_merge_it_with_the_running_plan) {
     EXPECT_EQ(sourcesOf(live, reader), (std::vector<std::string>{source}));
   }
 }
+
+// ---- #749: przyjecie planu nie zalezy od faktoryzacji przesuniec przez przeplot (R1) ----
+
+namespace {
+std::string planStatus(const std::string &queries) {
+  qTree plan;
+  return compilePlan(plan, queries);
+}
+}  // namespace
+
+// R1 zamienia `(src>1)#(src2>1)` na `(src#src2)>2`, wiec skladowa znika z FROM. Odmowa musi zapasc wczesniej.
+TEST(xcompiler, interleave_constituent_is_refused_before_the_factorization_hides_it) {
+  // covers: compiler.compiler.10~1, compiler.compiler.23~1
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {"SELECT v STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT v+1 STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT v STREAM y FROM (src>2)#(src2>2)", "STREAM_TIMEMOVE_2_src"},
+      {"SELECT v STREAM y FROM (src>0)#(src2>0)", "STREAM_TIMEMOVE_0_src"},
+      {"SELECT x STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src2"},
+      {"SELECT v[0] STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT src[0] STREAM y FROM (src>1)#(src2>1)", "src"},
+      {"SELECT src[0] STREAM y FROM ((src>1)#(src2>1))+aux", "src"},
+      // Nazwa substratu, ktory R1 usuwa.
+      {"SELECT STREAM_TIMEMOVE_1_src[0] STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT STREAM_TIMEMOVE_1_src[_] STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT STREAM_TIMEMOVE_1_src.* STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT STREAM_TIMEMOVE_1_src[0] STREAM y FROM ((src>1)#(src2>1))+aux", "STREAM_TIMEMOVE_1_src"},
+      // Drugi konsument `src>1` niczego nie zmienia.
+      {"SELECT v STREAM y FROM (src>1)#(src2>1)\nSELECT * STREAM q FROM (src>1)+aux", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT v STREAM y FROM (src>1)#(src2>1)\nSELECT * STREAM m FROM src>1", "STREAM_TIMEMOVE_1_src"},
+  };
+  for (const auto &[queries, constituent] : cases) {
+    SCOPED_TRACE(queries);
+    const std::string status = planStatus(queries);
+    EXPECT_TRUE(status.starts_with("Stream 'y' refers to '" + constituent + "', which is a constituent of an interleave (#)."))
+        << status;
+  }
+}
+
+// Wezel `src#src2` jest w planie dzieki `q`, ale nie w FROM strumienia `y`. R1 nie moze go tam wstawic.
+TEST(xcompiler, factorization_does_not_bring_a_named_node_into_from) {
+  // covers: compiler.compiler.10~1, compiler.compiler.23~1
+  const std::string node = "STREAM_HASH_src_src2";
+  const std::string q    = "\nSELECT * STREAM q FROM (src#src2)>3";
+  for (const std::string query : {
+           "SELECT " + node + "[0] STREAM y FROM (src>1)#(src2>1)",
+           "SELECT " + node + ".v STREAM y FROM (src>1)#(src2>1)",
+           "SELECT " + node + "[0] STREAM y FROM ((src>1)#(src2>1))+aux",
+       }) {
+    SCOPED_TRACE(query);
+    const std::string status = planStatus(query + q);
+    EXPECT_TRUE(status.starts_with("Stream 'y' refers to '" + node + "', which is not in its FROM clause.")) << status;
+  }
+  // Bez `q` takiego wezla nie ma wcale.
+  EXPECT_EQ(planStatus("SELECT " + node + "[0] STREAM y FROM (src>1)#(src2>1)"),
+            "Stream 'y' refers to '" + node + "[0]', but there is no stream or field '" + node + "'");
+  EXPECT_EQ(planStatus("SELECT " + node + "[0] STREAM y FROM (src#src2)>2"), "OK");
+}
+
+// Zapisy jednoznaczne zostaja przyjete, a R1 nadal je przepisuje.
+TEST(xcompiler, factorization_still_applies_to_unambiguous_references) {
+  // covers: compiler.compiler.10~1, compiler.compiler.23~1
+  using names = std::vector<std::string>;
+#if RDB_OPT_FACTOR_MATCHED_HASH_TIMEMOVES
+  const names interleave{"STREAM_HASH_src_src2"};
+#else
+  const names interleave{"STREAM_TIMEMOVE_1_src", "STREAM_TIMEMOVE_1_src2"};
+#endif
+  const std::vector<std::pair<std::string, std::vector<int>>> cases{{"*", {0, 1}}, {"y[0]", {0}}, {"y[1], y[0]", {1, 0}}};
+  for (const auto &[list, slots] : cases) {
+    SCOPED_TRACE(list);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, "SELECT " + list + " STREAM y FROM (src>1)#(src2>1)"), "OK");
+    EXPECT_EQ(sourcesOf(plan, "y"), interleave);
+    EXPECT_EQ(slotsOf(plan, "y"), slots);
+  }
+
+  // Przeplot pod innym operatorem jest calym rekordem o jednym schemacie, wiec sama nazwa pola wystarcza.
+  for (const std::string from : {"(src#src2)>2", "(src#src2)+aux", "((src>1)#(src2>1))+aux", "((src>1)#(src2>1))>1"}) {
+    SCOPED_TRACE(from);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, "SELECT v STREAM y FROM " + from), "OK");
+    EXPECT_EQ(slotsOf(plan, "y"), (std::vector<int>{0}));
+  }
+}
