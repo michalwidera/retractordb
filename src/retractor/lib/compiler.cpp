@@ -777,7 +777,6 @@ std::string compiler::buildOutputSchema(const std::string &sName1, const std::st
   if (cmd == STREAM_HASH) {
     const auto lhs = coreInstance.getQuery(sName1).descriptorStorage();
     const auto rhs = coreInstance.getQuery(sName2).descriptorStorage();
-    if (lhs.flatElementCount() != rhs.flatElementCount()) return "Hash operation needs same schemas on arguments stream";
     // Nazwy i programy pol z lewego skladnika, ksztalt ze slotu wejscia (query::descriptorFrom):
     // na kazdej pozycji dluzszy z dwoch elementow, w obu kolejnosciach skladnikow. Do 2026-09-27
     // ksztalt tez szedl za lewym skladnikiem.
@@ -907,6 +906,34 @@ std::string compiler::checkRecordShape(const query &q, std::int64_t *planElement
   return {"OK"};
 }
 
+namespace {
+/// Czy strumienie planu czytaja sie nawzajem. Wynik nie zalezy od kolejnosci wezlow w planie.
+bool hasCircularDependency(qTree &plan) {
+  std::set<std::string> resolved;
+  size_t before{0};
+  do {
+    before = resolved.size();
+    for (auto &q : plan)
+      if (std::ranges::all_of(q.getDepStream(), [&resolved](const auto &source) { return resolved.contains(source); }))
+        resolved.insert(q.id);
+  } while (resolved.size() != before);
+  return std::ranges::any_of(plan, [&resolved](const query &q) { return !resolved.contains(q.id); });
+}
+
+/// Zapytanie uzytkownika, z ktorego FROM pochodzi wezel: substrat ma nazwe nadana przez kompilator, a odmowa ma wskazac
+/// zapytanie, ktore trzeba poprawic. Wolac dla planu bez petli, bo tylko w nim droga do konsumenta sie konczy.
+std::string userQueryOf(qTree &plan, const query &node) {
+  const query *current = &node;
+  while (current->isSubstrat) {
+    const auto consumer = std::ranges::find_if(
+        plan, [current](query &candidate) { return std::ranges::contains(candidate.getDepStream(), current->id); });
+    if (consumer == plan.end()) break;
+    current = &*consumer;
+  }
+  return current->id;
+}
+}  // namespace
+
 /// Rekord WEJSCIOWY wezla (query::descriptorFrom), ktory streamInstance alokuje obok wyjsciowego.
 ///
 /// Bywa wiekszy od wyjscia: `SELECT txt[0] STREAM w FROM txt@(1,65536)` nad `STRING[65536]` ma jedno
@@ -918,6 +945,9 @@ std::string compiler::checkRecordShape(const query &q, std::int64_t *planElement
 /// dluzszy z dwoch elementow, wiec skladniki o ukladach lustrzanych daja rekord wiekszy od kazdego
 /// z nich). Pozostale czytaja rekord zrodla bez zmian albo jeden slot reduktora.
 /// Zrodla nieznanego nie oceniamy: nazwe raportuje dalszy przebieg, tak jak dotad.
+///
+/// Tu tez zapada odmowa przeplotu skladowych o roznej liczbie pol: descriptorFrom() ma ja za niezmiennik i konczy
+/// proces, wiec do #754 zapytanie z jawna lista pol zatrzymywalo dzialajacy serwer.
 std::string compiler::checkInputRecord(query &q) {
   if (q.isDeclaration() || q.isCompilerDirective()) return {"OK"};
   auto [arg1, arg2, cmd]{GetArgs(q.lProgram)};
@@ -938,8 +968,14 @@ std::string compiler::checkInputRecord(query &q) {
       if (!coreInstance.exists(arg1) || !coreInstance.exists(arg2)) return {"OK"};
       const auto lhs = coreInstance.getQuery(arg1).descriptorStorage();
       const auto rhs = coreInstance.getQuery(arg2).descriptorStorage();
-      // Rozna szerokosc plaska jest bledem planu, ktory zglasza dalsza kompilacja; slotow wtedy nie ma.
-      if (lhs.flatElementCount() != rhs.flatElementCount()) return {"OK"};
+      if (lhs.flatElementCount() != rhs.flatElementCount()) {
+        // W petli skladowa moze miec jeszcze nierozwiniete `*`, wiec jej liczba pol nic nie znaczy.
+        if (hasCircularDependency(coreInstance)) return {"Circular dependency in stream definitions"};
+        return std::format(
+            "Stream '{}' interleaves (#) '{}' with {} field(s) and '{}' with {}; both sides of # must have the same number of "
+            "fields (every array element counts as one).",
+            userQueryOf(coreInstance, q), arg1, lhs.flatElementCount(), arg2, rhs.flatElementCount());
+      }
       // Deskryptor mozna tu zbudowac: kazdy skladnik jest juz sprawdzony, wiec slotow jest tyle, ile
       // elementow plaskich ma kazdy z nich, a rekord ma najwyzej sume obu - 2 MiB.
       rdb::Descriptor slots;
@@ -1764,8 +1800,9 @@ std::string compiler::validateConstraints() {
       case STREAM_HASH: {
         if (coreInstance.getQuery(arg1).descriptorStorage().flatElementCount() !=
             coreInstance.getQuery(arg2).descriptorStorage().flatElementCount()) {
-          SPDLOG_ERROR("Hash operations need to work on two schemas with the same size. q.id={}", q.id);
-          return std::string("HASH operation constraint failed on " + q.id);
+          // Plan uzytkownika odrzuca checkInputRecord(), wiec roznice mogl tu wniesc tylko przebieg przepisujacy.
+          return internalCompilerError(
+              fmt::format("compiler::validateConstraints: constituents of # differ in width in query '{}'", q.id));
         }
       } break;
       case STREAM_SUBTRACT: {

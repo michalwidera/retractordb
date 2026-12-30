@@ -70,6 +70,7 @@ inline constexpr std::string_view kInternalCompilerError = "internal compiler er
 /// - [compiler.compiler.21~1] zastępować substrat strumieniem użytkownika tylko wtedy, gdy pole k tego strumienia jest niezmienioną kopią slotu k rekordu FROM, jego retencja zostawia co najmniej tyle rekordów co retencja substratu, a każde odwołanie planu czyta po zastąpieniu ten sam slot co przed nim (#745).
 /// - [compiler.compiler.22~1] przy ponownej kompilacji planu nie łączyć deduplikacją węzła skompilowanego wcześniej z węzłem o innej nazwie, tak aby dołączenie zapytania nie zmieniało źródeł działających strumieni (#745).
 /// - [compiler.compiler.23~1] odwołanie do składowej przeplotu odrzucać tak samo niezależnie od przełączników RDB_OPT_*: przed pierwszym przebiegiem za przełącznikiem wiązać nazwy pól ze strumieniami i sprawdzać składowe, a faktoryzacji przesunięć nie stosować, gdy plan nazywa węzeł przeplotu, który by utworzyła lub użyła ponownie (#749).
+/// - [compiler.compiler.24~1] przeplot składowych o różnej liczbie pól płaskich odrzucać niezależnie od listy pól i przełączników RDB_OPT_*, z nazwą zapytania użytkownika oraz nazwą i liczbą pól każdej składowej, a w planie z pętlą zgłaszać pętlę (#754).
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;

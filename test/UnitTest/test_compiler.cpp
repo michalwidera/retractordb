@@ -7007,3 +7007,83 @@ TEST(xcompiler, factorization_still_applies_to_unambiguous_references) {
     EXPECT_EQ(slotsOf(plan, "y"), (std::vector<int>{0}));
   }
 }
+
+// ---- #754: przeplot skladowych o roznej liczbie pol ----
+
+namespace {
+std::string widthRefusal(const std::string &query, const std::string &lhs, int lhsFields, const std::string &rhs,
+                         int rhsFields) {
+  return "Stream '" + query + "' interleaves (#) '" + lhs + "' with " + std::to_string(lhsFields) + " field(s) and '" + rhs +
+         "' with " + std::to_string(rhsFields) +
+         "; both sides of # must have the same number of fields (every array element counts as one).";
+}
+}  // namespace
+
+// Do #754 odmowe dawalo tylko `SELECT *` i sama nazwa pola skladowej. Kazda inna lista pol dochodzila do
+// Descriptor::composeHashDescriptorFrom(), ktore konczy proces.
+TEST(xcompiler, interleave_of_streams_with_different_field_counts_is_refused) {
+  // covers: compiler.compiler.24~1
+  const std::string srcAux = widthRefusal("y", "src", 2, "aux", 1);
+  for (const std::string list : {"*", "src[0]", "aux[0]", "y[0]", "1", "v", "u", "src[_]", "aux[_]", "src.*", "MAX(y[0]:2)"}) {
+    SCOPED_TRACE(list);
+    EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM src#aux"), srcAux);
+  }
+
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {"aux#src", widthRefusal("y", "aux", 1, "src", 2)},
+      {"(src>1)#(aux>1)", widthRefusal("y", "STREAM_TIMEMOVE_1_src", 2, "STREAM_TIMEMOVE_1_aux", 1)},
+      {"(src+aux)#src", widthRefusal("y", "STREAM_ADD_src_aux", 3, "src", 2)},
+      // Przeplot w podwyrazeniu jest osobnym wezlem, a odmowa wskazuje zapytanie uzytkownika.
+      {"(src#aux)>1", srcAux},
+      {"(src#aux)+aux", srcAux},
+      {"((src#aux)>1)+aux", srcAux},
+  };
+  for (const auto &[from, refusal] : cases)
+    for (const std::string list : {"*", "1"}) {
+      SCOPED_TRACE(list + " / " + from);
+      EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM " + from), refusal);
+    }
+
+  // Liczy sie kazdy element tablicy, a nie wpis deklaracji. Jeden wpis po obu stronach to jeszcze nie zgodnosc.
+  const std::string arrays =
+      "DECLARE t INTEGER[3] STREAM arr, 1 TEXTFILE 'a.txt'\nDECLARE t STRING[3] STREAM txt, 1 TEXTFILE 't.txt'\n";
+  EXPECT_EQ(planStatus(arrays + "SELECT 1 STREAM y FROM arr#aux"), widthRefusal("y", "arr", 3, "aux", 1));
+  EXPECT_EQ(planStatus(arrays + "SELECT 1 STREAM y FROM arr#(src+aux)"), "OK");
+  EXPECT_EQ(planStatus(arrays + "SELECT 1 STREAM y FROM txt#aux"), "OK");
+}
+
+// Wezel `src#aux` maja oba zapytania: odmowa wskazuje jedno z nich, nigdy nazwe nadana przez kompilator.
+TEST(xcompiler, width_refusal_names_a_query_written_by_the_user) {
+  // covers: compiler.compiler.24~1
+  const std::string status = planStatus("SELECT 1 STREAM y FROM (src#aux)>1\nSELECT 1 STREAM z FROM (src#aux)>2");
+  EXPECT_TRUE(status == widthRefusal("y", "src", 2, "aux", 1) || status == widthRefusal("z", "src", 2, "aux", 1)) << status;
+}
+
+// W petli liczba pol skladowej nie jest ustalona, wiec odmowa o niej wprowadzalaby w blad.
+TEST(xcompiler, circular_plan_is_not_reported_as_a_field_count_difference) {
+  // covers: compiler.compiler.1~1, compiler.compiler.24~1
+  for (const std::string queries : {
+           "SELECT 1 STREAM a FROM a#src",
+           "SELECT * STREAM a FROM a#src",
+           "SELECT a[0] STREAM a FROM b#src\nSELECT b[0] STREAM b FROM a>1",
+           "SELECT a[0] STREAM a FROM b#src\nSELECT * STREAM b FROM a>1",
+           "SELECT * STREAM a FROM b#src\nSELECT * STREAM b FROM a>1",
+           "SELECT b[_] STREAM a FROM b#src\nSELECT 1 STREAM b FROM a>1",
+           // Petla lezy za skladowa, a nie w samym przeplocie.
+           "SELECT 1 STREAM y FROM a#src\nSELECT * STREAM a FROM b>1\nSELECT * STREAM b FROM a>1",
+           "SELECT 1 STREAM y FROM (a#src)>1\nSELECT * STREAM a FROM b>1\nSELECT * STREAM b FROM a>1",
+       }) {
+    SCOPED_TRACE(queries);
+    EXPECT_EQ(planStatus(queries), "Circular dependency in stream definitions");
+  }
+}
+
+TEST(xcompiler, interleave_of_equally_wide_records_is_still_accepted) {
+  // covers: compiler.compiler.24~1
+  for (const std::string from : {"src#src2", "(src+aux)#(aux+src)", "(src#src2)+aux", "(src@(1,1))#aux", "(src>1)#(src2>1)"}) {
+    for (const std::string list : {"*", "1", "y[0]"}) {
+      SCOPED_TRACE(list + " / " + from);
+      EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM " + from), "OK");
+    }
+  }
+}

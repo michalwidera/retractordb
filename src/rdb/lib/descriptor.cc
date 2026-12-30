@@ -154,10 +154,9 @@ void Descriptor::composeHashDescriptorFrom(const std::string &fieldNamePrefix, D
   // Zgodnosc idzie po slotach PLASKICH, nie po liczbie wpisow: `INTEGER[3]` i trzy pola
   // `INTEGER` opisuja ten sam rekord, a `#` laczy rekordy, nie deklaracje pol. Liczac wpisy,
   // strona tablicowa dawala deskryptor o szerokosci 1 zamiast 3 i przeplot zawieszal sie na
-  // rekordzie wezszym niz plaski uklad zrodla. Ten sam warunek ta sama miara sprawdza
-  // compiler::buildOutputSchema().
-  // Wolajacy (compiler::buildOutputSchema, kontrola rozmiaru rekordu) sprawdzaja szerokosc i
-  // odrzucaja plan bledem kompilacji, zanim tu dojda.
+  // rekordzie wezszym niz plaski uklad zrodla.
+  // Ten sam warunek ta sama miara sprawdza compiler::checkInputRecord() i odrzuca plan bledem
+  // kompilacji, zanim ktokolwiek tu dojdzie.
   RDB_ASSERT(lhs.flatElementCount() == rhs.flatElementCount(),
              "descriptor: hash composition requires equal-width descriptors: lhs={} rhs={}", lhs.flatElementCount(),
              rhs.flatElementCount());
