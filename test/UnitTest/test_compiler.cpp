@@ -6737,3 +6737,188 @@ TEST(xcompiler, field_name_warnings_survive_into_a_recompiled_plan) {
   ASSERT_EQ(cm.fieldNameWarnings().size(), 1U);
   EXPECT_TRUE(cm.fieldNameWarnings().front().starts_with("stream 'y': 'src_1' reads z[1]; release 0.1.18 read z[0]"));
 }
+
+// ---- #745: substrat zastepowany strumieniem uzytkownika ----
+
+namespace {
+constexpr const char *kPairSource = "DECLARE x INTEGER, z INTEGER STREAM src2, 1 TEXTFILE 'e.txt'\n";
+
+std::string compilePlan(qTree &plan, const std::string &queries) {
+  const std::string parsed = parsePlanText(plan, std::string(kStarSources) + kPairSource + queries).status;
+  return parsed == "OK" ? compiler(plan).compile() : "parse: " + parsed;
+}
+
+/// Strumienie, ktore zapytanie czyta wprost w swoim FROM.
+std::vector<std::string> sourcesOf(qTree &plan, const std::string &stream) {
+  std::vector<std::string> sources;
+  for (const auto &t : plan.getQuery(stream).lProgram)
+    if (t.getCommandID() == PUSH_STREAM) sources.push_back(t.getStr_());
+  return sources;
+}
+
+/// Sloty rekordu wejsciowego, ktore czytaja kolejne pola zapytania.
+std::vector<int> slotsOf(qTree &plan, const std::string &stream) {
+  std::vector<int> slots;
+  for (const auto &f : plan.getQuery(stream).lSchema)
+    slots.push_back(slotOf(f.lProgram));
+  return slots;
+}
+}  // namespace
+
+// Substrat `src>1` oddaje rekord bez zmian, wiec jego miejsce moze zajac tylko strumien, ktory robi to samo.
+TEST(xcompiler, substrate_is_replaced_only_by_an_exact_copy_of_its_record) {
+  // covers: compiler.compiler.21~1
+  using names            = std::vector<std::string>;
+  const std::string tail = " STREAM m FROM src>1\nSELECT * STREAM y FROM (src>1)+aux\n";
+
+  for (const std::string list :
+       {"src[1], src[0]", "src[0], src[0]", "m[1], m[0]", "w, v", "src[0]+1, src[1]", "src[0]*1.5, src[1]"}) {
+    SCOPED_TRACE(list);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, "SELECT " + list + tail), "OK");
+    EXPECT_EQ(sourcesOf(plan, "y"), (names{"STREAM_TIMEMOVE_1_src", "aux"}));
+  }
+
+#if RDB_OPT_DEDUP_SUBSTRATES
+  const names replaced{"m", "aux"};
+#else
+  const names replaced{"STREAM_TIMEMOVE_1_src", "aux"};
+#endif
+  for (const std::string list : {"*", "src[0], src[1]", "m[0], m[1]", "v, w"}) {
+    SCOPED_TRACE(list);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, "SELECT " + list + tail), "OK");
+    EXPECT_EQ(sourcesOf(plan, "y"), replaced);
+  }
+
+  // Tablica zajmuje tyle slotow, ile ma elementow, a napis jeden.
+  qTree wide;
+  ASSERT_EQ(compilePlan(wide,
+                        "DECLARE t INTEGER[3], s STRING[8], n INTEGER STREAM wide, 1 TEXTFILE 'w.txt'\n"
+                        "SELECT * STREAM m FROM wide>1\nSELECT * STREAM y FROM (wide>1)+aux\n"),
+            "OK");
+#if RDB_OPT_DEDUP_SUBSTRATES
+  EXPECT_EQ(sourcesOf(wide, "y"), (names{"m", "aux"}));
+#else
+  EXPECT_EQ(sourcesOf(wide, "y"), (names{"STREAM_TIMEMOVE_1_wide", "aux"}));
+#endif
+}
+
+// Obok kopii `m` kazde odwolanie znaczy to samo co bez niej. Przez substrat widac jego zrodla, a przez `m` nie,
+// wiec samo zastapienie kopia przesuwaloby `src[0]` na drugi skladnik sumy, a `m[0]` - na pierwszy.
+TEST(xcompiler, references_keep_their_slot_next_to_a_copy_of_the_substrate) {
+  // covers: compiler.compiler.10~1, compiler.compiler.21~1
+  const std::vector<std::pair<std::string, std::vector<int>>> cases{
+      {"SELECT v, w STREAM y FROM (src>1)+aux", {0, 1}},
+      {"SELECT src[1], aux[0] STREAM y FROM (src>1)+aux", {1, 2}},
+      {"SELECT src[1] STREAM y FROM ((src>1)>1)+aux", {1}},
+      {"SELECT src[0] STREAM y FROM (src>1)+(src>2)", {0}},
+      {"SELECT m[0] STREAM y FROM (src>1)+(m>2)", {2}},
+      {"SELECT m[1] STREAM y FROM ((src>1)+aux)+(m>3)", {4}},
+      {"SELECT m[0], src[0] STREAM y FROM ((m>2)+(src>1))+aux", {0, 2}},
+  };
+  for (const std::string copy : {"SELECT * STREAM m FROM src>1\n", "SELECT src[0], src[1] STREAM m FROM src>1\n"})
+    for (const auto &[query, slots] : cases) {
+      SCOPED_TRACE(copy + query);
+      qTree plan;
+      ASSERT_EQ(compilePlan(plan, copy + query), "OK");
+      EXPECT_EQ(slotsOf(plan, "y"), slots);
+    }
+
+  // Odmowa tez nie zalezy od `m`: nazwa spoza FROM nie staje sie dostepna, a skladnik przeplotu - rozroznialny.
+  const auto refusal = [](const std::string &queries) {
+    qTree plan;
+    return compilePlan(plan, queries);
+  };
+  const std::string copy = "SELECT * STREAM m FROM src>1\n";
+  EXPECT_NE(refusal(copy + "SELECT m[1] STREAM y FROM (src>1)+aux").find("refers to 'm', which is not in its FROM clause"),
+            std::string::npos);
+  EXPECT_NE(refusal(copy + "SELECT v STREAM y FROM (src>1)#(src2>2)").find("is a constituent of an interleave (#)"),
+            std::string::npos);
+  EXPECT_NE(refusal("SELECT * STREAM m FROM src#src2\nSELECT src[0] STREAM y FROM (src#src2)+aux")
+                .find("refers to 'src', which is a constituent of an interleave (#)"),
+            std::string::npos);
+}
+
+// Konsument substratu nie wie o RETENTION obcego strumienia, wiec nie moze przez nie dostac odmowy.
+TEST(xcompiler, stream_with_shorter_retention_does_not_replace_a_substrate) {
+  // covers: compiler.compiler.21~1
+  using names = std::vector<std::string>;
+  qTree declared;
+  ASSERT_EQ(compilePlan(declared, "SELECT * STREAM m FROM src>1 RETENTION 2 2\nSELECT * STREAM y FROM (src>1)>6"), "OK");
+  EXPECT_EQ(sourcesOf(declared, "y"), (names{"STREAM_TIMEMOVE_1_src"}));
+
+  // Retencja z konfiguracji dotyczy `m` na dysku, a substratu w pamieci nie.
+  const rdb::retention_t configured{.segments = 2, .capacity = 2};
+  qTree memory;
+  ASSERT_EQ(parsePlanText(memory, std::string("SUBSTRAT 'memory'\n") + kStarSources +
+                                      "SELECT * STREAM m FROM src>1\nSELECT * STREAM y FROM (src>1)>6")
+                .status,
+            "OK");
+  compiler memoryCompiler(memory);
+  memoryCompiler.setDefaultRetention(configured);
+  EXPECT_EQ(memoryCompiler.compile(), "OK");
+  EXPECT_EQ(sourcesOf(memory, "y"), (names{"STREAM_TIMEMOVE_1_src"}));
+
+#if RDB_OPT_DEDUP_SUBSTRATES
+  // Gdy obejmuje oba tak samo, kopia nadal zastepuje substrat.
+  qTree disk;
+  ASSERT_EQ(
+      parsePlanText(disk, std::string(kStarSources) + "SELECT * STREAM m FROM src>1\nSELECT * STREAM y FROM (src>1)+aux").status,
+      "OK");
+  compiler diskCompiler(disk);
+  diskCompiler.setDefaultRetention(configured);
+  ASSERT_EQ(diskCompiler.compile(), "OK");
+  EXPECT_EQ(sourcesOf(disk, "y"), (names{"m", "aux"}));
+#endif
+}
+
+// Zapytanie dolaczone droga executorsm::getAdHoc(): kompilacja kopii planu, import i kompilacja planu dzialajacego.
+TEST(xcompiler, attaching_a_query_does_not_merge_it_with_the_running_plan) {
+  // covers: compiler.compiler.22~1
+  struct attachment {
+    std::string running;
+    std::string statement;
+    std::string reader;
+    std::string source;
+  };
+  const std::string products = "SELECT src[0]*src2[0], src[1]*src2[1], src[0]*src2[1], src[1]*src2[0] STREAM ";
+  const std::vector<attachment> cases{
+      // `m` nie ma historii, po ktora `y` siega w substracie.
+      {"SELECT * STREAM y FROM (src>1)>5", "SELECT * STREAM m FROM src>1", "y", "STREAM_TIMEMOVE_1_src"},
+      // Pierscien `m` powstal, zanim ktokolwiek czytal z niego glebiej.
+      {"SELECT * STREAM m FROM src>1 VOLATILE", "SELECT * STREAM y FROM (src>1)>5", "y", "STREAM_TIMEMOVE_1_src"},
+      // Po pierwszej kompilacji odwolania `y` sa numerami slotow, wiec porownanie nazw nie chroni go w drugiej.
+      {"SELECT * STREAM m FROM src>1 VOLATILE\nSELECT src[0], src[1] STREAM y FROM (src>1)>5", "SELECT * STREAM q FROM aux>1",
+       "y", "STREAM_TIMEMOVE_1_src"},
+      // Nowy substrat STREAM_ADD_m_aux ma ten sam program co dzialajacy, lecz inna nazwe i zadnej historii.
+      {"SELECT * STREAM m FROM src>1\nSELECT * STREAM y FROM ((src>1)+aux)>5", "SELECT * STREAM q FROM (m+aux)>5", "y",
+       "STREAM_ADD_STREAM_TIMEMOVE_1_src_aux"},
+      // Wspolny wezel `p` i `r` ma FROM `src+src2`, ale niesie iloczyny.
+      {products + "p FROM src+src2\n" + products + "r FROM src2+src", "SELECT * STREAM q FROM (src+src2)>1", "q",
+       "STREAM_ADD_src_src2"},
+  };
+  for (const auto &[running, statement, reader, source] : cases) {
+    SCOPED_TRACE(running + " <- " + statement);
+    qTree live;
+    ASSERT_EQ(parsePlanText(live, std::string(kStarSources) + kPairSource + running).status, "OK");
+    compiler liveCompiler(live);
+    ASSERT_EQ(liveCompiler.compile(), "OK");
+    std::map<std::string, std::vector<std::string>> before;
+    for (const auto &q : live)
+      before[q.id] = sourcesOf(live, q.id);
+
+    qTree copy                             = live;
+    const auto [status, keyword, attached] = parserRQLString(copy, statement);
+    ASSERT_EQ(status, "OK");
+    ASSERT_EQ(compiler(copy).compile(), "OK");
+    ASSERT_FALSE(liveCompiler.importFrom(copy).empty());
+    ASSERT_EQ(liveCompiler.compile(), "OK");
+
+    for (const auto &[id, sources] : before) {
+      ASSERT_TRUE(live.exists(id)) << id;
+      EXPECT_EQ(sourcesOf(live, id), sources) << id;
+    }
+    EXPECT_EQ(sourcesOf(live, reader), (std::vector<std::string>{source}));
+  }
+}

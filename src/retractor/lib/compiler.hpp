@@ -67,6 +67,8 @@ inline constexpr std::string_view kInternalCompilerError = "internal compiler er
 /// - [compiler.compiler.18~1] w `SELECT *` z pojedynczego źródła nadawać polu nazwę `<źródło>_<k>`, gdzie k jest pozycją pola w rekordzie źródła liczoną od zera, niezależnie od pozostałych zapytań planu, ich nazw i kolejności (#738).
 /// - [compiler.compiler.19~1] nazwę pola bez nazwy strumienia, obecną w obu różnych źródłach sumy strumieni, odrzucać ze wskazaniem zapisu przez indeks dla każdego z nich, niezależnie od przełączników RDB_OPT_*.
 /// - [compiler.compiler.20~1] po udanej kompilacji przez fieldNameWarnings zwracać po jednym ostrzeżeniu na odwołanie po nazwie z listy SELECT i z reguły, które w wydaniu 0.1.18 wskazywało inne pole, z zapisem obu pól przez indeks; odwołanie do nazwy, którą miało tylko 0.1.18, odrzucać z zapisem dawnego pola.
+/// - [compiler.compiler.21~1] zastępować substrat strumieniem użytkownika tylko wtedy, gdy pole k tego strumienia jest niezmienioną kopią slotu k rekordu FROM, jego retencja zostawia co najmniej tyle rekordów co retencja substratu, a każde odwołanie planu czyta po zastąpieniu ten sam slot co przed nim (#745).
+/// - [compiler.compiler.22~1] przy ponownej kompilacji planu nie łączyć deduplikacją węzła skompilowanego wcześniej z węzłem o innej nazwie, tak aby dołączenie zapytania nie zmieniało źródeł działających strumieni (#745).
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;
@@ -163,6 +165,7 @@ struct compiler {
   std::map<std::string, int> sourceOffsetsInFrom(query &q, std::set<std::string> &viaInterleave);
   void collectTransitiveOffsets(const std::string &srcId, int baseOffset, bool viaHash, std::map<std::string, int> &result,
                                 std::set<std::string> &viaInterleave);
+  std::vector<std::pair<std::optional<int>, bool>> referencedInputSlots(query &q);
   std::string validateSubstratNameUniqueness();
   std::string validateConstraints();
   std::expected<std::map<std::string, int>, std::string> computeRequiredCapacities();
@@ -177,6 +180,7 @@ struct compiler {
   std::string simplifyFieldExpressions();
   void retargetSchemaReferences(query &q, const std::string &oldName, const std::string &newName);
   void replaceStreamReferences(const std::string &oldName, const std::string &newName);
+  bool canReplaceSubstrat(const query &substrat, query &user);
   std::string deduplicateSubstrats();
   std::string shareEquivalentSelectComputations();
 };

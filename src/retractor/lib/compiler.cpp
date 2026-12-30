@@ -1566,6 +1566,7 @@ std::string compiler::checkFieldNameReferences() {
 /// (rozwinięcie `SELECT *` i schematy substratów), więc typ tokenu przestaje odróżniać
 /// użytkownika od kompilatora. Nazwy w migawce są stabilne: przemianowania planu
 /// (retargetSchemaReferences) dotykają wyłącznie nazw substratów, nigdy strumieni z DECLARE.
+/// Nazwę substratu, którą dopisze tu resolveTokenReferences(), przenosi replaceStreamReferences().
 void compiler::snapshotNamedSourceRefs() {
   namedSourceRefs_.clear();
   auto record = [this](const std::list<token> &program, const std::string &id) {
@@ -1850,6 +1851,12 @@ std::string compiler::checkHistoryMemory() {
 namespace {
 /// Magazyny plikowe z retencja (groupFile). POSIX, POSIXSHD i GENERIC retencji nie maja wcale.
 bool isSegmentedDiskStorage(const std::string &type) { return type == "DEFAULT" || type == "DIRECT"; }
+
+/// Rekordy, ktore zostaja tuz po rotacji segmentu (patrz applyDiskRetention()); max() oznacza brak granicy.
+std::size_t recordsKeptByRetention(const std::string &type, const rdb::retention_t &retention) {
+  if (!isSegmentedDiskStorage(type) || retention.segments == 0) return std::numeric_limits<std::size_t>::max();
+  return ((retention.segments - 1) * retention.capacity) + 1;
+}
 }  // namespace
 
 /// Retencja magazynow plikowych: `[storage] default_retention` dla strumieni bez RETENTION (D8)
@@ -1869,7 +1876,7 @@ std::string compiler::applyDiskRetention() {
 
     const auto need = coreInstance.maxCapacity.find(q.id);
     if (need == coreInstance.maxCapacity.end()) continue;
-    const std::size_t kept = ((q.retention.segments - 1) * q.retention.capacity) + 1;
+    const std::size_t kept = recordsKeptByRetention(q.storageType(), q.retention);
     if (std::cmp_greater_equal(kept, need->second)) continue;
     const std::string origin =
         fromConfig ? std::format("[storage] default_retention = [{}, {}]", q.retention.capacity, q.retention.segments)
@@ -2173,6 +2180,10 @@ void compiler::replaceStreamReferences(const std::string &oldName, const std::st
 
   for (auto &q : coreInstance)
     retargetSchemaReferences(q, oldName, newName);
+
+  // Bramka `#` w localizeFieldOffsets() pyta o nazwe zrodla, wiec zbior nazw idzie za odwolaniami.
+  for (auto &names : namedSourceRefs_ | std::views::values)
+    if (names.erase(oldName) > 0) names.insert(newName);
 }
 
 std::map<std::string, std::vector<std::string>> compiler::snapshotUserFieldNames() const {
@@ -2727,6 +2738,57 @@ std::string compiler::factorMatchedHashTimeMoves() {
   return {"OK"};
 }
 
+namespace {
+std::optional<int> inputSlotOfReference(const query &q, const std::map<std::string, int> &fromOffsets,
+                                        const std::string &streamId, int flatIndex);
+}  // namespace
+
+/// Slot rekordu wejsciowego dla kazdego odwolania z listy SELECT, w kolejnosci zapisu; nullopt, gdy nazwy nie ma
+/// w FROM. Druga skladowa: tozsamosc zrodla zniosl przeplot, czyli odwolanie po nazwie bedzie odmowa.
+std::vector<std::pair<std::optional<int>, bool>> compiler::referencedInputSlots(query &q) {
+  std::set<std::string> viaInterleave;
+  const auto offsets = sourceOffsetsInFrom(q, viaInterleave);
+  std::vector<std::pair<std::optional<int>, bool>> slots;
+  for (const auto &f : q.lSchema)
+    for (const auto &t : f.lProgram) {
+      if (t.getCommandID() != PUSH_ID) continue;
+      const auto &[stream, index] = std::get<std::pair<std::string, int>>(t.getVT());
+      slots.emplace_back(inputSlotOfReference(q, offsets, stream, index), viaInterleave.contains(stream));
+    }
+  return slots;
+}
+
+/// Czy strumien uzytkownika moze zajac miejsce substratu o tym samym programie FROM (#745).
+///
+/// Rowne FROM i rowne typy pol nie wystarczaja: substrat oddaje rekord FROM bez zmian, a strumien uzytkownika to,
+/// co stoi na jego liscie SELECT. Musi wiec byc kopia pole w pole. Nie moze tez trzymac krotszej historii, bo
+/// konsument substratu siegalby po rekordy skasowane przez RETENTION, o ktorym jego zapytanie nic nie mowi.
+///
+/// Kopia takze nie wystarcza, bo zastapienie zmienia zasieg nazw: przez substrat widac jego zrodla
+/// (collectTransitiveOffsets()), a przez strumien uzytkownika nie. `src[0]` przy `FROM (src>1)+(src>2)` przeszloby
+/// na drugi skladnik sumy, a `m[0]` przy `FROM (src>1)+(m>2)` na pierwszy. Zastapienie jest wiec probowane na kopii
+/// planu i odpada, gdy choc jedno odwolanie czytaloby inny slot.
+bool compiler::canReplaceSubstrat(const query &substrat, query &user) {
+  const auto kept = [this](const query &q) {
+    return recordsKeptByRetention(q.storageType(), q.retention.noRetention() ? defaultRetention_ : q.retention);
+  };
+  if (kept(user) < kept(substrat)) return false;
+
+  const bool readsOnly = std::ranges::all_of(
+      user.lSchema, [](const field &f) { return f.lProgram.size() == 1 && f.lProgram.front().getCommandID() == PUSH_ID; });
+  if (!readsOnly) return false;
+  int position = 0;
+  for (const auto &[slot, viaInterleave] : referencedInputSlots(user))
+    if (slot != position++) return false;
+
+  qTree replaced = coreInstance;
+  compiler trial(replaced);
+  trial.replaceStreamReferences(substrat.id, user.id);
+  return std::ranges::equal(coreInstance, replaced, [&](query &before, query &after) {
+    return referencedInputSlots(before) == trial.referencedInputSlots(after);
+  });
+}
+
 std::string compiler::deduplicateSubstrats() {
   bool changed = true;
   while (changed) {
@@ -2736,6 +2798,10 @@ std::string compiler::deduplicateSubstrats() {
 
       for (auto it2 = coreInstance.begin(); it2 != coreInstance.end(); ++it2) {
         if (it2 == it) continue;
+        // Wezel skompilowany wczesniej liczy juz w dzialajacym planie. Zastapiony - zabralby konsumentom historie;
+        // podstawiony pod nowe zapytanie - moze miec za krotki pierscien albo niesc wyrazenia zamiast rekordu FROM
+        // (substrat z shareEquivalentSelectComputations()). Rowna nazwa to ten sam wezel, importFrom() go nie powiela.
+        if (it->id != it2->id && (it->isCompiled || it2->isCompiled)) continue;
         if (it2->rInterval != it->rInterval) continue;
         if (it2->lProgram.size() != it->lProgram.size()) continue;
         if (it2->lSchema.size() != it->lSchema.size()) continue;
@@ -2750,6 +2816,7 @@ std::string compiler::deduplicateSubstrats() {
               return a.field_.rtype == b.field_.rtype && a.field_.rlen == b.field_.rlen && a.field_.rarray == b.field_.rarray;
             });
         if (!schemaMatch) continue;
+        if (!it2->isSubstrat && !canReplaceSubstrat(*it, *it2)) continue;
 
         const std::string oldName = it->id;
         const std::string newName = it2->id;
@@ -4062,6 +4129,11 @@ std::string compiler::compile() {
   if (result != "OK") return result;
 #endif
 
+  // MUSI stac PRZED deduplikacja: ta zastepuje substrat strumieniem uzytkownika, ktory ma wlasne nazwy pol, wiec
+  // `v` z `FROM (src>1)+aux` przestawaloby istniec albo znaczyloby inne pole zaleznie od reszty planu (#745).
+  result = resolveFieldReferences();
+  if (result != "OK") return result;
+
   planBench.capture(rdb::probe::planStage::preDedup, coreInstance);
 #if RDB_OPT_DEDUP_SUBSTRATES
   namesBeforeRewrite = snapshotUserFieldNames();
@@ -4075,9 +4147,6 @@ std::string compiler::compile() {
   // POZA `#if` - kontrola poprawnosci, nie optymalizacja. Musi widziec plan po deduplikacji,
   // bo przed nia duplikaty nazw sa stanem normalnym.
   result = validateSubstratNameUniqueness();
-  if (result != "OK") return result;
-
-  result = resolveFieldReferences();
   if (result != "OK") return result;
 
   // MUSI stac po rozwiazaniu odwolan do pol (potrzebuje pary strumien+pole) i PRZED
@@ -4164,6 +4233,9 @@ std::string compiler::compile() {
   // delta wyniku # jest mniejsza od delt argumentów, więc sortowanie po
   // interwale stawia konsumenta PRZED jego producentami.
   coreInstance.topologicalSort();
+
+  for (auto &q : coreInstance)
+    q.isCompiled = true;
 
   // Migawka końcowa + raport E3 na stderr (tylko gdy RDB_BENCH_PLAN).
   planBench.report(coreInstance, coreInstance.maxCapacity, RDB_OPT_DEDUP_SUBSTRATES);

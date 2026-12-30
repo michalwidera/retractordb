@@ -210,6 +210,10 @@ class query {
   bool isLoop     = false;
   bool isHold     = false;
   bool isSubstrat = false;
+  /// Wezel przeszedl udana kompilacje. W dzialajacym planie ma wtedy wlasna historie i pojemnosc ustalona przy
+  /// utworzeniu, wiec ponowna kompilacja (ad hoc) nie laczy go juz z wezlem o innej nazwie - patrz
+  /// compiler::deduplicateSubstrats() (#745).
+  bool isCompiled = false;
 
   /// Rodzaj zrodla deklaracji; `none` dla SELECT i dyrektyw.
   sourceKind kind = sourceKind::none;
