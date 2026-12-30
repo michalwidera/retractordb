@@ -2924,12 +2924,16 @@ std::string compiler::deduplicateSubstrats() {
 /// factorMatchedHashTimeMoves() z zajeta nazwa po prostu nie sklada faktoryzacji (przypadek
 /// `collide_user` w macierzy ablacyjnej).
 ///
+/// Dwie definicje uzytkownika o jednej nazwie sa bledem takze przy rownych programach (#763): dalsze przebiegi
+/// znajduja po nazwie tylko jedna z nich, wiec druga po cichu nie dzialala. Dyrektywy strumieniami nie sa.
+///
 /// Nazwy z podkresleniami tez koliduja: A_B + C oraz A + B_C tworza STREAM_ADD_A_B_C.
 /// To blad planu, osiagalny rowniez przez ad hoc. Kontrola musi stac przed pierwszym
 /// topologicalSort(), ktory identyfikuje wezly po id i zgubilby drugi program (#474).
 std::string compiler::validateSubstratNameUniqueness() {
   std::map<std::string, const query *> seen;
   for (const auto &candidate : coreInstance) {
+    if (candidate.isCompilerDirective()) continue;
     const auto [it, inserted] = seen.emplace(candidate.id, &candidate);
     if (inserted) continue;
 
@@ -2937,7 +2941,8 @@ std::string compiler::validateSubstratNameUniqueness() {
     if (first.isSubstrat != candidate.isSubstrat)
       return std::format("Stream name '{}' is also the name of an intermediate stream of this plan; rename the stream",
                          candidate.id);
-    if (!candidate.isSubstrat) continue;
+    if (!candidate.isSubstrat)
+      return std::format("Stream '{}' is defined more than once in this plan; rename one of the definitions", candidate.id);
     const bool progMatch =
         first.lProgram.size() == candidate.lProgram.size() &&
         std::equal(first.lProgram.begin(), first.lProgram.end(), candidate.lProgram.begin(), [](const token &a, const token &b) {

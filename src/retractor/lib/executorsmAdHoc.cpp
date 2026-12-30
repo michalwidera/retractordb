@@ -171,9 +171,13 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
     return ptRetval;
   }
 
-  if (first_keyword == "DECLARE" && coreInstancePtr->exists(stream_name)) {
+  // importFrom() pomija nazwe, ktora plan juz ma, wiec do 0.1.18 klient dostawal sukces, a nowy SELECT nie powstawal
+  // (#763). Rodzina generatora nie tworzy strumienia o swojej nazwie, wiec `cell[2]` moze stac obok `cell`; zderzenie
+  // nazw jej instancji odrzuca compiler::expandStreamGenerators().
+  const bool isFamily = coreInstanceCopy.at(coreInstanceCopy.size() - 1).generatorSize != query::notAGenerator;
+  if (!isFamily && coreInstancePtr->exists(stream_name)) {
     ptRetval.put(std::string("db"), "Rejected: stream '" + stream_name + "' already exists in this instance");
-    SPDLOG_ERROR("AdHoc DECLARE rejected: stream '{}' already exists", stream_name);
+    SPDLOG_ERROR("AdHoc {} rejected: stream '{}' already exists", first_keyword, stream_name);
     return ptRetval;
   }
 

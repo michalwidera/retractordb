@@ -1,6 +1,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <filesystem>
 #include <format>
@@ -7403,6 +7404,50 @@ TEST(xcompiler, stream_named_by_the_compiler_convention_is_accepted_without_a_co
         user + "SELECT * STREAM y FROM (src>2)+aux", user + "SELECT * STREAM y FROM (STREAM_TIMEMOVE_1_src>1)+aux",
         // Faktoryzacja nie sklada wezla o zajetej nazwie (`collide_user` w it_optimizer_ablation).
         std::string("SELECT * STREAM STREAM_HASH_src_src2 FROM src#src2\nSELECT * STREAM y FROM (src>1)#(src2>1)")}) {
+    SCOPED_TRACE(queries);
+    EXPECT_EQ(planStatus(queries), "OK");
+  }
+}
+
+// ---- #763: dwie definicje uzytkownika nie moga miec jednej nazwy ----
+
+namespace {
+std::string repeatedNameRefusal(const std::string &name) {
+  return "Stream '" + name + "' is defined more than once in this plan; rename one of the definitions";
+}
+}  // namespace
+
+// Do #763 plan przechodzil, a dzialala tylko jedna z dwoch definicji.
+TEST(xcompiler, stream_defined_twice_is_refused) {
+  // covers: compiler.compiler.29~1
+  const std::string aux = "DECLARE k INTEGER STREAM aux, 1 TEXTFILE 'x.txt'\n";
+  for (const auto &[name, first, second] : std::vector<std::array<std::string, 3>>{
+           {"y", "SELECT src[0] STREAM y FROM src\n", "SELECT src[1] STREAM y FROM src\n"},
+           {"y", "SELECT src[0] STREAM y FROM src\n", "SELECT * STREAM y FROM (src>1)+aux\n"},
+           // Rowne definicje tez sa bledem: regula nie zalezy od ich tresci.
+           {"y", "SELECT src[0] STREAM y FROM src\n", "SELECT src[0] STREAM y FROM src\n"},
+           // Druga definicja `aux` i `src` stoi w zrodlach dopisywanych przez compilePlan().
+           {"aux", aux, "SELECT src[0] STREAM z FROM src\n"},
+           {"aux", "SELECT src[0] STREAM aux FROM src\n", "SELECT * STREAM z FROM src+aux\n"},
+           // Do #763 powodem odmowy byla petla, ktorej w planie nie ma.
+           {"src", "SELECT src[0] STREAM src FROM src\n", "SELECT src[0] STREAM z FROM src\n"},
+       }) {
+    SCOPED_TRACE(first + second);
+    EXPECT_EQ(planStatus(first + second), repeatedNameRefusal(name));
+    EXPECT_EQ(planStatus(second + first), repeatedNameRefusal(name));
+  }
+}
+
+TEST(xcompiler, repeated_directive_and_family_next_to_its_namesake_are_accepted) {
+  // covers: compiler.compiler.29~1
+  for (const std::string queries : {
+           // Dyrektywa stoi w planie jako wezel, ale nie jest strumieniem.
+           "SUBSTRAT 'memory'\nSUBSTRAT 'memory'\nSELECT src[0] STREAM y FROM src",
+           // Rodzina daje `cell$0` i `cell$1`, wiec nazwa `cell` jest wolna.
+           "SELECT src[$] STREAM cell[2] FROM src\nSELECT src[0] STREAM cell FROM src",
+           // Dwa rowne podwyrazenia to dwa substraty o jednej nazwie, a nie dwie definicje uzytkownika.
+           "SELECT * STREAM y FROM (src>1)+aux\nSELECT * STREAM z FROM (src>1)+src2",
+       }) {
     SCOPED_TRACE(queries);
     EXPECT_EQ(planStatus(queries), "OK");
   }

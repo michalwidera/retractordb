@@ -79,8 +79,8 @@ class dataModel {
   /// Wskazniki sa trwale: qSet trzyma unique_ptr, wiec adres instancji nie zalezy od wezla mapy,
   /// a z qSet nic sie nie usuwa przez cale zycie modelu.
   ///
-  /// Blizniacze nazwy w planie sa stanem DOZWOLONYM (validateSubstratNameUniqueness pyta o
-  /// rownosc programu, nie o unikalnosc nazwy). Tablica jest po POZYCJI, wiec blizniaki dostaja
+  /// Blizniacze nazwy substratow sa w planie stanem DOZWOLONYM (validateSubstratNameUniqueness pyta
+  /// w nich o rownosc programu, nie o unikalnosc nazwy). Tablica jest po POZYCJI, wiec blizniaki dostaja
   /// dwa wpisy o tym samym wskazniku - dokladnie tak, jak dzis oba wywolania streamRuntime(q.id)
   /// trafiaja w ten sam wpis qSet.
   std::vector<streamInstance *> handles_;

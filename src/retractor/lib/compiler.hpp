@@ -75,6 +75,7 @@ inline constexpr std::string_view kInternalCompilerError = "internal compiler er
 /// - [compiler.compiler.26~1] w odwołaniu po nazwie czytać pełną nazwę strumienia i pola, także ze znakiem `$` (#758).
 /// - [compiler.compiler.27~1] okno rekordowe z listy SELECT nad strumieniem innym niż strumień z FROM zapytania odrzucać tym samym komunikatem co odwołanie bez okna, niezależnie od szerokości okna, pozostałych zapytań planu i przełączników RDB_OPT_* (#757).
 /// - [compiler.compiler.28~1] plan, w którym strumień użytkownika albo deklaracja nosi nazwę substratu, odrzucać z tą nazwą niezależnie od kolejności zapytań i przełączników RDB_OPT_*, także przy dołączaniu zapytania do działającego planu; nazwę zgodną z konwencją kompilatora przyjmować, dopóki w planie nie powstaje taki substrat (#747).
+/// - [compiler.compiler.29~1] plan, w którym dwa strumienie użytkownika albo deklaracje mają tę samą nazwę, odrzucać z tą nazwą, także przy równych definicjach, niezależnie od ich kolejności i przełączników RDB_OPT_*; powtórzonych dyrektyw nie traktować jak strumieni (#763).
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;

@@ -144,4 +144,21 @@ TEST_P(ExecutorsmAdHocRuleTest, attached_query_reading_past_the_memory_ring_is_r
   EXPECT_EQ(plan.getQuery("result").policy.second, capacity);
 }
 
+// #763: import pomija nazwe, ktora plan juz ma, wiec do 0.1.18 klient dostawal "OK", a strumien nie powstawal.
+TEST_P(ExecutorsmAdHocRuleTest, attached_stream_with_a_name_in_use_is_refused) {
+  // covers: executorsm.executorsm.27~1
+  const auto nodes  = plan.size();
+  const auto answer = [](const std::string &statement) {
+    testing::internal::CaptureStderr();
+    auto reply = executorsm::getAdHoc(statement).get<std::string>("db");
+    testing::internal::GetCapturedStderr();
+    return reply;
+  };
+  const auto refusal = [](const std::string &name) { return "Rejected: stream '" + name + "' already exists in this instance"; };
+  EXPECT_EQ(answer("SELECT src[0]+1 STREAM result FROM src"), refusal("result"));
+  EXPECT_EQ(answer("SELECT src[0] STREAM src FROM src"), refusal("src"));
+  EXPECT_EQ(answer("DECLARE a INTEGER STREAM result, 1 TEXTFILE 'x.txt'"), refusal("result"));
+  EXPECT_EQ(plan.size(), nodes);
+}
+
 INSTANTIATE_TEST_SUITE_P(BoundarySizes, ExecutorsmAdHocRuleTest, ::testing::Values(size_t{0}, size_t{1}, size_t{2}));

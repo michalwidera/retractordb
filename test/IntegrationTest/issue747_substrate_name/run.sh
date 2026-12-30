@@ -99,11 +99,11 @@ case "$scenario" in
   attach-stream)
     plan "$work/plan.rql" "$reader"
     server_start "$work/plan.rql" -k -r
+    # Nazwe dzialajacego strumienia odrzuca wczesniejsza kontrola, z wlasnym powodem (#763).
+    reason="Rejected: stream '$name' already exists in this instance"
     for user in "$swapped" "$declared"; do
       rc=0
       answer=$(xqry -a "$user" 2>&1) || rc=$?
-      # Zajeta nazwe DECLARE odrzuca wczesniejsza kontrola, z wlasnym powodem.
-      [ "$user" = "$swapped" ] || reason="Rejected: stream '$name' already exists in this instance"
       refused "$rc" "$answer"
       xqry -s y -m 2 > /dev/null || fail "po odmowie strumien y nie przybywa"
     done

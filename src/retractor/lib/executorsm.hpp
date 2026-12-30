@@ -80,6 +80,7 @@ class dataModel;
 /// - [executorsm.executorsm.24~1] przy `timing.horizon = "restart"` po osiągnięciu horyzontu osi w epoce z co najmniej jednym slotem kończyć epokę rozesłaniem znacznika końca pracy i zaczynać nową z tekstu planu bieżącej epoki (bez zapytań ad hoc i bez kontroli DO SYSTEM), a bez tej opcji albo przed pierwszym slotem kończyć pracę błędem silnika z nazwą strumienia wyznaczającego horyzont.
 /// - [executorsm.executorsm.25~1] w adhoc sprawdzać przed roszczeniem nazw zastane pliki nowych wyników tak jak start planu: przy otwartym liczniku sesji odmawiać, gdy ich `.desc` różni się od zapytania typami pól albo konfiguracją magazynu, a bez licznika i dla MEMORY nie badać ich, bo import je kasuje.
 /// - [executorsm.executorsm.26~1] w adhoc odrzucać przed roszczeniem nazw zapytanie, które potrzebuje z działającego strumienia w pamięci więcej rekordów, niż mieści jego pierścień, z komunikatem podającym nazwę strumienia i obie liczby, i liczyć dalej dotychczasowy plan (#746).
+/// - [executorsm.executorsm.27~1] w adhoc odrzucać SELECT i DECLARE o nazwie strumienia działającego planu, także pośredniego, z komunikatem podającym tę nazwę, i liczyć dalej dotychczasowy plan; rodzinę generatora, której żadna instancja nie ma zajętej nazwy, przyjmować także obok strumienia o nazwie tej rodziny (#763).
 struct executorsm {
   /// Odmowa budowy modelu wraca do launchera, ktory dla K2 woluje refusePlan (#474).
   rdb::Refusal initializationError;
