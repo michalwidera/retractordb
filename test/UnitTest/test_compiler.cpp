@@ -7857,3 +7857,131 @@ TEST(xcompiler, attached_query_is_factored_like_in_the_startup_plan) {
   ASSERT_EQ(attachTo(live, liveCompiler, statement).status, "OK");
   EXPECT_EQ(programsOf(live), programsOf(startup));
 }
+
+// ---- #764: odwolanie czyta tylko pola swojego strumienia w rekordzie FROM ----
+
+namespace {
+const std::string kArraySource = "DECLARE t INTEGER[3], z INTEGER STREAM mix, 1 TEXTFILE 'm.txt'\n";
+
+std::string noBlock(const std::string &reference, const std::string &stream) {
+  return "Stream 'y' uses '" + reference + "', but '" + stream +
+         "' contributes no contiguous block of fields to its FROM clause. Refer to a stream that stands in FROM, or give the "
+         "sub-expression a query of its own.";
+}
+}  // namespace
+
+// Do #764 z tych zapisow odmowe dostawaly tylko `X[_]` i `X.*`, i to nie wtedy, gdy okno mialo tyle pozycji, ile pol ma suma.
+// Pozostale czytaly cudze pole albo konczyly proces na slocie spoza rekordu.
+TEST(xcompiler, fields_mixed_by_a_window_or_a_reducer_are_refused_in_every_notation) {
+  // covers: compiler.compiler.32~1
+  for (const std::string from :
+       {"SUMC(src+aux)", "(src+aux).max", "(src+aux)@(1,1)", "(src+aux)@(1,2)", "(src+aux)@(1,3)", "(src+aux)@(1,4)",
+        "(src+aux)@(1,-3)", "((src+aux)>1)@(1,3)", "((src+aux)@(1,3))>1", "((src+aux)@(1,3))+src2", "SUMC((src+aux)@(1,3))",
+        "(SUMC(src)+aux)@(1,2)", "SUMC((src>1)+(aux>1))",
+        // Pozycje wyznacza pierwsze wystapienie, wiec drugie, niezmieszane, jej nie ratuje.
+        "SUMC(src+aux)+((src+aux)>1)"}) {
+    for (const std::string reference : {"src[0]", "src[1]", "src.v", "src[_]", "src.*", "src[0]*2+1"}) {
+      SCOPED_TRACE(reference + " FROM " + from);
+      EXPECT_EQ(planStatus("SELECT " + reference + " STREAM y FROM " + from),
+                noBlock(reference == "src[0]*2+1" ? "src[0]" : reference, "src"));
+    }
+    for (const std::string reference : {"aux[0]", "aux.u", "aux[_]", "aux.*"}) {
+      SCOPED_TRACE(reference + " FROM " + from);
+      EXPECT_EQ(planStatus("SELECT " + reference + " STREAM y FROM " + from), noBlock(reference, "aux"));
+    }
+  }
+  // Strumien dodany do siebie: pola pierwszego wystapienia sa zmieszane z polami drugiego.
+  for (const std::string from : {"SUMC(src+src)", "(src+src)@(1,4)", "SUMC((src>1)+src)"}) {
+    SCOPED_TRACE(from);
+    EXPECT_EQ(planStatus("SELECT src[0] STREAM y FROM " + from), noBlock("src[0]", "src"));
+  }
+}
+
+// Kontrole zakresu mial tylko zapis `X[k]`; ten sam slot nazwany polem konczyl proces takze nad jednym strumieniem.
+TEST(xcompiler, slot_outside_the_from_record_is_refused_in_every_notation) {
+  // covers: compiler.compiler.32~1
+  const auto outOfRange = [](const std::string &reference, const std::string &stream, int width) {
+    return "Stream 'y': stream '" + stream + "' has " + std::to_string(width) + " element(s) in its FROM clause, so '" +
+           reference + "' is out of range";
+  };
+  const std::vector<std::tuple<std::string, std::string, std::string, int>> cases{
+      {"src[1]", "SUMC(src)", "src", 1},      {"src.w", "SUMC(src)", "src", 1},
+      {"w", "SUMC(src)", "src", 1},           {"src.w", "src@(1,1)", "src", 1},
+      {"w", "src@(1,1)", "src", 1},           {"src.w", "SUMC(src)+aux", "src", 1},  // czytalo `aux`
+      {"t[2]", "SUMC(mix)", "mix", 1},        {"t[2]", "mix@(1,2)", "mix", 2},
+      {"mix.z", "(mix@(1,1))+src", "mix", 1}, {"aux_2", "SUMC(src+aux)", "STREAM_ADD_src_aux", 1},
+  };
+  for (const auto &[reference, from, stream, width] : cases) {
+    SCOPED_TRACE(reference + " FROM " + from);
+    EXPECT_EQ(planStatus(kArraySource + "SELECT " + reference + " STREAM y FROM " + from), outOfRange(reference, stream, width));
+  }
+  EXPECT_EQ(planStatus("SELECT src[0], y.y_1 STREAM y FROM SUMC(src)"),
+            "Stream 'y': the FROM record of 'y' has 1 element(s), so 'y.y_1' is out of range");
+}
+
+TEST(xcompiler, references_to_an_unmixed_block_keep_their_slots) {
+  // covers: compiler.compiler.32~1
+  using slots = std::vector<int>;
+  const std::vector<std::tuple<std::string, std::string, slots>> cases{
+      {"src[2]", "src@(1,3)", {2}},
+      {"src[_]", "src@(1,3)", {0, 1, 2}},
+      {"src.w", "src@(1,3)", {1}},
+      {"w", "src@(1,3)", {1}},
+      {"src[0]", "SUMC(src)", {0}},
+      {"src.v", "SUMC(src)", {0}},
+      {"src[_]", "SUMC(src@(1,5))", {0}},
+      {"src[_]*aux[_]", "(src@(1,5))+aux", {0}},
+      {"src[4], aux[0]", "(src@(1,5))+aux", {4, 5}},
+      {"src[0], aux[0]", "(src+aux)>1", {0, 2}},
+      {"src.w, aux.u", "((src+aux)>1)>2", {1, 2}},
+      {"src[0], aux[0]", "SUMC(src)+(aux@(1,3))", {0, 1}},
+      {"t[2], mix.z", "mix>1", {2, 3}},
+      // Skladnik stojacy wprost w FROM ma pierwszenstwo przed zmieszanym.
+      {"aux[_]", "SUMC(src+aux)+aux", {1}},
+      {"src[_]", "((src+aux)@(1,3))+src", {3, 4}},
+      // Nazwa strumienia posredniego i nazwa wlasna zapytania znacza caly rekord.
+      {"STREAM_ADD_src_aux[1]", "(src+aux)@(1,2)", {1}},
+      {"y[2]", "(src+aux)@(1,3)", {2}},
+      {"*", "(src+aux)@(1,3)", {0, 1, 2}},
+      {"*", "SUMC(src+aux)", {0}},
+  };
+  for (const auto &[list, from, expected] : cases) {
+    SCOPED_TRACE(list + " FROM " + from);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, kArraySource + "SELECT " + list + " STREAM y FROM " + from), "OK");
+    EXPECT_EQ(slotsOf(plan, "y"), expected);
+  }
+}
+
+// Skladowa przeplotu ma wlasna odmowe takze wtedy, gdy nad przeplotem stoi okno albo reduktor.
+TEST(xcompiler, interleave_refusal_precedes_the_refusal_of_mixed_fields) {
+  // covers: compiler.compiler.23~1, compiler.compiler.32~1
+  for (const std::string from :
+       {"(src#src2)@(1,2)", "(src#src2)@(1,4)", "SUMC(src#src2)", "((src#src2)+aux)@(1,3)", "SUMC((src+aux)#(src2+aux))"})
+    for (const std::string reference : {"src[0]", "src.v", "src.*"}) {
+      SCOPED_TRACE(reference + " FROM " + from);
+      const std::string status = planStatus("SELECT " + reference + " STREAM y FROM " + from);
+      EXPECT_TRUE(status.starts_with("Stream 'y' refers to 'src', which is a constituent of an interleave (#).")) << status;
+    }
+}
+
+// Zapytanie ad hoc czyta ze strumienia posredniego, ktory juz dziala, takze gdy deduplikacja przepisala jego program.
+TEST(xcompiler, mixed_fields_are_refused_next_to_a_running_plan) {
+  // covers: compiler.compiler.32~1
+  for (const std::string running : {"SELECT * STREAM k FROM src", "SELECT * STREAM k FROM SUMC(src+aux)",
+                                    "SELECT * STREAM m FROM src+aux\nSELECT * STREAM k FROM ((src+aux)>1)@(1,3)"}) {
+    SCOPED_TRACE(running);
+    qTree live;
+    ASSERT_EQ(compilePlan(live, running), "OK");
+    const auto before = programsOf(live);
+    compiler liveCompiler(live);
+    for (const std::string from : {"SUMC(src+aux)", "((src+aux)>1)@(1,3)"}) {
+      SCOPED_TRACE(from);
+      for (const std::string reference : {"aux[0]", "aux.u"})
+        EXPECT_EQ(attachTo(live, liveCompiler, "SELECT " + reference + " STREAM y FROM " + from).status,
+                  noBlock(reference, "aux"));
+    }
+    EXPECT_EQ(programsOf(live), before);
+    EXPECT_EQ(attachTo(live, liveCompiler, "SELECT y[0] STREAM y FROM SUMC(src+aux)").status, "OK");
+  }
+}

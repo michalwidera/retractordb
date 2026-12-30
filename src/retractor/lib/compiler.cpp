@@ -1076,7 +1076,7 @@ std::string compiler::expandSchemaWildcards() {
   std::int64_t planElements{0};
   coreInstance.topologicalSort();
   for (auto &q : coreInstance) {
-    // PRZED rozwinieciem: [_] siega po descriptorFrom() tego wezla (sourceSpanInFrom).
+    // PRZED rozwinieciem: [_] siega po descriptorFrom() tego wezla (sourceBlocksInFrom).
     if (const std::string input = checkInputRecord(q); input != "OK") return input;
     // Rozwiniecie nizej zdejmuje token `X.*` razem z nazwa, wiec trzeba ja odczytac wczesniej.
     // Pole deklaracji nie ma programu.
@@ -1198,14 +1198,6 @@ namespace {
 /// resolveFieldReferences(), zeby rozpoznac odwolanie do rodziny po jej wlasnej nazwie.
 std::string instanceName(const std::string &family, int ordinal) { return family + "$" + std::to_string(ordinal); }
 
-/// Nazwy strumieni, po ktore siega program klauzuli FROM danego wezla.
-std::vector<std::string> streamOperandsOf(const query &node) {
-  std::vector<std::string> result;
-  for (const auto &t : node.lProgram)
-    if (t.getCommandID() == PUSH_STREAM) result.emplace_back(t.getStr_());
-  return result;
-}
-
 /// Odmowa odwolania `text` do strumienia `stream`, ktorego nie ma w planie. Rodzina generatora ma osobny tekst, bo jej
 /// nazwa stoi w planie uzytkownika, a strumieniami sa tylko instancje.
 std::string missingStreamRefusal(qTree &plan, const std::string &id, const std::string &text, const std::string &stream) {
@@ -1218,74 +1210,8 @@ std::string missingStreamRefusal(qTree &plan, const std::string &id, const std::
 }
 }  // namespace
 
-/// Rozpietosc nazwy `name` w schemacie, ktory wydaje wezel `node` o szerokosci `nodeWidth`.
-///
-/// Wolane z descendSpan() i wzajemnie z nim rekurencyjne. Rozdzial szerokosci idzie po
-/// ksztalcie klauzuli FROM: operator JEDNOARGUMENTOWY (`@`, reduktor, `>`, `-`, `&`, `%`)
-/// zastepuje schemat swojego jedynego zrodla wlasnym, wiec cala szerokosc wezla nalezy do
-/// tego zrodla; konkatenacja daje kazdemu zrodlu jego wlasna szerokosc, a przeplot - cala,
-/// bo po `#` oba argumenty dziela jeden schemat.
-std::optional<int> compiler::sourceSpanIn(query &node, int nodeWidth, const std::string &name) {
-  const auto sources = streamOperandsOf(node);
-  if (sources.empty()) return std::nullopt;
-  if (sources.size() == 1) return descendSpan(sources.front(), nodeWidth, name);
-
-  const bool isHash = std::ranges::any_of(node.lProgram, [](const token &t) { return t.getCommandID() == STREAM_HASH; });
-  auto flatOf       = [this](const std::string &id) { return coreInstance.getQuery(id).descriptorStorage().flatElementCount(); };
-
-  // Wezel wieloargumentowy dzieli swoja szerokosc miedzy zrodla tylko wtedy, gdy jest to
-  // nadal ta szerokosc, ktora sam wydal. Jezeli operator stojacy WYZEJ ja zmienil - okno
-  // albo reduktor nad konkatenacja - sloty zrodel sa przemieszane albo zwiniete i wkladu
-  // pojedynczego zrodla nie opisuje zadna liczba. Zgadywanie dawaloby cichy zly wynik,
-  // wiec sciezka konczy sie odmowa.
-  if (isHash) {
-    if (std::ranges::any_of(sources, [&](const std::string &s) { return flatOf(s) != nodeWidth; })) return std::nullopt;
-  } else {
-    int total = 0;
-    for (const auto &s : sources)
-      total += flatOf(s);
-    if (total != nodeWidth) return std::nullopt;
-  }
-
-  // Bezposrednie operandy przed poddrzewami - ta sama kolejnosc, w ktorej
-  // collectTransitiveOffsets() przydziela offset pierwszemu wystapieniu nazwy.
-  for (const auto &s : sources)
-    if (s == name) return isHash ? nodeWidth : flatOf(s);
-  for (const auto &s : sources)
-    if (const auto span = descendSpan(s, isHash ? nodeWidth : flatOf(s), name)) return span;
-  return std::nullopt;
-}
-
-/// Zejscie o jeden wezel w dol klauzuli FROM. Przezroczyste sa WYLACZNIE substraty
-/// kompilatora - tak samo jak w collectTransitiveOffsets(), ktore liczy dla tych samych
-/// nazw offsety. Strumien nazwany przez uzytkownika jest lisciem: jego wlasne zrodla nie
-/// sa widoczne w rekordzie czytanym przez zapytanie.
-std::optional<int> compiler::descendSpan(const std::string &nodeId, int width, const std::string &name) {
-  if (nodeId == name) return width;
-  auto &node = coreInstance.getQuery(nodeId);
-  if (!node.isSubstrat) return std::nullopt;
-  return sourceSpanIn(node, width, name);
-}
-
-/// Ile slotow schematu klauzuli FROM zapytania `q` zajmuje wklad strumienia `name`.
-///
-/// To jest szerokosc, ktorej potrzebuje `[_]`, i NIE jest nia wlasna szerokosc strumienia
-/// `name`. Do 2026-08-29 expandIndexWildcards() bralo te druga, wiec `x[_]` przy
-/// `FROM x@(1,5)+y` rozwijalo sie do JEDNEGO skladnika zamiast pieciu - po cichu i z blednym
-/// wynikiem, bo offsety liczone pozniej przez collectTransitiveOffsets() byly juz poprawne.
-///
-/// Szerokosc wyjsciowa bierze sie z descriptorFrom(), bo wlasny operator zapytania nie ma
-/// substratu, w ktorym moglaby byc juz policzona: `FROM SUMC(a@(1,5))` czyta JEDEN slot,
-/// mimo ze stojacy w FROM substrat okna ma ich piec.
-///
-/// `nullopt` znaczy „nazwa nie wnosi do tego schematu spojnego bloku pol" - jest spoza FROM
-/// albo osiagalna wylacznie przez wezel, ktory jej sloty przemieszal z cudzymi.
-std::optional<int> compiler::sourceSpanInFrom(query &q, const std::string &name) {
-  return sourceSpanIn(q, q.descriptorFrom(coreInstance).flatElementCount(), name);
-}
-
 namespace {
-/// Odmowa `x[_]` i `x.*`, gdy sourceSpanInFrom() nie wyznacza bloku pol strumienia `stream`.
+/// Odmowa odwolania `text`, gdy pola strumienia `stream` nie tworza bloku w rekordzie FROM (fromBlock::width).
 std::string noContiguousBlockRefusal(const std::string &id, const std::string &text, const std::string &stream) {
   return std::format(
       "Stream '{}' uses '{}', but '{}' contributes no contiguous block of fields to its FROM "
@@ -1304,6 +1230,7 @@ std::string noContiguousBlockRefusal(const std::string &id, const std::string &t
 std::string compiler::expandIndexWildcards(query &q) {
   std::list<field> expanded;
   bool anyWildcard(false);
+  std::map<std::string, fromBlock> blocks;
 
   for (auto &f : q.lSchema) {              // for each field in query
     std::vector<std::string> usedSchemaX;  //
@@ -1329,14 +1256,15 @@ std::string compiler::expandIndexWildcards(query &q) {
     }
     anyWildcard = true;
 
+    if (blocks.empty()) blocks = sourceBlocksInFrom(q);
     int minSizeFlat{std::numeric_limits<int>::max()};
     for (const auto &schema : usedSchemaX) {
-      const auto span = sourceSpanInFrom(q, schema);
-      if (!span) {
+      const auto block = blocks.find(schema);
+      if (block == blocks.end() || !block->second.width) {
         SPDLOG_ERROR("Wildcard index '{}[_]' in stream '{}' does not resolve against its FROM clause", schema, q.id);
         return noContiguousBlockRefusal(q.id, schema + "[_]", schema);
       }
-      minSizeFlat = std::min(minSizeFlat, *span);
+      minSizeFlat = std::min(minSizeFlat, *block->second.width);
     }
 
     if (minSizeFlat == std::numeric_limits<int>::max()) {
@@ -1435,48 +1363,15 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
           // `strumien[k]` - pozycja PŁASKA w rekordzie źródła. W tej postaci buildOutputSchema()
           // wystawia też schematy substratów i rozwinięcie `SELECT *`.
           //
-          // Górna granica NIE jest szerokością strumienia `name`. Do 2026-09-14 granicy nie było
-          // wcale: `ten[5]` nad dwupolowym `ten` kompilowało się do PUSH_ID za końcem bufora
-          // wejściowego i wywracało serwis przy pierwszym rekordzie (`payload: flat position out
-          // of range`). Szerokość strumienia odrzuciłaby jednak poprawne plany: schemat okna
-          // `core@(1,3)` wystawia `core[2]` nad jednopolowym `core`, a `acc[0]` przy
-          // `FROM SUMC(acc)` ma jeden slot, choć `acc` ma ich pięć. Granicą jest więc liczba
-          // slotów, które odwołanie może przeczytać:
-          //  * obcy strumień na liście pól - jego rozpiętość w FROM, ta sama co dla `[_]`;
-          //  * własna nazwa na liście pól - rekord wejściowy (localizeFieldOffsets() jej nie
-          //    przesuwa, więc indeks wskazuje bufor FROM, nie wyjście);
-          //  * własna nazwa w warunku reguły - rekord wyjściowy, na którym liczy ewaluator.
-          // Obcej nazwy w regule nie ograniczamy, bo odrzuca ją resolveFieldReferences().
-          // Rozpiętość nieznana (nazwa spoza FROM albo schowana za węzłem mieszającym sloty)
-          // zostaje bez kontroli - pierwszy przypadek odrzuca localizeFieldOffsets().
-          //
-          // To jedyne miejsce kontroli także dla generatora: `ten[$]` jest tu już zwykłym
-          // `ten[2]`, więc komunikat jest identyczny z zapisem ręcznym.
+          // W warunku reguły własna nazwa znaczy rekord WYJŚCIOWY, na którym liczy ewaluator. Obcej nazwy w regule nie
+          // ograniczamy, bo odrzuca ją resolveFieldReferences(). Na liście pól granicę sprawdza checkInputSlot().
           if (coreInstance.exists(name)) {
-            if (!ruleName.empty()) {
+            if (!ruleName.empty() && name == q.id) {
               const int width = q.descriptorStorage().flatElementCount();
-              if (name == q.id && offset1 >= width)
+              if (offset1 >= width)
                 return std::format(
                     "Stream '{}': rule '{}' reads the record of '{}', which has {} element(s), so '{}' is out of range", q.id,
                     ruleName, q.id, width, text);
-            } else if (name == q.id) {
-              auto memo = fromWidthMemo_.find(q.id);
-              if (memo == fromWidthMemo_.end())
-                memo = fromWidthMemo_.emplace(q.id, q.descriptorFrom(coreInstance).flatElementCount()).first;
-              const int width = memo->second;
-              if (offset1 >= width)
-                return std::format("Stream '{}': the FROM record of '{}' has {} element(s), so '{}' is out of range", q.id, q.id,
-                                   width, text);
-            } else if (const auto span =
-                           [&] {
-                             const auto key = std::make_pair(q.id, name);
-                             auto memo      = fromSpanMemo_.find(key);
-                             if (memo == fromSpanMemo_.end()) memo = fromSpanMemo_.emplace(key, sourceSpanInFrom(q, name)).first;
-                             return memo->second;
-                           }();
-                       span && offset1 >= *span) {
-              return std::format("Stream '{}': stream '{}' has {} element(s) in its FROM clause, so '{}' is out of range", q.id,
-                                 name, *span, text);
             }
             t = token(PUSH_ID, std::make_pair(name, offset1));
             break;
@@ -1564,9 +1459,49 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
       default:
         break;
     }
+    // Kazdy z czterech zapisow - `X[k]`, `X.pole`, `pole`, `pole[k]` - jest tu juz para (strumien, slot).
+    if (ruleName.empty() && (cmd == PUSH_ID1 || cmd == PUSH_ID2 || cmd == PUSH_ID3)) {
+      const auto [stream, slot] = std::get<std::pair<std::string, int>>(t.getVT());
+      if (std::string status = checkInputSlot(q, stream, slot, text); status != "OK") return status;
+    }
   }
   return {"OK"};
 }
+
+/// Czy odwolanie `text` z listy pol zapytania `q`, rozwiazane do slotu `slot` strumienia `stream`, czyta w rekordzie FROM
+/// pole tego strumienia.
+///
+/// Granica NIE jest wlasna szerokosc strumienia: schemat okna `core@(1,3)` wystawia `core[2]` nad jednopolowym `core`, a
+/// przy `FROM SUMC(acc)` zostaje jeden slot, choc `acc` ma ich piec. Jest nia liczba slotow, ktore odwolanie moze przeczytac:
+/// dla obcego strumienia jego blok w FROM, a dla wlasnej nazwy caly rekord FROM, bo localizeFieldOffsets() jej nie przesuwa.
+///
+/// W instancji generatora `ten[$]` jest tu juz zwyklym `ten[2]`, wiec komunikat jest taki jak dla zapisu recznego.
+///
+/// Do #764 granice mial tylko zapis `X[k]`, a pola zmieszane oknem albo reduktorem nie mialy jej wcale: odwolanie czytalo
+/// cudze pole albo konczylo proces przy pierwszym rekordzie, takze serwer po `xqry -a`.
+std::string compiler::checkInputSlot(query &q, const std::string &stream, int slot, const std::string &text) {
+  if (stream == q.id) {
+    auto memo = fromWidthMemo_.find(q.id);
+    if (memo == fromWidthMemo_.end())
+      memo = fromWidthMemo_.emplace(q.id, q.descriptorFrom(coreInstance).flatElementCount()).first;
+    if (slot < memo->second) return {"OK"};
+    return std::format("Stream '{}': the FROM record of '{}' has {} element(s), so '{}' is out of range", q.id, q.id,
+                       memo->second, text);
+  }
+  auto memo = fromBlocksMemo_.find(q.id);
+  if (memo == fromBlocksMemo_.end()) memo = fromBlocksMemo_.emplace(q.id, sourceBlocksInFrom(q)).first;
+  const auto block = memo->second.find(stream);
+  if (block == memo->second.end()) return {"OK"};  // strumien spoza FROM odrzuca localizeFieldOffsets()
+  const auto &[offset, width, viaInterleave] = block->second;
+  if (!width) {
+    if (viaInterleave) return {"OK"};  // odmawia checkInterleaveReferences()
+    return noContiguousBlockRefusal(q.id, text, stream);
+  }
+  if (slot < *width) return {"OK"};
+  return std::format("Stream '{}': stream '{}' has {} element(s) in its FROM clause, so '{}' is out of range", q.id, stream,
+                     *width, text);
+}
+
 /* Purpose of this function is to translate all references to fields
 to form schema_name[postion, time_offset]
 Command method of presentation aims simple data processing
@@ -1576,7 +1511,7 @@ push_idXXX is searched in all stream program after reduction */
 std::string compiler::resolveFieldReferences() {
   // Pamiec wazna wylacznie w tym przebiegu - patrz fromWidthMemo_. Poza nim nikt jej nie czyta.
   fromWidthMemo_.clear();
-  fromSpanMemo_.clear();
+  fromBlocksMemo_.clear();
   for (auto &q : coreInstance) {  // for each query
     if (q.isReductionRequired()) {
       return internalCompilerError(
@@ -1755,64 +1690,72 @@ void compiler::snapshotNamedSourceRefs() {
   }
 }
 
-/* This function will convert fields list where stream a from b#c
-clause from b[x1],c[x2] int a[y1],a[y2] according to offset of from operation */
+namespace {
+bool synthesizesOperandSchema(const query &q);
+}  // namespace
+
+/// Bloki strumieni, z ktorych czyta wezel `node`, gdy jego rekord zajmuje w rekordzie FROM blok `record`.
 ///
 /// Nazwa moze pojawic sie w klauzuli FROM wiecej niz raz: `bar + MAX(bar)`, `src + src>1`,
-/// `src@(1,5) + src@(2,3)`. Offset dostaje wtedy PIERWSZE wystapienie, a kolejnosc jest na
+/// `src@(1,5) + src@(2,3)`. Blok wyznacza wtedy PIERWSZE wystapienie, a kolejnosc jest na
 /// kazdym wezle ta sama: najpierw jego bezposrednie operandy w kolejnosci zapisu, dopiero potem
 /// ich poddrzewa. Dzieki temu operand stojacy wprost w FROM wskazuje zawsze wlasna pozycje -
 /// na tym opiera sie `SELECT *`, ktore odwoluje sie do operandow po nazwie. Do 2026-09-18
 /// wygrywalo wystapienie OSTATNIE (a operandy szczytu szly alfabetycznie): `bar + MAX(bar)`
 /// czytalo `bar` spod reduktora i wywracalo proces na slocie spoza rekordu, a `src + src>1`
-/// dawalo po cichu dwie kopie przesunietego strumienia. Te sama kolejnosc stosuje
-/// sourceSpanIn(), bo kontrola zakresu musi mierzyc to wystapienie, ktore odwolanie przeczyta.
-void compiler::collectTransitiveOffsets(const std::string &srcId, int baseOffset, bool viaHash,
-                                        std::map<std::string, int> &result, std::set<std::string> &viaInterleave) {
-  auto &srcQuery = coreInstance.getQuery(srcId);
-  if (!srcQuery.isSubstrat) return;
-  bool isHash = std::ranges::any_of(srcQuery.lProgram, [](token &t) { return t.getCommandID() == STREAM_HASH; });
-  // Raz wejdziemy pod przeplot i tożsamość nie wraca: niżej wszystko dzieli tę samą pozycję.
-  const bool subViaHash = viaHash || isHash;
-  std::vector<std::pair<std::string, int>> operands;
-  int offset = 0;
-  for (auto &t : srcQuery.lProgram) {
-    if (t.getCommandID() == PUSH_STREAM) {
-      operands.emplace_back(t.getStr_(), isHash ? baseOffset : (baseOffset + offset));
-      if (!isHash) offset += coreInstance[t.getStr_()].descriptorStorage().flatElementCount();
+/// dawalo po cichu dwie kopie przesunietego strumienia.
+///
+/// Przezroczyste sa WYLACZNIE substraty kompilatora. Strumien nazwany przez uzytkownika jest lisciem: ma wlasny takt i
+/// bufor, wiec jego zrodel nie widac w rekordzie czytanym przez zapytanie.
+///
+/// Operator jednoargumentowy oddaje swojemu zrodlu caly blok, a suma dzieli go miedzy skladniki. `reshaped` znaczy, ze nad
+/// wezlem stoi okno albo reduktor: rekord sumy jest wtedy pociety na okna albo zwiniety, wiec pola skladnikow sa zmieszane,
+/// takze gdy okno ma tyle samo pozycji co suma (#764). Skladowe przeplotu dziela jeden blok i jedna pozycje, a ich
+/// tozsamosc nie wraca: nizej wszystko jest `viaInterleave`.
+void compiler::collectSourceBlocks(const query &node, fromBlock record, bool reshaped,
+                                   std::map<std::string, fromBlock> &result) {
+  const auto uses = [&node](command_id id) {
+    return std::ranges::any_of(node.lProgram, [id](const token &t) { return t.getCommandID() == id; });
+  };
+  const bool isSum = uses(STREAM_ADD);
+  if (uses(STREAM_HASH)) record.viaInterleave = true;
+  if (synthesizesOperandSchema(node)) reshaped = true;
+
+  std::vector<std::pair<std::string, fromBlock>> operands;
+  for (const auto &t : node.lProgram) {
+    if (t.getCommandID() != PUSH_STREAM) continue;
+    fromBlock block = record;
+    if (isSum) {
+      const int width = coreInstance.getQuery(t.getStr_()).descriptorStorage().flatElementCount();
+      block.width     = (record.width && !reshaped) ? std::optional{width} : std::nullopt;
+      record.offset += width;
     }
+    operands.emplace_back(t.getStr_(), block);
   }
-  for (const auto &[sub, globalOffset] : operands)
-    if (result.try_emplace(sub, globalOffset).second && subViaHash) viaInterleave.insert(sub);
-  for (const auto &[sub, globalOffset] : operands)
-    collectTransitiveOffsets(sub, globalOffset, subViaHash, result, viaInterleave);
+  for (const auto &[name, block] : operands)
+    result.try_emplace(name, block);
+  for (const auto &[name, block] : operands)
+    if (const query &source = coreInstance.getQuery(name); source.isSubstrat)
+      collectSourceBlocks(source, block, reshaped, result);
 }
 
-/// Offset bloku kazdego strumienia osiagalnego z FROM zapytania `q` w jego rekordzie wejsciowym:
-/// zrodla bezposrednie i zrodla schowane za substratami kompilatora. `viaInterleave` dostaje
-/// skladowe, ktorych tozsamosc zniosl `#`.
+/// Blok kazdego strumienia osiagalnego z FROM zapytania `q` w jego rekordzie wejsciowym:
+/// zrodla bezposrednie i zrodla schowane za substratami kompilatora.
 ///
 /// Jedno zrodlo prawdy dla localizeFieldOffsets(), ktore wedlug tej mapy przepisuje odwolania na
-/// sloty payloadu wejsciowego, i dla typowania odwolan (inferFieldShapes(), R3) - typ ma pochodzic
-/// z TEGO slotu, ktory odwolanie przeczyta w wykonaniu.
-std::map<std::string, int> compiler::sourceOffsetsInFrom(query &q, std::set<std::string> &viaInterleave) {
-  const bool isHash = std::ranges::any_of(q.lProgram, [](const token &t) { return t.getCommandID() == STREAM_HASH; });
-  auto offset{0};
-  std::vector<std::pair<std::string, int>> directSources;  // w kolejnosci zapisu w FROM
-  for (auto &f : q.lProgram) {                             // for each token in stream program
-    if (f.getCommandID() == PUSH_STREAM) {
-      directSources.emplace_back(f.getStr_(), isHash ? 0 : offset);
-      offset += coreInstance[f.getStr_()].descriptorStorage().flatElementCount();
-    }
-  }
-  // Pierwsze wystapienie wygrywa - regula opisana przy collectTransitiveOffsets().
-  std::map<std::string, int> offsetItem;
-  for (const auto &[srcName, srcBase] : directSources)
-    if (offsetItem.try_emplace(srcName, srcBase).second && isHash) viaInterleave.insert(srcName);
-  // Extend with transitive sources from system-generated substrats.
-  for (const auto &[srcName, srcBase] : directSources)
-    collectTransitiveOffsets(srcName, srcBase, isHash, offsetItem, viaInterleave);
-  return offsetItem;
+/// sloty payloadu wejsciowego, dla typowania odwolan (inferFieldShapes(), R3) - typ ma pochodzic
+/// z TEGO slotu, ktory odwolanie przeczyta w wykonaniu - oraz dla szerokosci `x[_]` i `x.*` i kontroli zakresu
+/// (checkInputSlot()). Do #764 szerokosc liczylo osobne przejscie po FROM i potrafila dotyczyc innego wystapienia niz pozycja.
+///
+/// Szerokosc calego rekordu bierze sie z descriptorFrom(), bo wlasny operator zapytania nie ma
+/// substratu, w ktorym moglaby byc juz policzona: `FROM SUMC(a@(1,5))` czyta JEDEN slot,
+/// mimo ze stojacy w FROM substrat okna ma ich piec.
+std::map<std::string, fromBlock> compiler::sourceBlocksInFrom(query &q) {
+  std::map<std::string, fromBlock> result;
+  if (std::ranges::none_of(q.lProgram, [](const token &t) { return t.getCommandID() == PUSH_STREAM; })) return result;
+  const int width = q.descriptorFrom(coreInstance).flatElementCount();
+  collectSourceBlocks(q, fromBlock{.offset = 0, .width = width, .viaInterleave = false}, false, result);
+  return result;
 }
 
 /// Odmowa odwolania do skladowej przeplotu.
@@ -1824,7 +1767,7 @@ std::string compiler::checkInterleaveReferences() {
   // strumienia A" - znaczy pozycję w schemacie strumienia z FROM, liczoną od miejsca wejścia
   // A do złączenia. Przeplot wymaga IDENTYCZNYCH schematów obu argumentów i wydaje jeden
   // strumień o tym samym schemacie, więc pozycja k lewej składowej i pozycja k prawej to TA
-  // SAMA pozycja - sourceOffsetsInFrom() zeruje offsety obu. Skutkiem było, że `A[0]-B[0]` nad `A#B`
+  // SAMA pozycja - sourceBlocksInFrom() daje obu ten sam blok. Skutkiem było, że `A[0]-B[0]` nad `A#B`
   // kompilowało się po cichu do `roznica[0]-roznica[0]`, czyli tożsamościowego zera: dwa
   // syntaktycznie różne odwołania dawały tożsamy wynik, a kompilator o tym nie mówił.
   //
@@ -1838,11 +1781,11 @@ std::string compiler::checkInterleaveReferences() {
   for (auto &q : coreInstance) {
     const auto refs = namedSourceRefs_.find(q.id);
     if (refs == namedSourceRefs_.end()) continue;
-    std::set<std::string> viaInterleave;  // składowe, których tożsamość zniosło `#`
-    sourceOffsetsInFrom(q, viaInterleave);
+    const auto blocks = sourceBlocksInFrom(q);
     for (const auto &name : refs->second) {
       if (name == q.id) continue;
-      if (!viaInterleave.contains(name)) continue;
+      const auto block = blocks.find(name);
+      if (block == blocks.end() || !block->second.viaInterleave) continue;
       SPDLOG_ERROR("Reference to '{}' in stream '{}' reaches a constituent of an interleave (#). q.id={}", name, q.id, q.id);
       return std::string("Stream '" + q.id + "' refers to '" + name +
                          "', which is a constituent of an interleave (#). After # the constituents share one schema, so "
@@ -1876,21 +1819,20 @@ std::string compiler::keepFieldsOfStream(query &q, const std::string &name) {
   if (name == q.id) return {"OK"};
   if (!coreInstance.exists(name)) return missingStreamRefusal(coreInstance, q.id, name + ".*", name);
 
-  std::set<std::string> viaInterleave;
-  const auto offsets = sourceOffsetsInFrom(q, viaInterleave);
-  if (viaInterleave.contains(name)) return {"OK"};  // odmawia checkInterleaveReferences()
-  const auto base = offsets.find(name);
-  if (base == offsets.end()) return outsideFromRefusal(q.id, name);
-  const auto span = sourceSpanInFrom(q, name);
-  if (!span) {
+  const auto blocks = sourceBlocksInFrom(q);
+  const auto block  = blocks.find(name);
+  if (block == blocks.end()) return outsideFromRefusal(q.id, name);
+  const auto &[offset, width, viaInterleave] = block->second;
+  if (viaInterleave) return {"OK"};  // odmawia checkInterleaveReferences()
+  if (!width || std::cmp_greater(offset + *width, q.lSchema.size())) {
     // W petli substrat moze miec jeszcze nierozwiniete `*`, wiec jego szerokosc nic nie znaczy.
     if (hasCircularDependency(coreInstance)) return {"Circular dependency in stream definitions"};
     return noContiguousBlockRefusal(q.id, name + ".*", name);
   }
-  if (std::cmp_equal(*span, q.lSchema.size())) return {"OK"};
+  if (std::cmp_equal(*width, q.lSchema.size())) return {"OK"};
 
-  const auto first = std::next(q.lSchema.begin(), base->second);
-  std::list<field> kept(first, std::next(first, *span));
+  const auto first = std::next(q.lSchema.begin(), offset);
+  std::list<field> kept(first, std::next(first, *width));
   int position = 0;
   for (auto &f : kept) {
     const std::string previous = f.legacyName.empty() ? f.field_.rname : f.legacyName;
@@ -1902,19 +1844,18 @@ std::string compiler::keepFieldsOfStream(query &q, const std::string &name) {
 }
 
 std::string compiler::localizeFieldOffsets() {
-  std::map<std::string, std::map<std::string, int>> offsetMap;
+  std::map<std::string, std::map<std::string, fromBlock>> blockMap;
 
-  // This loop fill&create OffsetMap structure.
+  // This loop fill&create blockMap structure.
   for (auto &q : coreInstance) {  // for each query
     if (q.isReductionRequired()) {
       return internalCompilerError(
           fmt::format("compiler: query '{}' requires reduction at this stage - pipeline invariant violated", q.id));
     }  // that has at least two arguments
-    std::set<std::string> viaInterleave;
-    offsetMap[q.id] = sourceOffsetsInFrom(q, viaInterleave);
+    blockMap[q.id] = sourceBlocksInFrom(q);
   }
 
-  // This loop converts with help of offsetMap
+  // This loop converts with help of blockMap
   for (auto &q : coreInstance) {  // for each query
     if (q.isReductionRequired()) {
       return internalCompilerError(
@@ -1929,9 +1870,9 @@ std::string compiler::localizeFieldOffsets() {
           // 2026-09-14 brakujacy klucz operator[] wstawial z zerem: `core1[0]` przy `FROM merged`
           // (merged = core0 + core1) czytalo po cichu `core0.a`. Zapytanie uzytkownika ma wlasny
           // takt i bufor, wiec pozycji jego zrodel w buforze wejsciowym nie ma czym wyznaczyc.
-          const auto &offsets = offsetMap[q.id];
-          const auto base     = offsets.find(schema);
-          if (base == offsets.end()) {
+          const auto &blocks = blockMap[q.id];
+          const auto block   = blocks.find(schema);
+          if (block == blocks.end()) {
             const auto refs = namedSourceRefs_.find(q.id);
             if (refs == namedSourceRefs_.end() || !refs->second.contains(schema))
               return internalCompilerError(
@@ -1940,7 +1881,7 @@ std::string compiler::localizeFieldOffsets() {
                               q.id, schema));
             return outsideFromRefusal(q.id, schema);
           }
-          t = token(PUSH_ID, std::make_pair(q.id, base->second + offset));
+          t = token(PUSH_ID, std::make_pair(q.id, block->second.offset + offset));
         }
       }
     }
@@ -2944,21 +2885,20 @@ std::string compiler::factorMatchedHashTimeMoves() {
 }
 
 namespace {
-std::optional<int> inputSlotOfReference(const query &q, const std::map<std::string, int> &fromOffsets,
+std::optional<int> inputSlotOfReference(const query &q, const std::map<std::string, fromBlock> &fromBlocks,
                                         const std::string &streamId, int flatIndex);
 }  // namespace
 
 /// Slot rekordu wejsciowego dla kazdego odwolania z listy SELECT, w kolejnosci zapisu; nullopt, gdy nazwy nie ma
 /// w FROM.
 std::vector<std::optional<int>> compiler::referencedInputSlots(query &q) {
-  std::set<std::string> viaInterleave;
-  const auto offsets = sourceOffsetsInFrom(q, viaInterleave);
+  const auto blocks = sourceBlocksInFrom(q);
   std::vector<std::optional<int>> slots;
   for (const auto &f : q.lSchema)
     for (const auto &t : f.lProgram) {
       if (t.getCommandID() != PUSH_ID) continue;
       const auto &[stream, index] = std::get<std::pair<std::string, int>>(t.getVT());
-      slots.push_back(inputSlotOfReference(q, offsets, stream, index));
+      slots.push_back(inputSlotOfReference(q, blocks, stream, index));
     }
   return slots;
 }
@@ -2970,7 +2910,7 @@ std::vector<std::optional<int>> compiler::referencedInputSlots(query &q) {
 /// konsument substratu siegalby po rekordy skasowane przez RETENTION, o ktorym jego zapytanie nic nie mowi.
 ///
 /// Kopia takze nie wystarcza, bo zastapienie zmienia zasieg nazw: przez substrat widac jego zrodla
-/// (collectTransitiveOffsets()), a przez strumien uzytkownika nie. `src[0]` przy `FROM (src>1)+(src>2)` przeszloby
+/// (collectSourceBlocks()), a przez strumien uzytkownika nie. `src[0]` przy `FROM (src>1)+(src>2)` przeszloby
 /// na drugi skladnik sumy, a `m[0]` przy `FROM (src>1)+(m>2)` na pierwszy. Zastapienie jest wiec probowane na kopii
 /// planu i odpada, gdy choc jedno odwolanie czytaloby inny slot.
 bool compiler::canReplaceSubstrat(const query &substrat, query &user) {
@@ -3506,7 +3446,7 @@ bool synthesizesOperandSchema(const query &q) {
 /// zapytania `q` czyta w wykonaniu - albo nullopt, gdy `streamId` nie stoi w FROM.
 ///
 /// localizeFieldOffsets() przepisuje odwolanie na slot `offset bloku + k` wedlug mapy
-/// compiler::sourceOffsetsInFrom(), a payload wejsciowy streamInstance buduje z descriptorFrom().
+/// compiler::sourceBlocksInFrom(), a payload wejsciowy streamInstance buduje z descriptorFrom().
 /// Pole k strumienia `streamId` ma ten sam ksztalt tylko wtedy, gdy blok jest KOPIA jego rekordu.
 /// Tak nie jest dla wlasnej nazwy (slot wejscia, nie pole wyjscia), w wezle `@` i reduktora (typ
 /// najszerszy albo z reductionResultField()) ani dla zrodla za substratem okna w FROM
@@ -3515,12 +3455,12 @@ bool synthesizesOperandSchema(const query &q) {
 /// Jedna regula dla inferFieldShapes() i R3, zeby typ, ktory R3 widzi, byl typem z deskryptora.
 /// Nie dotyczy warunkow regul (czytaja payload WYJSCIOWY) ani programow grup okien (czytaja
 /// historie zrodla).
-std::optional<int> inputSlotOfReference(const query &q, const std::map<std::string, int> &fromOffsets,
+std::optional<int> inputSlotOfReference(const query &q, const std::map<std::string, fromBlock> &fromBlocks,
                                         const std::string &streamId, const int flatIndex) {
   if (streamId == q.id) return flatIndex;
-  const auto base = fromOffsets.find(streamId);
-  if (base == fromOffsets.end()) return std::nullopt;
-  return base->second + flatIndex;
+  const auto block = fromBlocks.find(streamId);
+  if (block == fromBlocks.end()) return std::nullopt;
+  return block->second.offset + flatIndex;
 }
 
 /// Typ zmiennej VAR planu po indeksie z tokenu PUSH_VAR (#531) - typ wartosci z deklaracji (D4).
@@ -3580,7 +3520,7 @@ std::string compiler::inferFieldShapes() {
   // bo typy zrodel moga sie miedzy rundami zmienic.
   const query *current = nullptr;
   rdb::Descriptor inputRecord;
-  std::map<std::string, int> fromOffsets;
+  std::map<std::string, fromBlock> fromBlocks;
   auto shapeOfSlot = [](const std::optional<rdb::rField> &sourceField) -> std::optional<exprShape> {
     if (!sourceField.has_value()) return std::nullopt;
     // NULLTYPE i pola konfiguracyjne deskryptora zajmuja pozycje, ale nie sa wartosciami.
@@ -3596,7 +3536,7 @@ std::string compiler::inferFieldShapes() {
     return shapeOfSlot(sourceFieldAt(streamId, flatIndex));
   };
   auto shapeOfField = [&](const std::string &streamId, const int flatIndex) -> std::optional<exprShape> {
-    const auto slot = inputSlotOfReference(*current, fromOffsets, streamId, flatIndex);
+    const auto slot = inputSlotOfReference(*current, fromBlocks, streamId, flatIndex);
     if (!slot.has_value()) return shapeOfSourceField(streamId, flatIndex);
     const auto position = inputRecord.flatIndexToDescriptorPosition(*slot);
     if (!position.has_value()) return std::nullopt;
@@ -3614,8 +3554,7 @@ std::string compiler::inferFieldShapes() {
       // descriptorFrom() (A2 M11).
       if (const std::string input = checkInputRecord(q); input != "OK") return input;
       inputRecord = q.descriptorFrom(coreInstance);
-      std::set<std::string> viaInterleave;
-      fromOffsets = sourceOffsetsInFrom(q, viaInterleave);
+      fromBlocks  = sourceBlocksInFrom(q);
 
       // NAJPIERW grupy okien, bo od ich typu zalezy ksztalt pol, ktore je czytaja.
       //
@@ -3767,14 +3706,11 @@ std::string compiler::simplifyFieldExpressions() {
     //
     // Rekord FROM i offsety blokow liczone dopiero przy pierwszym odwolaniu, ktore ich potrzebuje.
     std::optional<rdb::Descriptor> inputRecord;
-    std::optional<std::map<std::string, int>> fromOffsets;
+    std::optional<std::map<std::string, fromBlock>> fromBlocks;
     auto typeOfSelectField = [&](const std::string &streamId, int fieldIndex) -> std::optional<rdb::descFld> {
       if (q.isDeclaration()) return typeOfField(streamId, fieldIndex);
-      if (!fromOffsets.has_value()) {
-        std::set<std::string> viaInterleave;
-        fromOffsets = sourceOffsetsInFrom(q, viaInterleave);
-      }
-      const auto slot = inputSlotOfReference(q, *fromOffsets, streamId, fieldIndex);
+      if (!fromBlocks.has_value()) fromBlocks = sourceBlocksInFrom(q);
+      const auto slot = inputSlotOfReference(q, *fromBlocks, streamId, fieldIndex);
       if (!slot.has_value()) return typeOfField(streamId, fieldIndex);
       if (!inputRecord.has_value()) inputRecord = q.descriptorFrom(coreInstance);
       const auto position = inputRecord->flatIndexToDescriptorPosition(*slot);

@@ -41,6 +41,13 @@ inline constexpr std::string_view kInternalCompilerError = "internal compiler er
 /// - [compiler.is-internal-compiler-error.1~1] zwracać true wyłącznie dla statusu zaczynającego się od kInternalCompilerError, czyli błędu wewnętrznego kompilatora, a nie błędu planu.
 [[nodiscard]] bool isInternalCompilerError(std::string_view status);
 
+/// Pola jednego strumienia w rekordzie FROM zapytania - patrz compiler::sourceBlocksInFrom().
+struct fromBlock {
+  int offset;                ///< pierwszy slot
+  std::optional<int> width;  ///< liczba slotow; nullopt - okno albo reduktor zmieszaly je z innymi polami sumy
+  bool viaInterleave;        ///< strumien jest skladowa przeplotu, wiec jego pol nie da sie odroznic od pol drugiej skladowej
+};
+
 /// Obiekt klasy compiler powinien:
 /// - [compiler.compiler.1~1] przez compile zwracać OK albo status błędu planu, a złamany niezmiennik kompilatora zgłaszać statusem z przedrostkiem kInternalCompilerError, nigdy wyjątkiem.
 /// - [compiler.compiler.2~1] przed rozwinięciem generatorów odrzucać nieznane funkcje, niepoprawną arność i odwołania pól w reduktorach strumieni.
@@ -79,6 +86,7 @@ inline constexpr std::string_view kInternalCompilerError = "internal compiler er
 /// - [compiler.compiler.29~1] plan, w którym dwa strumienie użytkownika albo deklaracje mają tę samą nazwę, odrzucać z tą nazwą, także przy równych definicjach, niezależnie od ich kolejności i przełączników RDB_OPT_*; powtórzonych dyrektyw nie traktować jak strumieni (#763).
 /// - [compiler.compiler.30~1] z listy `X.*` oddawać tylko pola strumienia `X`, o nazwach `X_0`, `X_1`, ..., a cały rekord FROM pod nazwami z `*`, gdy `X` wypełnia go samo albo jest nazwą zapytania; `X` spoza FROM, spoza planu i bez spójnego bloku pól w FROM odrzucać, niezależnie od przełączników RDB_OPT_* (#756).
 /// - [compiler.compiler.31~1] zapytanie dołączane do działającego planu, które powtarza podwyrażenie jego strumienia pośredniego, przyjmować także wtedy, gdy optymalizacja przepisała program tego strumienia: czytać z niego bez zmiany jego programu i bez dodatkowych strumieni pośrednich, a nazwy w zapytaniu rozwiązywać według pierwotnego podwyrażenia (#748).
+/// - [compiler.compiler.32~1] odwołanie z listy SELECT w każdym zapisie (`X[k]`, `X.pole`, `pole`, `pole[k]`, `X[_]`, `X.*`) odrzucać, gdy wskazuje slot spoza bloku pól strumienia w rekordzie FROM albo gdy okno lub reduktor nad sumą zmieszały te pola z innymi, także przy oknie o tylu pozycjach, ile pól ma suma; pozycję i szerokość bloku brać z tego samego, pierwszego wystąpienia strumienia, niezależnie od przełączników RDB_OPT_* i także przy dołączaniu zapytania do działającego planu (#764).
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;
@@ -129,12 +137,12 @@ struct compiler {
   ///  * goła nazwa pola - resolveTokenReferences(), bo nazwa strumienia powstaje dopiero
   ///    z wyszukania pola w schematach argumentów. PUSH_ID3 wystawia wyłącznie parser.
   std::map<std::string, std::set<std::string>> namedSourceRefs_;
-  /// Szerokosc rekordu FROM i rozpietosci nazw w nim, zapamietane na czas resolveFieldReferences().
+  /// Szerokosc rekordu FROM i bloki strumieni w nim, zapamietane na czas resolveFieldReferences().
   /// Przebieg przepisuje wylacznie tokeny programow pol, wiec schematy i programy FROM sie w nim nie
   /// zmieniaja. Bez pamieci descriptorFrom() budowal sie od nowa dla kazdego odwolania, czyli
   /// kwadratowo wzgledem szerokosci wezla: `SELECT * FROM src@(1,65536)` kompilowal sie ok. 2 minut.
   std::map<std::string, int> fromWidthMemo_;
-  std::map<std::pair<std::string, std::string>, std::optional<int>> fromSpanMemo_;
+  std::map<std::string, std::map<std::string, fromBlock>> fromBlocksMemo_;
   std::vector<std::string> fieldNameWarnings_;
   /// Programy dzialajacych substratow, ktorym extractIntermediateStreams() przywrocilo na czas rozwiazywania nazw
   /// program pierwotny (#748); oddaje je returnRunningPrograms().
@@ -149,6 +157,7 @@ struct compiler {
   [[nodiscard]] std::optional<rdb::rField> sourceFieldAt(const std::string &streamId, int flatIndex) const;
   std::string composeStreamName(const std::string &sName1, const std::string &sName2, const token &cmd);
   std::string resolveTokenReferences(std::list<token> &lProgram, query &q, const std::string &ruleName);
+  std::string checkInputSlot(query &q, const std::string &stream, int slot, const std::string &text);
   void snapshotNamedSourceRefs();
 
   // compile chain steps
@@ -168,9 +177,6 @@ struct compiler {
   std::string expandSchemaWildcards();
   std::string keepFieldsOfStream(query &q, const std::string &name);
   std::string expandIndexWildcards(query &q);
-  std::optional<int> sourceSpanInFrom(query &q, const std::string &name);
-  std::optional<int> sourceSpanIn(query &node, int nodeWidth, const std::string &name);
-  std::optional<int> descendSpan(const std::string &nodeId, int width, const std::string &name);
   std::string checkFieldNameReferences();
   std::string checkFieldNames(const std::list<token> &program, query &q, const std::string &ruleName);
   std::string resolveFieldReferences();
@@ -179,9 +185,8 @@ struct compiler {
   std::string inferFieldShapes();
   std::string checkRuleConditionShapes();
   std::string localizeFieldOffsets();
-  std::map<std::string, int> sourceOffsetsInFrom(query &q, std::set<std::string> &viaInterleave);
-  void collectTransitiveOffsets(const std::string &srcId, int baseOffset, bool viaHash, std::map<std::string, int> &result,
-                                std::set<std::string> &viaInterleave);
+  std::map<std::string, fromBlock> sourceBlocksInFrom(query &q);
+  void collectSourceBlocks(const query &node, fromBlock record, bool reshaped, std::map<std::string, fromBlock> &result);
   std::vector<std::optional<int>> referencedInputSlots(query &q);
   std::string validateSubstratNameUniqueness();
   std::string validateConstraints();
