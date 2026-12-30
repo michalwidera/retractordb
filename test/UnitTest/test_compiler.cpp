@@ -7253,3 +7253,82 @@ TEST(xcompiler, accepted_plan_has_no_unresolved_reference) {
   // Bez tej granicy zielona bylaby takze naprawa "odmawiaj zawsze".
   EXPECT_GE(accepted, 20);
 }
+
+// ---- #757: okno rekordowe czyta historie strumienia z FROM, a nie dowolnego strumienia planu ----
+
+// Do #757 okno nad strumieniem spoza FROM przechodzilo kompilacje, choc jego historii nikt nie powiekszal. O tym, czy
+// zapytanie konczylo proces, decydowala szerokosc okna albo inne zapytanie planu.
+TEST(xcompiler, window_over_a_stream_outside_from_is_refused) {
+  // covers: compiler.compiler.27~1
+  const auto refusal = [](const std::string &stream) {
+    return "Stream 'y' refers to '" + stream +
+           "', which is not in its FROM clause. A field list reads only the streams named in FROM: refer to the field by its "
+           "position in the record of a stream in FROM, or move the reference to a query whose FROM names '" +
+           stream + "'.";
+  };
+  // Ten sam tekst dostaje odwolanie bez okna.
+  EXPECT_EQ(planStatus("SELECT aux[0] STREAM y FROM src"), refusal("aux"));
+
+  for (const std::string list : {"AVG(aux[0]:2)", "MIN(aux.u:2)", "MAX(aux[0]*2+1:2)", "SUMC(aux[0]+aux[0]:2)", "AVG(aux[0]:1)",
+                                 "src[0]+AVG(aux[0]:2)", "AVG(src[0]:2), AVG(aux[0]:2)"}) {
+    SCOPED_TRACE(list);
+    EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM src"), refusal("aux"));
+    // Okno w `q` powieksza historie `aux`, ale `y` nie ma z nim nic wspolnego.
+    EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM src\nSELECT AVG(aux[0]:2) STREAM q FROM aux"), refusal("aux"));
+  }
+
+  // Druga instancja tej samej rodziny jest osobnym strumieniem.
+  const std::string family = "SELECT src[$] STREAM cell[2] FROM src\n";
+  EXPECT_EQ(planStatus(family + "SELECT AVG(cell$0[0]:2) STREAM y FROM cell[1]"), refusal("cell$0"));
+
+  // Zrodlo strumienia z FROM tez jest poza FROM. `m` ma ten sam program co substrat `src>1`, ale deduplikacja nie moze
+  // przez to zamienic odmowy na zgode.
+  const std::string copy = "SELECT * STREAM m FROM src>1\n";
+  EXPECT_EQ(planStatus(copy + "SELECT AVG(src[0]:2) STREAM y FROM m"), refusal("src"));
+  EXPECT_EQ(planStatus(copy + "SELECT AVG(STREAM_TIMEMOVE_1_src[0]:2) STREAM y FROM m\nSELECT * STREAM q FROM (src>1)+aux"),
+            refusal("STREAM_TIMEMOVE_1_src"));
+}
+
+// Zapytanie ad hoc kompiluje zywy plan jeszcze raz. Do #757 serwer przyjmowal takie okno i oddawal same NULL.
+TEST(xcompiler, window_over_a_stream_outside_from_is_refused_next_to_a_compiled_plan) {
+  // covers: compiler.compiler.27~1
+  qTree live;
+  ASSERT_EQ(compilePlan(live, "SELECT AVG(aux[0]:2) STREAM q FROM aux"), "OK");
+  const auto attach = [&live](const std::string &statement) {
+    qTree copy                             = live;
+    const auto [status, keyword, attached] = parserRQLString(copy, statement);
+    return status == "OK" ? compiler(copy).compile() : status;
+  };
+  EXPECT_TRUE(attach("SELECT AVG(aux[0]:2) STREAM y FROM src")
+                  .starts_with("Stream 'y' refers to 'aux', which is not in its FROM clause."));
+  EXPECT_EQ(attach("SELECT AVG(aux[0]:2) STREAM y FROM aux"), "OK");
+  EXPECT_EQ(attach("SELECT AVG(src[0]:2) STREAM y FROM src"), "OK");
+}
+
+TEST(xcompiler, window_over_the_stream_in_from_keeps_its_source_and_slot) {
+  // covers: compiler.compiler.27~1
+  const std::string family = "SELECT src[$] STREAM cell[2] FROM src\n";
+  const std::vector<std::tuple<std::string, std::string, int>> cases{
+      {"SELECT AVG(src[0]:2) STREAM y FROM src", "src", 0},
+      {"SELECT AVG(v:2) STREAM y FROM src", "src", 0},
+      {"SELECT AVG(y[0]:2) STREAM y FROM src", "src", 0},
+      {"SELECT AVG(src.w:2) STREAM y FROM src", "src", 1},
+      {family + "SELECT AVG(cell$1[0]:2) STREAM y FROM cell[1]", "cell$1", 0},
+      {"SELECT * STREAM m FROM src>1\nSELECT AVG(m[1]:2) STREAM y FROM m\nSELECT * STREAM q FROM (src>1)+aux", "m", 1},
+  };
+  for (const auto &[queries, source, slot] : cases) {
+    SCOPED_TRACE(queries);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, queries), "OK");
+    const auto &groups = plan.getQuery("y").windowGroups;
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.front().source, source);
+    EXPECT_EQ(groups.front().slot, slot);
+    EXPECT_EQ(groups.front().width, 2);
+    EXPECT_GE(plan.maxCapacity.at(source), 2);
+  }
+  // Argument mieszajacy strumienie zachowuje wlasny komunikat.
+  EXPECT_EQ(planStatus("SELECT AVG(src[0]+aux[0]:2) STREAM y FROM src"),
+            "Stream 'y' aggregates a window over an expression mixing streams 'src' and 'aux'; a window reads the history of "
+            "ONE stream");
+}

@@ -73,6 +73,7 @@ inline constexpr std::string_view kInternalCompilerError = "internal compiler er
 /// - [compiler.compiler.24~1] przeplot składowych o różnej liczbie pól płaskich odrzucać niezależnie od listy pól i przełączników RDB_OPT_*, z nazwą zapytania użytkownika oraz nazwą i liczbą pól każdej składowej, a w planie z pętlą zgłaszać pętlę (#754).
 /// - [compiler.compiler.25~1] odwołanie `strumień.pole` do strumienia spoza planu odrzucać z nazwą tego strumienia, a do rodziny generatora ze wskazaniem instancji: na liście pól, w warunku reguły i po prawej stronie SET; w regule odrzucać także `x[_]` i `$`, tak aby przyjęty plan nie zawierał nierozwiązanego odwołania (#758).
 /// - [compiler.compiler.26~1] w odwołaniu po nazwie czytać pełną nazwę strumienia i pola, także ze znakiem `$` (#758).
+/// - [compiler.compiler.27~1] okno rekordowe z listy SELECT nad strumieniem innym niż strumień z FROM zapytania odrzucać tym samym komunikatem co odwołanie bez okna, niezależnie od szerokości okna, pozostałych zapytań planu i przełączników RDB_OPT_* (#757).
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;

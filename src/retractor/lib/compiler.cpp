@@ -1767,6 +1767,17 @@ std::string compiler::checkInterleaveReferences() {
   return {"OK"};
 }
 
+namespace {
+/// Odmowa odwolania do strumienia spoza FROM: gola pozycja listy pol i argument okna (#757) maja jeden tekst.
+std::string outsideFromRefusal(const std::string &id, const std::string &stream) {
+  return std::format(
+      "Stream '{}' refers to '{}', which is not in its FROM clause. A field list reads only the streams "
+      "named in FROM: refer to the field by its position in the record of a stream in FROM, or move the "
+      "reference to a query whose FROM names '{}'.",
+      id, stream, stream);
+}
+}  // namespace
+
 std::string compiler::localizeFieldOffsets() {
   std::map<std::string, std::map<std::string, int>> offsetMap;
 
@@ -1804,11 +1815,7 @@ std::string compiler::localizeFieldOffsets() {
                   fmt::format("compiler: stream '{}' holds a compiler-generated reference to '{}' outside its "
                               "FROM clause",
                               q.id, schema));
-            return std::format(
-                "Stream '{}' refers to '{}', which is not in its FROM clause. A field list reads only the streams "
-                "named in FROM: refer to the field by its position in the record of a stream in FROM, or move the "
-                "reference to a query whose FROM names '{}'.",
-                q.id, schema, schema);
+            return outsideFromRefusal(q.id, schema);
           }
           t = token(PUSH_ID, std::make_pair(q.id, base->second + offset));
         }
@@ -3287,6 +3294,10 @@ std::string compiler::resolveWindowAggregates() {
           return "Stream '" + q.id +
                  "' aggregates a window over an expression that reads no field; a window needs a stream to look back on";
         }
+        // Numer rekordu okna liczy sie w takcie strumienia z FROM i tylko jego historie powieksza
+        // computeRequiredCapacities(). Do #757 okno nad innym strumieniem planu konczylo proces na zbyt krotkiej
+        // historii albo dawalo NULL, chyba ze wydluzylo ja inne zapytanie.
+        if (shape.source != fromStream) return outsideFromRefusal(q.id, shape.source);
 
         // Gole pole idzie szybka sciezka: bez programu, bez ewaluatora, odczyt slotu wprost.
         if (argument.size() > 1) {
