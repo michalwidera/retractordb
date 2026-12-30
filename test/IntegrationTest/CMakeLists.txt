@@ -25,6 +25,15 @@
 # Szesnascie to nadal wiecej rownoczesnych serwerow, niz ctest uruchamia naraz
 # (do 15 przy `ctest -j 36`, jak w CI).
 #
+# Nazwa z puli niesie skrot sciezki drzewa budowy (it09_fe75). Obiekty IPC sa
+# wspolne dla maszyny, wiec przy samym it09 dwa drzewa testowane obok siebie
+# (np. Debug i floor ablacji) zabieraly sobie serwery: 37 z 423 i 76 z 569
+# testow czerwonych (#746). Cztery cyfry, bo na Darwinie nazwa instancji wchodzi
+# do nazw obiektow IPC doslownie tylko do 11 znakow (ipc::serverNameToken), a
+# testy szukaja tych obiektow po nazwie i doklejaja do niej do dwoch znakow
+# (ipc_security: "-b"). Dwa przebiegi TEGO SAMEGO drzewa nadal sie wykluczaja:
+# dziela katalogi robocze.
+#
 # Stale ida do pamieci podrecznej, a nie do zmiennych katalogu: makro jest
 # globalne od chwili zdefiniowania, wiec wolaja je takze katalogi dodane pozniej
 # (UnitTest, ScriptTest, samo test/CMakeLists.txt), gdzie zmienne tego katalogu
@@ -32,6 +41,12 @@
 set(IT_NAMESPACE_POOL_SIZE
     16
     CACHE INTERNAL "liczba przestrzeni nazw testow integracyjnych")
+string(MD5 _it_tree_digest "${CMAKE_BINARY_DIR}")
+string(SUBSTRING "${_it_tree_digest}" 0 4 _it_tree_digest)
+set(IT_NAMESPACE_TREE
+    ${_it_tree_digest}
+    CACHE INTERNAL "skrot sciezki drzewa budowy w nazwie przestrzeni")
+unset(_it_tree_digest)
 set(IT_NAMESPACE_ROOT
     ${CMAKE_CURRENT_BINARY_DIR}/.namespaces
     CACHE INTERNAL "katalog tymczasowy przestrzeni nazw")
@@ -39,6 +54,13 @@ set(IT_TREE_ROOT
     ${CMAKE_CURRENT_SOURCE_DIR}
     CACHE INTERNAL "korzen drzewa testow integracyjnych")
 set_property(GLOBAL PROPERTY IT_NAMESPACE_NEXT 0)
+# Poczatek polecenia testu, ktory uzywa nazw globalnych maszyny: zamek wspolny
+# dla wszystkich drzew budowy (uzasadnienie w machine_lock.py). Dostaja go
+# katalogi IT_NO_NAMESPACE (makro nizej) i szeregowe testy jednostkowe
+# (UnitTest).
+set(IT_MACHINE_LOCK
+    python3 ${CMAKE_CURRENT_BINARY_DIR}/machine_lock.py
+    CACHE INTERNAL "opakowanie testow na nazwach globalnych maszyny")
 
 # Testy integracyjne wolaja xretractor / xqry / xtrdb GOLA NAZWA, czyli z PATH-u
 # - i celowo, bo sprawdzaja binarium ZAINSTALOWANE, a nie to z drzewa budowy
@@ -131,7 +153,22 @@ unset(_it_vg_command)
 unset(_it_vg_exec)
 
 macro(add_test)
-  _add_test(${ARGV})
+  # Poza drzewem IntegrationTest makro ma byc przezroczyste - testy jednostkowe
+  # i skryptowe rzadza sie wlasnymi zasadami i nie startuja silnika przez to
+  # makro.
+  string(FIND "${CMAKE_CURRENT_SOURCE_DIR}" "${IT_TREE_ROOT}" _it_in_tree)
+  if(_it_in_tree EQUAL 0 AND IT_NO_NAMESPACE)
+    # Podstawienie w napisie, a nie operacja na liscie: `set(x ${ARGV})` gubi
+    # `\;` i tnie skrypt po `-c` na kawalki (harness_command_integrity).
+    string(REPLACE ";COMMAND;" ";COMMAND;${IT_MACHINE_LOCK};" _it_args
+                   "${ARGV}")
+    if(_it_args STREQUAL "${ARGV}")
+      message(FATAL_ERROR "add_test bez COMMAND w katalogu IT_NO_NAMESPACE")
+    endif()
+    _add_test(${_it_args})
+  else()
+    _add_test(${ARGV})
+  endif()
   cmake_parse_arguments(_at "" "NAME" "" ${ARGV})
   if(_at_NAME)
     set(_it_test_name ${_at_NAME})
@@ -139,10 +176,6 @@ macro(add_test)
     set(_it_test_name ${ARGV0})
   endif()
 
-  # Poza drzewem IntegrationTest makro ma byc przezroczyste - testy jednostkowe
-  # i skryptowe rzadza sie wlasnymi zasadami i nie startuja silnika przez to
-  # makro.
-  string(FIND "${CMAKE_CURRENT_SOURCE_DIR}" "${IT_TREE_ROOT}" _it_in_tree)
   if(_it_in_tree EQUAL 0)
     # Konfiguracja operatora nie moze zmieniac wyniku testow. Scenariusze
     # konfiguracji moga ustawic wlasny XDG_CONFIG_HOME wewnatrz skryptu.
@@ -157,7 +190,8 @@ macro(add_test)
       # Katalog badajacy tozsamosc globalna maszyny: instancja bezimienna albo
       # nazwy nadawane przez sam scenariusz (alfa, beta, ...). Przestrzen nazw
       # zmienilaby tu przedmiot badania, wiec zamiast niej zostaje wylacznosc na
-      # czas testu.
+      # czas testu: RUN_SERIAL w tym przebiegu, IT_MACHINE_LOCK miedzy
+      # przebiegami.
       #
       # Probowany byl slabszy srodek - wspolny RESOURCE_LOCK zamiast RUN_SERIAL,
       # bo z testem w przestrzeni nazw taki test nie dzieli zadnego zasobu. Nie
@@ -188,9 +222,9 @@ macro(add_test)
         math(EXPR _it_next "(${_it_slot} + 1) % ${IT_NAMESPACE_POOL_SIZE}")
         set_property(GLOBAL PROPERTY IT_NAMESPACE_NEXT ${_it_next})
         if(_it_slot LESS 10)
-          set(_it_namespace "it0${_it_slot}")
+          set(_it_namespace "it0${_it_slot}_${IT_NAMESPACE_TREE}")
         else()
-          set(_it_namespace "it${_it_slot}")
+          set(_it_namespace "it${_it_slot}_${IT_NAMESPACE_TREE}")
         endif()
         set(_it_tmpdir ${IT_NAMESPACE_ROOT}/${_it_namespace})
         file(MAKE_DIRECTORY ${_it_tmpdir})
@@ -348,6 +382,7 @@ _add_test(
   COMMAND
   bash
   shm_cleanup.sh
-  ${IT_NAMESPACE_POOL_SIZE})
+  ${IT_NAMESPACE_POOL_SIZE}
+  ${IT_NAMESPACE_TREE})
 set_tests_properties(it_namespace_pool-cleanup PROPERTIES FIXTURES_CLEANUP
                                                           it_namespace_pool)
