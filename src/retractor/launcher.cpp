@@ -656,6 +656,13 @@ int main(int argc, char *argv[]) try {
         SPDLOG_WARN("{}", warning);
       }
 
+      // Nazwa pola z `SELECT *`, ktora w 0.1.18 wskazywala inne pole (#738), zawsze: bez ostrzezenia
+      // plan po aktualizacji liczylby po cichu na innej kolumnie.
+      for (const std::string &warning : cm.fieldNameWarnings()) {
+        std::println(std::cerr, "{}: warning: {}", argv[0], warning);
+        SPDLOG_WARN("{}", warning);
+      }
+
       if (const auto unbounded = cm.unboundedDiskStreams(); !unbounded.empty()) {
         for (const auto &[stream, reason] : unbounded) {
           if (vm.contains("verbose"))

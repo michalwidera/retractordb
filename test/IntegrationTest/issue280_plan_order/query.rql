@@ -47,8 +47,8 @@ SELECT aux[0] * 3 STREAM q02 FROM aux
 SELECT aux[0] * 7 STREAM q06 FROM aux
 SELECT aux[0] * 4 STREAM q03 FROM aux
 
-# `SELECT *`: nazwy pol niosa numer z licznika wspolnego dla calego planu, wiec zaleza od
-# kolejnosci przetwarzania wezlow.
+# `SELECT *`: numer w nazwie pola to pozycja w rekordzie zrodla, wiec nie zalezy od kolejnosci
+# wezlow (#738).
 SELECT * STREAM w3 FROM src
 SELECT * STREAM w1 FROM aux
 SELECT * STREAM w4 FROM aux#q03

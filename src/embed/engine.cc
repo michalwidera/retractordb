@@ -145,6 +145,7 @@ Result<> Engine::compile(const std::string_view rql, const bool untilEof, const 
 
   if (const std::string response = plan->cm.compile(); response != "OK")
     return fail(isInternalCompilerError(response) ? Errc::Logic : Errc::Compile, response);
+  warnings.insert(warnings.end(), plan->cm.fieldNameWarnings().begin(), plan->cm.fieldNameWarnings().end());
 
   // Rodzaj zrodla zmienia sie PRZED kontrolami nizej: zadna z nich nie dotyczy sciezki, ktorej nikt
   // nie otworzy (#718).

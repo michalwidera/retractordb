@@ -6595,3 +6595,145 @@ TEST(xparser, let_type_annotation_in_expressions_set_and_structural_contexts) {
     EXPECT_FALSE(isInternalCompilerError(status)) << status;
   }
 }
+
+// ---- #738: nazwy pol z `SELECT *` i odwolania po nazwie ----
+
+namespace {
+constexpr const char *kStarSources =
+    "DECLARE v INTEGER, w INTEGER STREAM src, 1 TEXTFILE 'd.txt'\n"
+    "DECLARE u INTEGER STREAM aux, 1 TEXTFILE 's.txt'\n";
+
+std::vector<std::string> fieldNames(qTree &plan, const std::string &stream) {
+  std::vector<std::string> names;
+  for (const auto &f : plan.getQuery(stream).lSchema)
+    names.push_back(f.field_.rname);
+  return names;
+}
+
+/// Slot rekordu wejsciowego, ktory czyta jednotokenowy program: pole albo pierwszy token warunku reguly.
+int slotOf(const std::list<token> &program) { return std::get<std::pair<std::string, int>>(program.front().getVT()).second; }
+}  // namespace
+
+// Niezalezne zapytanie, jego nazwa ani miejsce w pliku nie zmieniaja nazw pol `z` ani tego, co czyta `src_1`.
+TEST(xcompiler, star_field_names_depend_only_on_their_own_query) {
+  // covers: compiler.compiler.18~1
+  const std::string z    = "SELECT * STREAM z FROM src\n";
+  const std::string a    = "SELECT * STREAM a FROM aux\n";
+  const std::string zz   = "SELECT * STREAM zz FROM aux\n";
+  const std::string tail = "SELECT src_1 STREAM y FROM z\nRULE big ON z WHEN z.src_1 > 35 DO DUMP 0 TO 1\n";
+  for (const std::string &queries : {z + a, a + z, zz + z, z + zz, z}) {
+    SCOPED_TRACE(queries);
+    qTree plan;
+    ASSERT_EQ(parsePlanText(plan, kStarSources + queries + tail).status, "OK");
+    ASSERT_EQ(compiler(plan).compile(), "OK");
+    EXPECT_EQ(fieldNames(plan, "z"), (std::vector<std::string>{"src_0", "src_1"}));
+    EXPECT_EQ(slotOf(plan.getQuery("y").lSchema.front().lProgram), 1);
+    EXPECT_EQ(slotOf(plan.getQuery("z").lRules.front().condition), 1);
+  }
+
+  // Pozycja liczy sloty plaskie rekordu, wiec pole za tablica dostaje numer 3; napis to jeden slot.
+  qTree arrays;
+  ASSERT_EQ(parsePlanText(arrays,
+                          "DECLARE t INTEGER[3], s STRING[8], n INTEGER STREAM wide, 1 TEXTFILE 'w.txt'\n"
+                          "DECLARE u INTEGER STREAM aux, 1 TEXTFILE 's.txt'\n"
+                          "SELECT * STREAM a FROM aux\n"
+                          "SELECT * STREAM z FROM wide\n")
+                .status,
+            "OK");
+  ASSERT_EQ(compiler(arrays).compile(), "OK");
+  EXPECT_EQ(fieldNames(arrays, "z"), (std::vector<std::string>{"wide_0", "wide_1", "wide_2", "wide_3", "wide_4"}));
+}
+
+// Dwie kopie jednego zrodla maja te same nazwy pol, wiec gola nazwa nad ich suma nie wskazuje jednego pola.
+TEST(xcompiler, bare_field_name_present_in_both_sources_of_a_sum_is_refused) {
+  // covers: compiler.compiler.19~1
+  const auto status = [](const std::string &queries) {
+    qTree plan;
+    const std::string parsed = parsePlanText(plan, kStarSources + queries).status;
+    return parsed == "OK" ? compiler(plan).compile() : "parse: " + parsed;
+  };
+  const std::string copies = "SELECT * STREAM z FROM src\nSELECT * STREAM b FROM src\n";
+
+  EXPECT_EQ(status(copies + "SELECT src_1 STREAM y FROM b+z"),
+            "Stream 'y': field 'src_1' exists in both 'b' and 'z'; use 'b[1]' or 'z[1]'");
+  EXPECT_EQ(status(copies + "SELECT u+src_1 STREAM y FROM aux+(b+z)"),
+            "Stream 'y' has no field 'src_1' in the schema of its FROM clause");
+  // Nazwa z DECLARE podlega tej samej regule; zapis z nazwa strumienia zostaje poprawny.
+  const std::string twin = "DECLARE v INTEGER STREAM other, 1 TEXTFILE 'o.txt'\n";
+  EXPECT_EQ(status(twin + "SELECT v STREAM y FROM src+other"),
+            "Stream 'y': field 'v' exists in both 'src' and 'other'; use 'src[0]' or 'other[0]'");
+  EXPECT_EQ(status(twin + "SELECT src.v, other.v, w STREAM y FROM src+other"), "OK");
+  // Element tablicy: nazwa jest ta sama takze w zapisie `t[1]`.
+  EXPECT_EQ(status("DECLARE n INTEGER, t INTEGER[2] STREAM p, 1 TEXTFILE 'p.txt'\n"
+                   "DECLARE t INTEGER[2] STREAM q, 1 TEXTFILE 'q.txt'\n"
+                   "SELECT t[1] STREAM y FROM p+q"),
+            "Stream 'y': field 't' exists in both 'p' and 'q'; use 'p[2]' or 'q[1]'");
+  // Substratu uzytkownik nie nazwal, wiec podpowiedz wskazuje pozycje w rekordzie FROM pod nazwa zapytania.
+  EXPECT_EQ(status("SELECT w STREAM y FROM src+(src>1)"),
+            "Stream 'y': field 'w' exists in both 'src' and 'STREAM_TIMEMOVE_1_src'; use 'src[1]' or 'y[3]'");
+  EXPECT_EQ(status("SELECT src[1], y[3] STREAM y FROM src+(src>1)"), "OK");
+  // Strumien dodany do siebie to jedno zrodlo: obie polowy rekordu sa rowne.
+  EXPECT_EQ(status("SELECT v STREAM y FROM src+src"), "OK");
+  // Odmowa nie zalezy od deduplikacji, ktora zastepuje substrat strumieniem `m` o tym samym programie.
+  EXPECT_EQ(status("SELECT * STREAM m FROM src>1\nSELECT v STREAM y FROM m+(src>1)"),
+            "Stream 'y': field 'v' exists in both 'm' and 'STREAM_TIMEMOVE_1_src'; use 'm[0]' or 'y[2]'");
+  // Nad przeplotem gole nazwy odrzuca dotychczasowa bramka.
+  EXPECT_NE(status(copies + "SELECT src_1 STREAM y FROM b#z").find("constituent of an interleave (#)"), std::string::npos);
+}
+
+// Ostrzezenie dostaje wylacznie odwolanie, ktore w 0.1.18 wskazywalo inne pole.
+TEST(xcompiler, field_name_warnings_name_references_that_changed_since_0_1_18) {
+  // covers: compiler.compiler.20~1
+  const auto warnings = [](const std::string &queries) {
+    qTree plan;
+    const std::string parsed = parsePlanText(plan, kStarSources + queries).status;
+    if (parsed != "OK") return std::vector<std::string>{"parse: " + parsed};
+    compiler cm(plan);
+    if (const std::string status = cm.compile(); status != "OK") return std::vector<std::string>{status};
+    return cm.fieldNameWarnings();
+  };
+  const std::vector<std::string> none;
+  const std::string az     = "SELECT * STREAM a FROM aux\nSELECT * STREAM z FROM src\n";
+  const std::string advice = "; write the index to state which field is meant";
+
+  EXPECT_EQ(warnings(az + "SELECT src_1 STREAM y FROM z"),
+            (std::vector<std::string>{"stream 'y': 'src_1' reads z[1]; release 0.1.18 read z[0]" + advice}));
+  // Powtorzone odwolanie daje jedno ostrzezenie, takze w oknie; zapis `z.src_1` jest osobny.
+  EXPECT_EQ(warnings(az + "SELECT src_1+src_1, MAX(src_1:3), z.src_1 STREAM y FROM z"),
+            (std::vector<std::string>{"stream 'y': 'src_1' reads z[1]; release 0.1.18 read z[0]" + advice,
+                                      "stream 'y': 'z.src_1' reads z[1]; release 0.1.18 read z[0]" + advice}));
+  EXPECT_EQ(warnings(az + "RULE big ON z WHEN z.src_1 > 35 DO DUMP 0 TO 1"),
+            (std::vector<std::string>{"stream 'z', rule 'big': 'z.src_1' reads z[1]; release 0.1.18 read z[0]" + advice}));
+  // Nazwe pola dziedziczy przesuniecie, a za nim substrat - ten wskazuje sie pozycja w rekordzie FROM.
+  EXPECT_EQ(warnings(az + "SELECT src_1 STREAM y FROM aux+(z>1)"),
+            (std::vector<std::string>{"stream 'y': 'src_1' reads y[2]; release 0.1.18 read y[1]" + advice}));
+
+  // Bez zmiany znaczenia nie ma ostrzezenia: indeks, plan o tych samych numerach, nazwa z innego operatora.
+  EXPECT_EQ(warnings(az + "SELECT z[1] STREAM y FROM z"), none);
+  EXPECT_EQ(warnings("SELECT * STREAM zz FROM aux\nSELECT * STREAM z FROM src\nSELECT src_1 STREAM y FROM z"), none);
+  EXPECT_EQ(warnings(az + "SELECT * STREAM s FROM z+a\nSELECT z_1 STREAM y FROM s"), none);
+  EXPECT_EQ(warnings(az), none);
+
+  // Nazwa, ktorej juz nie ma, jest odmowa z zapisem dawnego pola przez indeks.
+  EXPECT_EQ(warnings(az + "SELECT src_2 STREAM y FROM z"),
+            (std::vector<std::string>{
+                "Stream 'y' refers to 'src_2', which names no field; release 0.1.18 read z[1] under this name"}));
+}
+
+// Plan dzialajacy oddaje dawne nazwy kopii, w ktorej kompiluje sie zapytanie ad hoc.
+TEST(xcompiler, field_name_warnings_survive_into_a_recompiled_plan) {
+  // covers: compiler.compiler.20~1
+  qTree plan;
+  ASSERT_EQ(parsePlanText(plan, std::string(kStarSources) + "SELECT * STREAM a FROM aux\nSELECT * STREAM z FROM src\n").status,
+            "OK");
+  ASSERT_EQ(compiler(plan).compile(), "OK");
+
+  qTree copy(plan);
+  const auto [status, keyword, stream] = parserRQLString(copy, "SELECT src_1 STREAM y FROM z");
+  ASSERT_EQ(status, "OK");
+  compiler cm(copy);
+  ASSERT_EQ(cm.compile(), "OK");
+  EXPECT_EQ(slotOf(copy.getQuery("y").lSchema.front().lProgram), 1);
+  ASSERT_EQ(cm.fieldNameWarnings().size(), 1U);
+  EXPECT_TRUE(cm.fieldNameWarnings().front().starts_with("stream 'y': 'src_1' reads z[1]; release 0.1.18 read z[0]"));
+}

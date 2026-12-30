@@ -716,7 +716,7 @@ TEST(embedEngine, invalid_configuration_creates_no_directory_and_user_directory_
 
 // Przestarzala skladnia jest tu przedmiotem testu, dlatego wystepuje celowo.
 TEST(embedEnginePlan, warnings_are_ordered_and_only_published_for_an_accepted_plan) {
-  // covers: engine.engine.6~1, engine.engine.17~1
+  // covers: engine.engine.6~1, engine.engine.17~2
   writeSource("warning_source.txt", {1, 2});
   auto engine = rdbtest::ok(rdb::embed::Engine::create());
   const std::string deprecated =
@@ -727,6 +727,12 @@ TEST(embedEnginePlan, warnings_are_ordered_and_only_published_for_an_accepted_pl
   EXPECT_TRUE(engine->warnings()[0].contains("line 1"));
   EXPECT_TRUE(engine->warnings()[0].contains("FILE"));
   EXPECT_TRUE(engine->warnings()[1].contains("src.avg"));
+  // Za nimi idzie nazwa pola, ktora w 0.1.18 wskazywala inne pole (#738): `aa` zuzywalo tam numer 0.
+  ASSERT_RDB_OK(engine->compile(deprecated +
+                                "DECLARE v INTEGER, w INTEGER STREAM two, 1 TEXTFILE 'warning_source.txt'\n"
+                                "SELECT * STREAM aa FROM src\nSELECT * STREAM z FROM two\nSELECT two_1 STREAM y FROM z\n"));
+  ASSERT_EQ(engine->warnings().size(), 3U);
+  EXPECT_TRUE(engine->warnings()[2].contains("'two_1' reads z[1]; release 0.1.18 read z[0]"));
   ASSERT_RDB_OK(engine->compile(doublingPlan("warning_source.txt")));
   EXPECT_TRUE(engine->warnings().empty());
   EXPECT_RDB_ERROR(engine->compile(deprecated + "SELECT * STREAM dst FROM unknown_source\n"), rdb::Errc::Compile);

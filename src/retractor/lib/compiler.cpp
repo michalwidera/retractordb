@@ -617,13 +617,15 @@ bool consumesTwoPrecedingTokens(command_id cmd) {
 /// Do 2026-08-31 nazwa rozwiazywala sie na NUMER WPISU schematu, a `strumien[k]` na indeks
 /// plaski. Dopoki zaden wpis nie byl tablica, obie liczby byly rowne i roznicy nie bylo widac;
 /// przy `DECLARE a INTEGER[3], b INTEGER` zapis `SELECT b` czytal `a[1]`.
-std::optional<std::pair<int, int>> namedEntrySlots(const query &q, const std::string &name) {
+///
+/// `legacy` szuka wedlug nazw, ktore polom dawalo wydanie 0.1.18 (field::legacyName).
+std::optional<std::pair<int, int>> namedEntrySlots(const query &q, const std::string &name, bool legacy = false) {
   int flatIndex(0);
   for (const auto &f : q.lSchema) {
     const auto type = f.field_.rtype;
     if (type == rdb::TYPE || type == rdb::REF || type == rdb::RETENTION || type == rdb::RETMEMORY) continue;
     const int slots = rdb::flatElementCount(f.field_);
-    if (f.field_.rname == name) return std::make_pair(flatIndex, slots);
+    if ((legacy && !f.legacyName.empty() ? f.legacyName : f.field_.rname) == name) return std::make_pair(flatIndex, slots);
     flatIndex += slots;
   }
   return std::nullopt;
@@ -958,7 +960,9 @@ std::string compiler::checkInputRecord(query &q) {
 // by next and some * can be process which have arguments appear as two asterisk
 // In such case unroll does not appear and algorithm gets shitin-shitout
 std::string compiler::expandSchemaWildcards() {
-  int fieldCountSh = 0;
+  // Numeracja wydania 0.1.18, wspolna dla calego planu. Nazw juz nie nadaje: zostaje w field::legacyName
+  // do porownania w checkFieldNames() (#738).
+  int legacyNumber = 0;
   // Suma elementow plaskich wezlow juz rozwinietych. Wezly ida w porzadku topologicznym, wiec kazdy
   // producent jest sprawdzony, zanim konsument zbuduje z niego deskryptor albo skopiuje schemat.
   std::int64_t planElements{0};
@@ -1027,15 +1031,20 @@ std::string compiler::expandSchemaWildcards() {
             // Wpis wieloslotowy wchodzi do kopii SLOTEM: zostaje typ i dlugosc, a krotnosc
             // spada do jednego - ta sama regula co we flattenArrayFields(). `STRING[N]` jest
             // jednym slotem i zachowuje `rarray = N`.
+            //
+            // Numer w nazwie to ta sama pozycja plaska, liczona od zera w kazdym zapytaniu. Do 0.1.18
+            // bral sie z licznika wspolnego dla planu, wiec niezwiazane zapytanie przesuwalo nazwy
+            // i `SELECT src_1 FROM z` czytalo po cichu inna kolumne `z` (#738).
             int filedPosition = 0;
             for (const auto &s : coreInstance.getQuery(t.getStr_()).lSchema) {
               const int slots = rdb::flatElementCount(s.field_);
               const int arity = (slots == 1) ? s.field_.rarray : 1;
               for (int slot = 0; slot < slots; ++slot) {
-                std::list<token> lTempProgram;
-                lTempProgram.emplace_back(PUSH_ID, std::make_pair(nameOfscanningTable, filedPosition++));
-                std::string name = /*"Field_"*/ t.getStr_() + "_" + boost::lexical_cast<std::string>(fieldCountSh++);
-                q.lSchema.emplace_back(rdb::rField(name, s.field_.rlen, arity, s.field_.rtype), lTempProgram);
+                const std::string name       = nameOfscanningTable + "_" + std::to_string(filedPosition);
+                const std::string legacyName = nameOfscanningTable + "_" + std::to_string(legacyNumber++);
+                auto &added                  = q.lSchema.emplace_back(rdb::rField(name, s.field_.rlen, arity, s.field_.rtype),
+                                                                      token(PUSH_ID, std::make_pair(nameOfscanningTable, filedPosition++)));
+                if (legacyName != name) added.legacyName = legacyName;
               }
             }
             break;
@@ -1464,6 +1473,88 @@ std::string compiler::resolveFieldReferences() {
               q.id, r.name, schema, q.id, index);
         }
     }  // end for each rule in query
+  }
+  return {"OK"};
+}
+
+/// Odwolania po nazwie w jednym programie: listy SELECT (`ruleName` pusty) albo reguly (#738).
+///
+/// Trzy zapisy niosa nazwe pola: `pole`, `pole[k]` i `strumien.pole`. Dwa pierwsze szukaja jej we
+/// wszystkich zrodlach z FROM, a resolveTokenReferences() bierze pierwsze trafienie - nazwa obecna w obu
+/// zrodlach sumy wybieralaby wiec po cichu jedno z nich. W regule nazwa bez strumienia konczy sie tam
+/// odmowa, wiec tutaj jej nie oceniamy.
+std::string compiler::checkFieldNames(const std::list<token> &program, query &q, const std::string &ruleName) {
+  for (const auto &t : program) {
+    const std::string text(t.getStr_());
+    boost::cmatch what;
+    std::string name;
+    int element = 0;
+    std::vector<std::string> sources;
+    if (t.getCommandID() == PUSH_ID1 && regex_search(text.c_str(), what, xprFieldId1)) {
+      if (!coreInstance.exists(what[1])) continue;
+      sources.emplace_back(what[1]);
+      name = what[2];
+    } else if (ruleName.empty() && t.getCommandID() == PUSH_ID2 && regex_search(text.c_str(), what, xprFieldId2)) {
+      name = what[1];
+      if (coreInstance.exists(name)) continue;  // `strumien[k]` nie niesie nazwy pola
+      element = parseIndex(what[2]).value_or(0);
+    } else if (ruleName.empty() && t.getCommandID() == PUSH_ID3 && regex_search(text.c_str(), what, xprFieldId3)) {
+      name = what[1];
+    } else {
+      continue;
+    }
+    if (sources.empty()) {
+      const auto [source1, source2, cmd]{GetArgs(q.lProgram)};
+      sources.push_back(source1);
+      // Strumien dodany do siebie to jedno zrodlo: obie polowy rekordu sa rowne. Przeplot odrzuca
+      // takie odwolanie w localizeFieldOffsets().
+      if (cmd.getCommandID() == STREAM_ADD && source2 != source1) sources.push_back(source2);
+    }
+
+    std::vector<std::string> current;  // zapis przez indeks kazdego pola o tej nazwie
+    std::string legacy;                // pole, ktore pod ta nazwa czytalo 0.1.18
+    int base = 0;                      // poczatek zrodla w rekordzie FROM
+    for (const auto &source : sources) {
+      query &node        = coreInstance.getQuery(source);
+      const auto indexed = [&](const std::optional<std::pair<int, int>> &entry) {
+        if (!entry || element >= entry->second) return std::string{};
+        // Nazwy substratu uzytkownik nie napisal: wskazujemy pozycje w rekordzie FROM pod nazwa zapytania.
+        if (node.isSubstrat) return std::format("{}[{}]", q.id, base + entry->first + element);
+        return std::format("{}[{}]", source, entry->first + element);
+      };
+      if (std::string found = indexed(namedEntrySlots(node, name)); !found.empty()) current.push_back(std::move(found));
+      if (legacy.empty()) legacy = indexed(namedEntrySlots(node, name, true));
+      if (sources.size() > 1) base += node.descriptorStorage().flatElementCount();
+    }
+
+    if (current.size() > 1)
+      return std::format("Stream '{}': field '{}' exists in both '{}' and '{}'; use '{}' or '{}'", q.id, name, sources[0],
+                         sources[1], current[0], current[1]);
+    if (legacy.empty()) continue;
+    if (current.empty())
+      return std::format("Stream '{}' refers to '{}', which names no field; release 0.1.18 read {} under this name", q.id, text,
+                         legacy);
+    if (current.front() == legacy) continue;
+    std::string warning = std::format(
+        "stream '{}'{}: '{}' reads {}; release 0.1.18 read {}; write the index to state which "
+        "field is meant",
+        q.id, ruleName.empty() ? "" : std::format(", rule '{}'", ruleName), text, current.front(), legacy);
+    if (!std::ranges::contains(fieldNameWarnings_, warning)) fieldNameWarnings_.push_back(std::move(warning));
+  }
+  return {"OK"};
+}
+
+/// Kontrola odwolan po nazwie w calym planie. Stoi PRZED przebiegami za RDB_OPT_*: deduplikacja zastepuje
+/// substrat strumieniem uzytkownika o tym samym programie, wiec dwa zrodla sumy bywaja po niej jednym
+/// i odmowa zalezalaby od przelacznika.
+std::string compiler::checkFieldNameReferences() {
+  fieldNameWarnings_.clear();
+  for (auto &q : coreInstance) {
+    for (const auto &f : q.lSchema)
+      if (std::string status = checkFieldNames(f.lProgram, q, ""); status != "OK") return status;
+    for (const auto &r : q.lRules)
+      for (const auto *program : {&r.condition, &r.setValue})
+        if (std::string status = checkFieldNames(*program, q, r.name); status != "OK") return status;
   }
   return {"OK"};
 }
@@ -3897,6 +3988,7 @@ void compiler::reset() {
   restrictSelectSharing_ = false;
   selectSharingScope_.clear();
   namedSourceRefs_.clear();
+  fieldNameWarnings_.clear();
 }
 
 /// Nie rzuca. Blad planu wraca STATUSEM - to jest cala umowa tej funkcji. Wolajacych jest
@@ -3951,6 +4043,9 @@ std::string compiler::compile() {
   if (result != "OK") return result;
 
   result = resolveStreamIntervals();
+  if (result != "OK") return result;
+
+  result = checkFieldNameReferences();
   if (result != "OK") return result;
 
   // Niezmiennik D3 sprawdzany wokół KAŻDEGO przebiegu przepisującego z osobna. Jednego snapshotu

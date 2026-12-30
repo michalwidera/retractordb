@@ -1,6 +1,7 @@
 #pragma once
 
 #include <list>
+#include <string>
 
 #include "rdb/descriptor.hpp"
 #include "token.hpp"
@@ -14,6 +15,11 @@ struct field {
   std::list<token> lProgram;
 
   rdb::rField field_;
+
+  /// Nazwa tego pola w wydaniu 0.1.18, gdy byla inna (#738). Dziedzicza ja kopie schematu i zywy plan, bo
+  /// zapytanie ad hoc odwoluje sie do strumieni skompilowanych wczesniej. Czyta ja tylko
+  /// compiler::checkFieldNames(); zniknie razem z ostrzezeniem w nastepnym wydaniu.
+  std::string legacyName;
 
   explicit field(rdb::rField field_, const token &lToken);
   explicit field(rdb::rField field_, std::list<token> lProgram);

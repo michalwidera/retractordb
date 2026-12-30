@@ -68,7 +68,7 @@ namespace rdb::embed {
 /// - [engine.engine.15~2] odrzucać brak pliku źródłowego deklaracji spoza inputs jako Errc::IO z kodem systemowym zamiast zastępować brak wejścia rekordami NULL.
 /// - [engine.engine.16~1] przy każdym compile, dopiero po uzyskaniu blokady katalogu i zakończeniu kontroli niezmieniających plików, usuwać deskryptory i metadane deklaracji oraz artefakty poprzedniego przebiegu planu, tak aby odmowa we wcześniejszej kontroli zachowywała poprzednie artefakty, a przyjęty plan czytał nowe źródła i liczył wyniki od początku.
 ///   Ograniczenie weryfikacji: odmowa po rozpoczeciu usuwania artefaktow nie zapewnia rollbacku.
-/// - [engine.engine.17~1] udostępniać ostrzeżenia o przestarzałych formach z ostatniej udanej kompilacji, każde z numerem wiersza planu, najpierw dla deklaracji FILE, potem dla notacji przyrostkowej, czyszcząc poprzednie ostrzeżenia przy rozpoczęciu kolejnego compile i nie publikując ostrzeżeń odrzuconego planu.
+/// - [engine.engine.17~2] udostępniać ostrzeżenia z ostatniej udanej kompilacji: o przestarzałych formach, każde z numerem wiersza planu, najpierw dla deklaracji FILE, potem dla notacji przyrostkowej, a na końcu z compiler::fieldNameWarnings, czyszcząc poprzednie ostrzeżenia przy rozpoczęciu kolejnego compile i nie publikując ostrzeżeń odrzuconego planu.
 /// - [engine.engine.18~1] przy pierwszym step wykonać krok zerowy deklaracji, a następnie wykonywać po jednym slocie logicznej osi czasu przez model danych, bez oczekiwania na zegar ścienny i bez uruchamiania obsługi IPC lub terminala.
 ///   Nietestowalne: brak taktowania sciennego, IPC i terminala potwierdza przeglad Engine::stepPlan; embedding_boundary kontroluje stan procesu i zakonczenie, nie dowodzi braku IPC.
 /// - [engine.engine.19~1] po udanym slocie zwracać jego kolejny indeks od zera, zwiększać slotsDone oraz udostępniać wymierny czas tego slotu przez time.
@@ -171,7 +171,8 @@ class Engine {
   [[nodiscard]] std::vector<std::string> pendingInputs() const;
 
   /// Ostrzezenia K6 ostatniego udanego compile(): przestarzale `DECLARE ... FILE` i notacja
-  /// przyrostkowa `s.avg` (w tej kolejnosci, kazde z numerem wiersza planu). Usluga wypisuje je na stderr albo do logu;
+  /// przyrostkowa `s.avg` (w tej kolejnosci, kazde z numerem wiersza planu), a za nimi odwolania do pol z `SELECT *`,
+  /// ktore w 0.1.18 wskazywaly inne pole (#738). Usluga wypisuje je na stderr albo do logu;
   /// host osadzony pokazuje je po swojemu (Python: DeprecationWarning).
   [[nodiscard]] const std::vector<std::string> &warnings() const noexcept { return warnings_; }
 

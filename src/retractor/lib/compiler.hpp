@@ -64,6 +64,9 @@ inline constexpr std::string_view kInternalCompilerError = "internal compiler er
 ///   regułę SET na rodzinie generatora strumieni odrzucać, bo jej kopie w instancjach pisałyby jedną zmienną z tym samym numerem w tekście.
 /// - [compiler.compiler.16~1] w odmowie niezgodnego typu prawej strony SET (D4) podpowiadać deklarację `VAR <nazwa> : <typ wyrażenia> = ...`, gdy typ wyrażenia jest skalarem INTEGER, UINT, FLOAT, DOUBLE albo RATIONAL (#546, H4); dla innych typów zostawiać komunikat bez podpowiedzi.
 /// - [compiler.compiler.17~1] nie stosować faktoryzacji przesunięć przez przeplot w planie deklarującym choćby jedną zmienną VAR (#626), bo skrócony ogon zmieniałby wartość odczytu ?VAR i chwilę wykonania reguły DO SET, także reguły dołączonej później ad hoc.
+/// - [compiler.compiler.18~1] w `SELECT *` z pojedynczego źródła nadawać polu nazwę `<źródło>_<k>`, gdzie k jest pozycją pola w rekordzie źródła liczoną od zera, niezależnie od pozostałych zapytań planu, ich nazw i kolejności (#738).
+/// - [compiler.compiler.19~1] nazwę pola bez nazwy strumienia, obecną w obu różnych źródłach sumy strumieni, odrzucać ze wskazaniem zapisu przez indeks dla każdego z nich, niezależnie od przełączników RDB_OPT_*.
+/// - [compiler.compiler.20~1] po udanej kompilacji przez fieldNameWarnings zwracać po jednym ostrzeżeniu na odwołanie po nazwie z listy SELECT i z reguły, które w wydaniu 0.1.18 wskazywało inne pole, z zapisem obu pól przez indeks; odwołanie do nazwy, którą miało tylko 0.1.18, odrzucać z zapisem dawnego pola.
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;
@@ -95,6 +98,10 @@ struct compiler {
   /// Strumienie skompilowanego planu rosnace na dysku bez granicy: nazwa i powod (D8).
   [[nodiscard]] std::vector<std::pair<std::string, std::string>> unboundedDiskStreams() const;
 
+  /// Odwolania po nazwie pola, ktore w wydaniu 0.1.18 wskazywaly inne pole (#738), w kolejnosci planu.
+  /// Wazne po udanym compile().
+  [[nodiscard]] const std::vector<std::string> &fieldNameWarnings() const { return fieldNameWarnings_; }
+
  private:
   qTree &coreInstance;
   int historyMemoryMib_       = appcfg::kDefaultHistoryMemoryMib;
@@ -116,6 +123,7 @@ struct compiler {
   /// kwadratowo wzgledem szerokosci wezla: `SELECT * FROM src@(1,65536)` kompilowal sie ok. 2 minut.
   std::map<std::string, int> fromWidthMemo_;
   std::map<std::pair<std::string, std::string>, std::optional<int>> fromSpanMemo_;
+  std::vector<std::string> fieldNameWarnings_;
   [[nodiscard]] std::string checkRecordShape(const query &q, std::int64_t *planElements) const;
   std::string checkInputRecord(query &q);
   /// "OK" i schemat w `schema` albo status odmowy (schemat nietkniety). Status, a nie
@@ -145,6 +153,8 @@ struct compiler {
   std::optional<int> sourceSpanInFrom(query &q, const std::string &name);
   std::optional<int> sourceSpanIn(query &node, int nodeWidth, const std::string &name);
   std::optional<int> descendSpan(const std::string &nodeId, int width, const std::string &name);
+  std::string checkFieldNameReferences();
+  std::string checkFieldNames(const std::list<token> &program, query &q, const std::string &ruleName);
   std::string resolveFieldReferences();
   std::string resolveWindowAggregates();
   std::string inferFieldShapes();

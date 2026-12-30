@@ -110,6 +110,8 @@ ptree executorsm::attachAdHocRule(qTree &coreInstanceCopy, const std::string &st
     attached.armAtCount = pProc->getStreamCount(streamName) + static_cast<size_t>(historyDepth) + 1;
     live.lRules.push_back(std::move(attached));
   }
+  for (const std::string &warning : localCompiler.fieldNameWarnings())
+    SPDLOG_ERROR("AdHoc: {}", warning);
 
   ptRetval.put(std::string("db"), "OK");
   return ptRetval;
@@ -272,6 +274,8 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
       for (const std::string &warning : deprecatedFileWarnings(coreInstanceCopy, adHocStreams))
         std::println(std::cerr, "xretractor: warning: {}", warning);
     for (const std::string &warning : deviceTimeoutWarnings(coreInstanceCopy, cfgSourcesTimeout, adHocStreams))
+      SPDLOG_ERROR("AdHoc: {}", warning);
+    for (const std::string &warning : localCompiler.fieldNameWarnings())
       SPDLOG_ERROR("AdHoc: {}", warning);
   }
 
