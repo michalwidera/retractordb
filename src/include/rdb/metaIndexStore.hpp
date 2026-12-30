@@ -52,7 +52,13 @@ inline constexpr InMemoryIndex kInMemoryIndex{};
 ///   potrzebnych; liczba wpisów zostaje wtedy poniżej dwukrotności potrzebnych powiększonej o kMinFoldedEntries, a koszt
 ///   podmiany pliku rozkłada się na zapisane rekordy; nieudaną podmianę ponawiać dopiero po podwojeniu liczby wpisów,
 /// - [metaindexstore.meta-index-store.11~1] utworzony z kInMemoryIndex trzymać te same wpisy co magazyn z plikiem, razem ze scalaniem
-///   i jego limitem, ale nie otwierać, nie tworzyć ani nie zmieniać żadnego pliku.
+///   i jego limitem, ale nie otwierać, nie tworzyć ani nie zmieniać żadnego pliku,
+/// - [metaindexstore.meta-index-store.12~1] podmieniać plik przez własny plik tymczasowy `<indeks>.tmp.<pid>.<n>` w katalogu indeksu,
+///   tworzony wyłącznie jako nowy: zajętą nazwę pomijać bez zmiany tego, co pod nią leży, najwyżej kTemporaryNames razy, a po
+///   błędzie usuwać tylko plik utworzony w tej próbie,
+/// - [metaindexstore.meta-index-store.13~1] przez removeLeftovers() usuwać pliki tymczasowe tego indeksu, które zostawił przerwany
+///   proces: zwykłe pliki o nazwie dokładnie takiej jak w poprzednim punkcie i z zerowym nagłówkiem albo urwane przed jego końcem;
+///   wszystko inne, także przy uszkodzonym indeksie, zostawiać bez zmian.
 /// @note saveHeader(), appendEntry() i overwriteLast() nie zwracają błędu I/O - indeks jest wtórny wobec danych;
 ///       nieudany zapis zostawia wpis ERROR w logu.
 class MetaIndexStore {
@@ -98,6 +104,13 @@ class MetaIndexStore {
 
   /// @brief Ponawia nieudany zapis przed zamknieciem albo archiwizacja pliku. No-op bez zaleglosci.
   void settle();
+
+  /// Tyle nazw pliku tymczasowego probuje jedna podmiana, zanim zwroci blad.
+  static constexpr int kTemporaryNames = 16;
+
+  /// @brief Usuwa pliki tymczasowe po procesie przerwanym miedzy utworzeniem a podmiana. Przeglada katalog indeksu, wiec
+  ///        nalezy do otwarcia magazynu, a nie do zapisu rekordu.
+  void removeLeftovers() const;
 
   /// @brief Rewrite the whole file: reserved header + given entries. No-op if empty().
   /// Blad otwarcia, zapisu albo podmiany pliku wraca jako Errc::IO; plik i cache zostaja wtedy

@@ -1,14 +1,20 @@
 #include "rdb/metaIndexStore.hpp"
 
 #include <fcntl.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <format>
 #include <iterator>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -28,6 +34,33 @@ constexpr size_t kHeaderSize = sizeof(int64_t);
 
 // Pliki `.meta` otwiera StorageFd, czyli bez podazania za dowiazaniem (#374).
 std::vector<std::byte> headerBytes() { return std::vector<std::byte>(kHeaderSize, std::byte{0}); }
+
+std::string temporaryName(const std::string_view index, const pid_t process, const int number) {
+  return std::format("{}.tmp.{}.{}", index, process, number);
+}
+
+/// Czy @p name to nazwa, ktora dla indeksu @p index zbudowalaby temporaryName().
+bool isTemporaryName(const std::string_view name, const std::string_view index) {
+  const std::string prefix = std::format("{}.tmp.", index);
+  if (!name.starts_with(prefix)) return false;
+  const char *const end          = name.data() + name.size();
+  pid_t process                  = 0;
+  int number                     = 0;
+  const auto [dot, processError] = std::from_chars(name.data() + prefix.size(), end, process);
+  if (processError != std::errc{} || dot == end || process <= 0) return false;
+  const auto [last, numberError] = std::from_chars(dot + 1, end, number);
+  if (numberError != std::errc{} || last != end || number < 0 || number >= MetaIndexStore::kTemporaryNames) return false;
+  return temporaryName(index, process, number) == name;  // odrzuca np. zera wiodace
+}
+
+/// Podmiana zapisuje plik od naglowka, wiec przerwana zostawia jego poczatek: zera do kHeaderSize albo do konca pliku.
+bool beginsLikeIndex(const std::string &path) {
+  const StorageFd in(path, O_RDONLY);
+  if (!in.isOpen()) return false;
+  std::array<std::byte, kHeaderSize> header{};
+  const ssize_t length = in.readAt(header, 0);
+  return length >= 0 && std::ranges::all_of(header, [](const std::byte b) { return b == std::byte{0}; });
+}
 
 }  // namespace
 
@@ -186,24 +219,49 @@ void MetaIndexStore::foldRecordsBefore(const size_t firstRetained) {
   nextFoldEntries_ = rewritten ? 0 : 2 * total;
 }
 
+void MetaIndexStore::removeLeftovers() const {
+  if (metaFilePath_.empty() || initializationError_) return;
+  const std::filesystem::path index(metaFilePath_);
+  const std::string name = index.filename().string();
+  const auto directory   = index.has_parent_path() ? index.parent_path() : std::filesystem::path(".");
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+    if (!isTemporaryName(it->path().filename().string(), name)) continue;
+    std::error_code failed;  // osobny: blad jednego pliku nie konczy przegladu
+    if (it->symlink_status(failed).type() != std::filesystem::file_type::regular) continue;
+    const std::string leftover = it->path().string();
+    if (!beginsLikeIndex(leftover)) continue;
+    if (std::filesystem::remove(leftover, failed))
+      SPDLOG_WARN("MetaIndexStore: removed {} left by an interrupted rewrite", leftover);
+    else if (failed)
+      SPDLOG_ERROR("MetaIndexStore: cannot remove {} left by an interrupted rewrite: {}", leftover, failed.message());
+  }
+}
+
 Result<> MetaIndexStore::rewrite(const std::vector<IndexRecord> &entries) {
   if (inert()) return {};
   if (inMemory_) {
     adopt(entries);  // kopia: wolajacy moze podac readAll()
     return {};
   }
-  const std::string tmpPath = std::format("{}.tmp", metaFilePath_);
+  std::string tmpPath;
   std::error_code ec;
   {
-    const StorageFd out(tmpPath, O_WRONLY | O_CREAT | O_TRUNC);
-    if (const int err = errno; !out.isOpen())
-      return fail(Errc::IO, "MetaIndexStore::rewrite: cannot open " + tmpPath, err != 0 ? err : EIO);
+    // O_EXCL: pod kazda nazwa moze lezec cudzy plik, takze zrodlo tego samego planu (#739).
+    std::optional<StorageFd> out;
+    int openErr = EEXIST;
+    for (int number = 0; openErr == EEXIST && number < kTemporaryNames; ++number) {
+      tmpPath = temporaryName(metaFilePath_, ::getpid(), number);
+      out.emplace(tmpPath, O_WRONLY | O_CREAT | O_EXCL);
+      openErr = out->isOpen() ? 0 : errno;
+    }
+    if (!out->isOpen()) return fail(Errc::IO, "MetaIndexStore::rewrite: cannot open " + tmpPath, openErr != 0 ? openErr : EIO);
     std::vector<std::byte> content;
     content.reserve(kHeaderSize + (entries.size() * entrySize_));
     std::ranges::copy(headerBytes(), std::back_inserter(content));
     for (const auto &rec : entries)
       std::ranges::copy(rec.serialize(), std::back_inserter(content));
-    if (!out.write(content)) {
+    if (!out->write(content)) {
       const int err = errno != 0 ? errno : EIO;
       std::filesystem::remove(tmpPath, ec);
       return fail(Errc::IO, "MetaIndexStore::rewrite: cannot write " + tmpPath, err);

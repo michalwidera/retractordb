@@ -224,8 +224,12 @@ TEST(RequirementContracts, meta_store_cache_mutations_refusal_and_abandon) {
   // covers: metaindexstore.meta-index-store.4~1, metaindexstore.meta-index-store.5~1
   namespace fs           = std::filesystem;
   const std::string file = "contracts_index.meta";
+  // Kazda nazwa pliku tymczasowego, ktorej moze uzyc ten proces.
+  const auto eachTemporaryName = [&file](const auto &action) {
+    for (int number = 0; number < rdb::MetaIndexStore::kTemporaryNames; ++number)
+      action(file + ".tmp." + std::to_string(::getpid()) + "." + std::to_string(number));
+  };
   fs::remove_all(file);
-  fs::remove_all(file + ".tmp");
   const rdb::IndexRecord first{.nullBitset = {true, false}, .recordCount = 2};
   const rdb::IndexRecord next{.nullBitset = {false, true}, .recordCount = 3};
   rdb::MetaIndexStore store(file, first.serialize().size());
@@ -245,11 +249,11 @@ TEST(RequirementContracts, meta_store_cache_mutations_refusal_and_abandon) {
   ASSERT_EQ(store.readAll().size(), 2U);
   store.overwriteLast(first);
   EXPECT_EQ(store.readAll().back().recordCount, 2U);
-  fs::create_directory(file + ".tmp");
+  eachTemporaryName([](const std::string &name) { fs::create_directory(name); });
   EXPECT_RDB_ERROR(store.rewrite({next}), rdb::Errc::IO);
   ASSERT_EQ(store.readAll().size(), 2U);
   EXPECT_EQ(store.readAll().back().recordCount, 2U);
-  fs::remove_all(file + ".tmp");
+  eachTemporaryName([](const std::string &name) { fs::remove(name); });
   store.abandon();
   fs::remove(file);
   EXPECT_TRUE(store.empty());

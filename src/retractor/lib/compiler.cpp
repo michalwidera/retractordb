@@ -502,8 +502,8 @@ std::string streamNameFragment(const rdb::descFldVT &value) {
 ///
 /// Sufit twardy to NAME_MAX (255) MINUS najdluzszy sufiks artefaktu. Sufiksy w drzewie:
 /// `.desc`, `.meta`, `.shadow`, `.duration`, `.tmp`, przy czym `.tmp` NAKLADA sie na `.meta`
-/// (metaIndexStore.cc: `{}.tmp` na sciezce pliku meta, razem 9 B), a dumpManager dokleja
-/// `_dump_NNN.tmp` (13 B). 200 zostawia ponad 40 B zapasu pod kazdy z nich.
+/// (metaIndexStore.cc: `.tmp.<pid>.<n>` na sciezce pliku meta, razem do 20 B), a dumpManager dokleja
+/// `_dump_NNN.tmp` (13 B). 200 zostawia ponad 30 B zapasu pod kazdy z nich.
 ///
 /// Od gory prog lezy POWYZEJ wszystkiego, co dzis istnieje: najdluzsza nazwa substratu
 /// w drzewie testow ma 49 B, a w przypadkach uzycia z paper-arXiv 142 B. Galaz skrotu nie
