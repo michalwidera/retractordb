@@ -1,6 +1,7 @@
 """Bledne argumenty polecen xtrdb: komunikat, czytanie dalej, rekordy i bufor bez zmian (#707)."""
 # covers: xtrdb.command.refused-argument~1, xtrdb.args.next-word~1, xtrdb.args.integer~1, xtrdb.args.field-value~1
 # covers: xtrdb.args.refuse~1, xtrdb.position.flat~1, xtrdb.read.history~1, xtrdb.dropfile.closed-list~1, xtrdb.dropfile.remove-error~1
+# covers: xtrdb.dropfile.target-path~1
 import os
 import shutil
 import subprocess
@@ -150,6 +151,10 @@ for group in sessions(cases):
         check(out == expected, script, out)
 
 # dropfile: lista bez `}` w tej samej linii niczego nie kasuje, a nieudane usuniecie nie konczy sesji.
+# Po `storage` nazwa wzgledna oznacza plik w magazynie, a katalog magazynu na jej poczatku nie jest dodawany drugi raz.
+# Do 0.1.18 wystarczylo, ze nazwa magazynu wystapila gdziekolwiek w nazwie pliku: `inputdir` i `dir2/x` ginely
+# z katalogu biezacego (#741). Przypadki bez `storage` stoja pierwsze, bo w jednej sesji nie da sie go cofnac.
+cwd = os.getcwd()
 for group in sessions([
         (["dropfile f1 f2", "open a", "size"], "dropfile: ", []),
         (["dropfile f1", "open a { INTEGER a }"], "dropfile: ", []),
@@ -159,8 +164,28 @@ for group in sessions([
         (["dropfile f1 f2 }"], None, ["f1", "f2"]),
         (["dropfile nofile }"], None, []),
         (["dropfile dir f1 }"], "'dir'", ["f1"]),
-        (["storage dir", "dropfile inner }"], None, ["dir/inner"])]):
-    for name in ("f1", "f2", "{", "}", "dir/inner"):
+        (["dropfile dir/z }"], None, ["dir/z"]),
+        (["storage dir", "dropfile inner }"], None, ["dir/inner"]),
+        (["storage dir", "dropfile inputdir }"], None, ["dir/inputdir"]),
+        (["storage dir/", "dropfile inputdir }"], None, ["dir/inputdir"]),
+        (["storage ./dir", "dropfile inputdir }"], None, ["dir/inputdir"]),
+        ([f"storage {cwd}/dir", "dropfile inputdir }"], None, ["dir/inputdir"]),
+        (["storage dir", "dropfile onlydir }"], None, []),
+        (["storage dir", "dropfile dir2/x }"], None, ["dir/dir2/x"]),
+        (["storage dir", "dropfile dir/x }"], None, ["dir/x"]),
+        (["storage dir", "dropfile ./dir/x }"], None, ["dir/x"]),
+        (["storage dir/", "dropfile dir/x }"], None, ["dir/x"]),
+        (["storage ./dir", "dropfile dir/x }"], None, ["dir/x"]),
+        (["storage dir", "dropfile dir/dir/x }"], None, ["dir/dir/x"]),
+        (["storage dir", "dropfile dir/../x }"], None, ["dir/x"]),  # dir/dir/../x, nie ./x
+        (["storage dir", "dropfile inputdir y", "dropfile dir/z }"], "dropfile: ", ["dir/z"]),
+        (["storage dir", "dropfile { inputdir onlydir dir/x dir2/x y }"], None, ["dir/inputdir", "dir/x", "dir/dir2/x", "dir/y"]),
+        # Wyjscie z magazynu tylko na wyrazne zyczenie: `..` na poczatku, tak jak w open, albo sciezka bezwzgledna.
+        (["storage dir", "dropfile ../x }"], None, ["x"]),
+        (["storage dir", f"dropfile {cwd}/inputdir }}"], None, ["inputdir"])]):
+    for name in ("f1", "f2", "{", "}", "inputdir", "onlydir", "x", "y", "dir2/x", "dir/inner", "dir/inputdir", "dir/x", "dir/y",
+                 "dir/z", "dir/dir/x", "dir/dir2/x"):
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
         Path(name).write_text(name)
     left = files()
     for (script, message, removed), out in zip(group, outputs([script for script, *_ in group])):
