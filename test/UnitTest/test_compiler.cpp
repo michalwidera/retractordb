@@ -7332,3 +7332,78 @@ TEST(xcompiler, window_over_the_stream_in_from_keeps_its_source_and_slot) {
             "Stream 'y' aggregates a window over an expression mixing streams 'src' and 'aux'; a window reads the history of "
             "ONE stream");
 }
+
+// ---- #747: strumien uzytkownika i strumien posredni kompilatora nie moga miec jednej nazwy ----
+
+namespace {
+std::string intermediateNameRefusal(const std::string &name) {
+  return "Stream name '" + name + "' is also the name of an intermediate stream of this plan; rename the stream";
+}
+}  // namespace
+
+// Do #747 `y` czytalo po cichu strumien uzytkownika zamiast `src>1`, wiec o jego wartosciach decydowalo inne zapytanie.
+TEST(xcompiler, stream_named_like_an_intermediate_stream_is_refused) {
+  // covers: compiler.compiler.28~1
+  const std::string y = "SELECT * STREAM y FROM (src>1)+aux\n";
+  for (const std::string user : {"SELECT src[1], src[0] STREAM STREAM_TIMEMOVE_1_src FROM src\n",         //
+                                 "SELECT * STREAM STREAM_TIMEMOVE_1_src FROM aux\n",                      //
+                                 "DECLARE a INTEGER STREAM STREAM_TIMEMOVE_1_src, 1 TEXTFILE 'x.txt'\n",  //
+                                 // Kopia podwyrazenia dawala poprawne wartosci, ale regula nie ma dla niej wyjatku.
+                                 "SELECT * STREAM STREAM_TIMEMOVE_1_src FROM src>1\n"}) {
+    SCOPED_TRACE(user);
+    EXPECT_EQ(planStatus(user + y), intermediateNameRefusal("STREAM_TIMEMOVE_1_src"));
+    EXPECT_EQ(planStatus(y + user), intermediateNameRefusal("STREAM_TIMEMOVE_1_src"));
+  }
+
+  // Strumien zderza sie z podwyrazeniem wlasnego FROM. Do #747 powodem odmowy byla petla, ktorej w planie nie ma.
+  EXPECT_EQ(planStatus("SELECT * STREAM STREAM_TIMEMOVE_1_src FROM (src>1)+aux"),
+            intermediateNameRefusal("STREAM_TIMEMOVE_1_src"));
+
+  // Nazwa powstaje dopiero z rozwiniecia rodziny generatora.
+  EXPECT_EQ(planStatus("SELECT src[$] STREAM cell[2] FROM src\n"
+                       "SELECT aux[0]+$ STREAM STREAM_TIMEMOVE_1_cell[2] FROM aux\n"
+                       "SELECT * STREAM y FROM (cell[1]>1)+aux"),
+            intermediateNameRefusal("STREAM_TIMEMOVE_1_cell$1"));
+}
+
+// Zapytanie ad hoc kompiluje sie razem z dzialajacym planem, ktorego strumienie posrednie sa juz skompilowane.
+TEST(xcompiler, stream_named_like_an_intermediate_stream_is_refused_next_to_a_compiled_plan) {
+  // covers: compiler.compiler.28~1
+  const auto attach = [](const std::string &running, const std::string &statement) {
+    qTree live;
+    if (const std::string status = compilePlan(live, running); status != "OK") return "running plan: " + status;
+    const auto [status, keyword, attached] = parserRQLString(live, statement);
+    return status == "OK" ? compiler(live).compile() : status;
+  };
+  const std::string user = "SELECT src[1], src[0] STREAM STREAM_TIMEMOVE_1_src FROM src";
+  const std::string y    = "SELECT * STREAM y FROM (src>1)+aux";
+  EXPECT_EQ(attach(user, y), intermediateNameRefusal("STREAM_TIMEMOVE_1_src"));
+  // Import pomija nazwe, ktora plan juz ma, wiec bez odmowy klient dostawal sukces, a strumien nie powstawal.
+  EXPECT_EQ(attach(y, user), intermediateNameRefusal("STREAM_TIMEMOVE_1_src"));
+
+  // Nazwa bez strumienia posredniego jest wolna, a powtorzone podwyrazenie dalej trafia na dzialajacy strumien posredni.
+  EXPECT_EQ(attach("SELECT * STREAM y FROM src>1", user), "OK");
+  EXPECT_EQ(attach(y, "SELECT * STREAM q FROM (src>1)+src"), "OK");
+
+#if RDB_OPT_SHARE_EQUIVALENT_SELECTS
+  // Wspolny wezel rownowaznych SELECT tez jest strumieniem posrednim dzialajacego planu.
+  EXPECT_EQ(attach("SELECT src[0]*aux[0] STREAM p FROM src+aux\nSELECT src[0]*aux[0] STREAM r FROM src+aux",
+                   "SELECT * STREAM STREAM_SELECT_p FROM src"),
+            intermediateNameRefusal("STREAM_SELECT_p"));
+#endif
+}
+
+TEST(xcompiler, stream_named_by_the_compiler_convention_is_accepted_without_a_collision) {
+  // covers: compiler.compiler.28~1
+  const std::string user = "SELECT src[1], src[0] STREAM STREAM_TIMEMOVE_1_src FROM src\n";
+  for (const std::string &queries :
+       {// Zaden strumien posredni nie powstaje.
+        user, user + "SELECT * STREAM y FROM STREAM_TIMEMOVE_1_src", user + "SELECT * STREAM y FROM src>1",
+        // Powstaje inny.
+        user + "SELECT * STREAM y FROM (src>2)+aux", user + "SELECT * STREAM y FROM (STREAM_TIMEMOVE_1_src>1)+aux",
+        // Faktoryzacja nie sklada wezla o zajetej nazwie (`collide_user` w it_optimizer_ablation).
+        std::string("SELECT * STREAM STREAM_HASH_src_src2 FROM src#src2\nSELECT * STREAM y FROM (src>1)#(src2>1)")}) {
+    SCOPED_TRACE(queries);
+    EXPECT_EQ(planStatus(queries), "OK");
+  }
+}

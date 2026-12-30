@@ -2917,10 +2917,12 @@ std::string compiler::deduplicateSubstrats() {
 /// sprawdzenie pyta o ROWNOSC PROGRAMU, nie o unikalnosc nazwy, i stoi POZA `#if` - jest
 /// kontrola poprawnosci, a nie optymalizacja.
 ///
-/// Zakres to wylacznie substraty. Konwencja nazewnicza kompilatora nie jest zarezerwowana
-/// dla nazw uzytkownika, wiec zapytanie publiczne WOLNO nazwac `STREAM_HASH_CA_CB`; takim
-/// zderzeniem zajmuje sie factorMatchedHashTimeMoves(), ktora wtedy po prostu nie sklada
-/// faktoryzacji (przypadek `collide_user` w macierzy ablacyjnej).
+/// Nazwy substratu nie moze tez nosic strumien uzytkownika ani deklaracja: wyszukanie po nazwie
+/// trafia wtedy w jeden z dwoch wezlow i cudze zapytanie czyta nie te dane (#747). Konwencja
+/// nazewnicza kompilatora nie jest jednak zarezerwowana. Zapytanie publiczne WOLNO nazwac
+/// `STREAM_HASH_CA_CB`, dopoki w tym planie nie powstaje taki substrat, a
+/// factorMatchedHashTimeMoves() z zajeta nazwa po prostu nie sklada faktoryzacji (przypadek
+/// `collide_user` w macierzy ablacyjnej).
 ///
 /// Nazwy z podkresleniami tez koliduja: A_B + C oraz A + B_C tworza STREAM_ADD_A_B_C.
 /// To blad planu, osiagalny rowniez przez ad hoc. Kontrola musi stac przed pierwszym
@@ -2928,11 +2930,14 @@ std::string compiler::deduplicateSubstrats() {
 std::string compiler::validateSubstratNameUniqueness() {
   std::map<std::string, const query *> seen;
   for (const auto &candidate : coreInstance) {
-    if (!candidate.isSubstrat) continue;
     const auto [it, inserted] = seen.emplace(candidate.id, &candidate);
     if (inserted) continue;
 
     const query &first = *it->second;
+    if (first.isSubstrat != candidate.isSubstrat)
+      return std::format("Stream name '{}' is also the name of an intermediate stream of this plan; rename the stream",
+                         candidate.id);
+    if (!candidate.isSubstrat) continue;
     const bool progMatch =
         first.lProgram.size() == candidate.lProgram.size() &&
         std::equal(first.lProgram.begin(), first.lProgram.end(), candidate.lProgram.begin(), [](const token &a, const token &b) {
