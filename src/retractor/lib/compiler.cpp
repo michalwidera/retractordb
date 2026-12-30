@@ -994,6 +994,15 @@ std::string compiler::checkInputRecord(query &q) {
   return {"OK"};
 }
 
+namespace {
+/// Nazwa `X` z listy `SELECT X.*`; pusta dla samego `*` i dla kazdego innego tokenu.
+std::string scannedStream(const token &t) {
+  if (t.getCommandID() != PUSH_TSCAN) return {};
+  const std::string text(t.getStr_());
+  return text.ends_with(".*") ? text.substr(0, text.size() - 2) : std::string{};
+}
+}  // namespace
+
 // goal of this procedure is setup of all possible fields name and unroll *
 // unfortunately algorithm if broken - because does not search backward but next
 // by next and some * can be process which have arguments appear as two asterisk
@@ -1009,6 +1018,10 @@ std::string compiler::expandSchemaWildcards() {
   for (auto &q : coreInstance) {
     // PRZED rozwinieciem: [_] siega po descriptorFrom() tego wezla (sourceSpanInFrom).
     if (const std::string input = checkInputRecord(q); input != "OK") return input;
+    // Rozwiniecie nizej zdejmuje token `X.*` razem z nazwa, wiec trzeba ja odczytac wczesniej.
+    // Pole deklaracji nie ma programu.
+    std::string scanned;
+    if (!q.lProgram.empty() && !q.lSchema.empty()) scanned = scannedStream(q.lSchema.front().getFirstFieldToken());
     for (auto &t : q.lProgram) {
       if (q.lProgram.size() >= 4) {
         return internalCompilerError(
@@ -1101,6 +1114,8 @@ std::string compiler::expandSchemaWildcards() {
       for (auto eraseIt : eraseList)
         q.lSchema.erase(eraseIt);
     }
+    if (!scanned.empty())
+      if (const std::string status = keepFieldsOfStream(q, scanned); status != "OK") return status;
     // Rozwinięcie [_] musi się dziać TUTAJ, w tej samej pętli topologicznej, zaraz po
     // rozwinięciu `*` dla tego zapytania - nie w osobnym, późniejszym przebiegu.
     // buildOutputSchema() materializuje schemat węzła pochodnego kopiując listy pól
@@ -1129,6 +1144,17 @@ std::vector<std::string> streamOperandsOf(const query &node) {
   for (const auto &t : node.lProgram)
     if (t.getCommandID() == PUSH_STREAM) result.emplace_back(t.getStr_());
   return result;
+}
+
+/// Odmowa odwolania `text` do strumienia `stream`, ktorego nie ma w planie. Rodzina generatora ma osobny tekst, bo jej
+/// nazwa stoi w planie uzytkownika, a strumieniami sa tylko instancje.
+std::string missingStreamRefusal(qTree &plan, const std::string &id, const std::string &text, const std::string &stream) {
+  if (const std::string instance = instanceName(stream, 0); plan.exists(instance))
+    return std::format(
+        "Stream '{}' refers to '{}', but '{}' is a stream generator family, not a stream. Use the name of one "
+        "instance, for example '{}'.",
+        id, text, stream, instance);
+  return std::format("Stream '{}' refers to '{}', but there is no stream '{}'", id, text, stream);
 }
 }  // namespace
 
@@ -1198,6 +1224,16 @@ std::optional<int> compiler::sourceSpanInFrom(query &q, const std::string &name)
   return sourceSpanIn(q, q.descriptorFrom(coreInstance).flatElementCount(), name);
 }
 
+namespace {
+/// Odmowa `x[_]` i `x.*`, gdy sourceSpanInFrom() nie wyznacza bloku pol strumienia `stream`.
+std::string noContiguousBlockRefusal(const std::string &id, const std::string &text, const std::string &stream) {
+  return std::format(
+      "Stream '{}' uses '{}', but '{}' contributes no contiguous block of fields to its FROM "
+      "clause. Refer to a stream that stands in FROM, or give the sub-expression a query of its own.",
+      id, text, stream);
+}
+}  // namespace
+
 /* If in query plan is PUSH_IDX it means that we need to duplicate [_] */
 /// Wywoływane per zapytanie z pętli topologicznej expandSchemaWildcards(). Samo przestawienie
 /// kolejności przebiegów by nie wystarczyło: źródłem [_] bywa `SELECT *`, a źródłem `*` bywa
@@ -1238,10 +1274,7 @@ std::string compiler::expandIndexWildcards(query &q) {
       const auto span = sourceSpanInFrom(q, schema);
       if (!span) {
         SPDLOG_ERROR("Wildcard index '{}[_]' in stream '{}' does not resolve against its FROM clause", schema, q.id);
-        return std::format(
-            "Stream '{}' uses '{}[_]', but '{}' contributes no contiguous block of fields to its FROM "
-            "clause. Refer to a stream that stands in FROM, or give the sub-expression a query of its own.",
-            q.id, schema, schema);
+        return noContiguousBlockRefusal(q.id, schema + "[_]", schema);
       }
       minSizeFlat = std::min(minSizeFlat, *span);
     }
@@ -1314,15 +1347,8 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
           const std::string schema(what[1]);
           const std::string field(what[2]);
           // Do #758 nazwa spoza planu zostawala tu bez bledu, a proces konczyl sie dopiero przy pierwszym rekordzie -
-          // takze serwer, ktory przyjal takie zapytanie ad hoc. Rodzina ma osobny tekst z tego powodu co `nazwa[k]`.
-          if (!coreInstance.exists(schema)) {
-            if (const std::string instance = instanceName(schema, 0); coreInstance.exists(instance))
-              return std::format(
-                  "Stream '{}' refers to '{}', but '{}' is a stream generator family, not a stream. Use the name of one "
-                  "instance, for example '{}'.",
-                  q.id, text, schema, instance);
-            return std::format("Stream '{}' refers to '{}', but there is no stream '{}'", q.id, text, schema);
-          }
+          // takze serwer, ktory przyjal takie zapytanie ad hoc.
+          if (!coreInstance.exists(schema)) return missingStreamRefusal(coreInstance, q.id, text, schema);
           // aim of this procedure is found schema, next field in schema
           // and then insert
           for (auto &q1 : coreInstance) {
@@ -1651,7 +1677,7 @@ void compiler::snapshotNamedSourceRefs() {
           pattern = &xprFieldIdX;
           break;
         case PUSH_TSCAN:
-          if (text.size() > 2 && text.ends_with(".*")) namedSourceRefs_[id].insert(text.substr(0, text.size() - 2));
+          if (std::string name = scannedStream(t); !name.empty()) namedSourceRefs_[id].insert(std::move(name));
           continue;
         default:
           continue;
@@ -1777,6 +1803,43 @@ std::string outsideFromRefusal(const std::string &id, const std::string &stream)
       id, stream, stream);
 }
 }  // namespace
+
+/// `SELECT X.*`: z rekordu FROM rozwinietego jak `*` zostaja pola strumienia `X` (#756). Do 0.1.18 nazwy nikt nie czytal,
+/// wiec `aux.*` nad `src` oddawalo dane `src`.
+///
+/// Nazwa wlasna zapytania znaczy caly rekord. Tak samo `X`, ktore wypelnia go samo (`FROM X`, `FROM X>1`), i wtedy pola
+/// nazywaja sie jak w `SELECT *`. Pola czesci rekordu dostaja nazwy `X_0`, `X_1`, ... - numer jest pozycja w rekordzie
+/// wyniku, tak jak w `SELECT * FROM X`.
+///
+/// Stoi przed przebiegami za RDB_OPT_*, wiec ani wynik, ani odmowa od nich nie zalezy.
+std::string compiler::keepFieldsOfStream(query &q, const std::string &name) {
+  if (name == q.id) return {"OK"};
+  if (!coreInstance.exists(name)) return missingStreamRefusal(coreInstance, q.id, name + ".*", name);
+
+  std::set<std::string> viaInterleave;
+  const auto offsets = sourceOffsetsInFrom(q, viaInterleave);
+  if (viaInterleave.contains(name)) return {"OK"};  // odmawia checkInterleaveReferences()
+  const auto base = offsets.find(name);
+  if (base == offsets.end()) return outsideFromRefusal(q.id, name);
+  const auto span = sourceSpanInFrom(q, name);
+  if (!span) {
+    // W petli substrat moze miec jeszcze nierozwiniete `*`, wiec jego szerokosc nic nie znaczy.
+    if (hasCircularDependency(coreInstance)) return {"Circular dependency in stream definitions"};
+    return noContiguousBlockRefusal(q.id, name + ".*", name);
+  }
+  if (std::cmp_equal(*span, q.lSchema.size())) return {"OK"};
+
+  const auto first = std::next(q.lSchema.begin(), base->second);
+  std::list<field> kept(first, std::next(first, *span));
+  int position = 0;
+  for (auto &f : kept) {
+    const std::string previous = f.legacyName.empty() ? f.field_.rname : f.legacyName;
+    f.field_.rname             = name + "_" + std::to_string(position++);
+    f.legacyName               = (previous == f.field_.rname) ? std::string{} : previous;
+  }
+  q.lSchema = std::move(kept);
+  return {"OK"};
+}
 
 std::string compiler::localizeFieldOffsets() {
   std::map<std::string, std::map<std::string, int>> offsetMap;

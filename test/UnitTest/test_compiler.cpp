@@ -7452,3 +7452,175 @@ TEST(xcompiler, repeated_directive_and_family_next_to_its_namesake_are_accepted)
     EXPECT_EQ(planStatus(queries), "OK");
   }
 }
+
+// ---- #756: `X.*` znaczy pola strumienia X, a nie caly rekord FROM ----
+
+// Do #756 nazwy przed `.*` nikt nie czytal, wiec kazdy z tych zapisow oddawal wszystkie pola FROM.
+TEST(xcompiler, qualified_star_keeps_only_the_fields_of_the_named_stream) {
+  // covers: compiler.compiler.30~1
+  using names              = std::vector<std::string>;
+  using slots              = std::vector<int>;
+  const std::string family = "SELECT src[$], src[0] STREAM cell[2] FROM src\n";
+  const std::vector<std::tuple<std::string, std::string, names, slots>> cases{
+      {"src", "src+aux", {"src_0", "src_1"}, {0, 1}},
+      {"aux", "src+aux", {"aux_0"}, {2}},
+      {"src", "aux+src", {"src_0", "src_1"}, {1, 2}},
+      {"src2", "src+src2+aux", {"src2_0", "src2_1"}, {2, 3}},
+      {"aux", "(src+aux)>1", {"aux_0"}, {2}},
+      {"src", "(src>1)+aux", {"src_0", "src_1"}, {0, 1}},
+      {"STREAM_TIMEMOVE_1_src", "aux+(src>1)", {"STREAM_TIMEMOVE_1_src_0", "STREAM_TIMEMOVE_1_src_1"}, {1, 2}},
+      {"src", "aux+(src@(1,3))", {"src_0", "src_1", "src_2"}, {1, 2, 3}},
+      {"cell$1", "cell[0]+cell[1]", {"cell$1_0", "cell$1_1"}, {2, 3}},
+      // Powtorzona nazwa wskazuje pierwsze wystapienie, tak jak `src[0]`.
+      {"src", "src+src", {"src_0", "src_1"}, {0, 1}},
+      {"src", "src+(src#src2)", {"src_0", "src_1"}, {0, 1}},
+      {"aux", "(src#src2)+aux", {"aux_0"}, {2}},
+  };
+  for (const auto &[stream, from, expectedNames, expectedSlots] : cases) {
+    SCOPED_TRACE(stream + ".* FROM " + from);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, family + "SELECT " + stream + ".* STREAM y FROM " + from), "OK");
+    EXPECT_EQ(fieldNames(plan, "y"), expectedNames);
+    EXPECT_EQ(slotsOf(plan, "y"), expectedSlots);
+
+    qTree byIndex;
+    ASSERT_EQ(compilePlan(byIndex, family + "SELECT " + stream + "[_] STREAM y FROM " + from), "OK");
+    EXPECT_EQ(slotsOf(byIndex, "y"), expectedSlots);
+  }
+}
+
+// Pole zachowuje typ i dlugosc, a tablica rozwija sie na elementy.
+TEST(xcompiler, qualified_star_keeps_the_shape_of_the_fields) {
+  // covers: compiler.compiler.30~1
+  qTree plan;
+  ASSERT_EQ(compilePlan(plan,
+                        "DECLARE d DOUBLE, t INTEGER[2], s STRING[5] STREAM mix, 1 TEXTFILE 'm.txt'\n"
+                        "SELECT mix.* STREAM y FROM src+mix"),
+            "OK");
+  EXPECT_EQ(fieldNames(plan, "y"), (std::vector<std::string>{"mix_0", "mix_1", "mix_2", "mix_3"}));
+  EXPECT_EQ(slotsOf(plan, "y"), (std::vector<int>{2, 3, 4, 5}));
+  std::vector<rdb::descFld> types;
+  for (const auto &f : plan.getQuery("y").lSchema)
+    types.push_back(f.field_.rtype);
+  EXPECT_EQ(types, (std::vector<rdb::descFld>{rdb::DOUBLE, rdb::INTEGER, rdb::INTEGER, rdb::STRING}));
+  EXPECT_EQ(plan.getQuery("y").descriptorStorage().getSizeInBytes(), 8U + 4U + 4U + 5U);
+}
+
+// Nazwa wlasna zapytania i strumien, ktory sam wypelnia rekord FROM, daja to samo co `*` - razem z nazwami pol.
+TEST(xcompiler, qualified_star_over_the_whole_record_equals_the_bare_star) {
+  // covers: compiler.compiler.30~1
+  const std::string m = "SELECT * STREAM m FROM src+aux\n";
+  for (const auto &[stream, from] : std::vector<std::pair<std::string, std::string>>{
+           {"src", "src"},
+           {"src", "src>1"},
+           {"src", "src-2"},
+           {"src", "src&2"},
+           {"src", "src@(1,3)"},
+           {"src", "SUMC(src)"},
+           {"m", "m"},
+           {"y", "src"},
+           {"y", "src+aux"},
+           {"y", "(src+aux)@(1,4)"},
+           {"y", "src#src2"},
+       }) {
+    SCOPED_TRACE(stream + ".* FROM " + from);
+    qTree qualified;
+    qTree bare;
+    ASSERT_EQ(compilePlan(qualified, m + "SELECT " + stream + ".* STREAM y FROM " + from), "OK");
+    ASSERT_EQ(compilePlan(bare, m + "SELECT * STREAM y FROM " + from), "OK");
+    EXPECT_EQ(fieldNames(qualified, "y"), fieldNames(bare, "y"));
+    EXPECT_EQ(slotsOf(qualified, "y"), slotsOf(bare, "y"));
+  }
+}
+
+TEST(xcompiler, qualified_star_over_a_stream_without_own_fields_in_from_is_refused) {
+  // covers: compiler.compiler.30~1
+  // Te same odmowy dostaje zapis przez indeks albo przez pole.
+  for (const std::string from : {"src", "src>1", "src#src2", "src@(1,3)", "src+src2"}) {
+    SCOPED_TRACE(from);
+    const std::string outside = planStatus("SELECT aux.* STREAM y FROM " + from);
+    EXPECT_TRUE(outside.starts_with("Stream 'y' refers to 'aux', which is not in its FROM clause.")) << outside;
+    EXPECT_EQ(outside, planStatus("SELECT aux[0] STREAM y FROM " + from));
+    EXPECT_EQ(planStatus("SELECT nosuch.* STREAM y FROM " + from),
+              "Stream 'y' refers to 'nosuch.*', but there is no stream 'nosuch'");
+  }
+  // Zrodla strumienia `m` nie sa w FROM zapytania, ktore czyta `m`. Kopia `src>1` nie zmienia tego przez deduplikacje.
+  EXPECT_TRUE(planStatus("SELECT * STREAM m FROM src+aux\nSELECT src.* STREAM y FROM m")
+                  .starts_with("Stream 'y' refers to 'src', which is not in its FROM clause."));
+  EXPECT_TRUE(planStatus("SELECT * STREAM m FROM src>1\nSELECT m.* STREAM y FROM (src>1)+aux")
+                  .starts_with("Stream 'y' refers to 'm', which is not in its FROM clause."));
+
+  const std::string family = "SELECT src[$] STREAM cell[2] FROM src\n";
+  EXPECT_EQ(planStatus(family + "SELECT cell.* STREAM y FROM cell[1]"),
+            "Stream 'y' refers to 'cell.*', but 'cell' is a stream generator family, not a stream. Use the name of one "
+            "instance, for example 'cell$0'.");
+  EXPECT_TRUE(planStatus(family + "SELECT cell$0.* STREAM y FROM cell[1]")
+                  .starts_with("Stream 'y' refers to 'cell$0', which is not in its FROM clause."));
+
+  // Okno i reduktor nad suma mieszaja pola obu skladnikow.
+  for (const std::string from : {"(src+aux)@(1,4)", "SUMC(src+aux)"}) {
+    SCOPED_TRACE(from);
+    EXPECT_EQ(planStatus("SELECT aux.* STREAM y FROM " + from),
+              "Stream 'y' uses 'aux.*', but 'aux' contributes no contiguous block of fields to its FROM clause. Refer to a "
+              "stream that stands in FROM, or give the sub-expression a query of its own.");
+  }
+}
+
+// Wlasny komunikat tych planow ma pierwszenstwo przed nowymi odmowami.
+TEST(xcompiler, qualified_star_leaves_interleave_and_cycle_refusals_unchanged) {
+  // covers: compiler.compiler.23~1, compiler.compiler.30~1
+  for (const std::string from : {"src#src2", "(src#src2)+aux", "(src#src2)>2", "(src#src2)@(1,4)", "(src>1)#(src2>1)"}) {
+    SCOPED_TRACE(from);
+    const std::string status = planStatus("SELECT src.* STREAM y FROM " + from);
+    EXPECT_TRUE(status.starts_with("Stream 'y' refers to 'src', which is a constituent of an interleave (#).")) << status;
+    EXPECT_EQ(status, planStatus("SELECT src[0] STREAM y FROM " + from));
+  }
+  for (const std::string from : {"z+aux", "(z+aux)>1", "(z+aux)@(1,5)"}) {
+    SCOPED_TRACE(from);
+    EXPECT_EQ(planStatus("SELECT * STREAM z FROM (y+src)>1\nSELECT z.* STREAM y FROM " + from),
+              "Circular dependency in stream definitions");
+  }
+  EXPECT_EQ(planStatus("SELECT y.* STREAM y FROM y"),
+            "Stream 'y' reads itself in its FROM clause; a stream cannot be its own producer");
+}
+
+// `src.*` nad `aux+src` nazywalo w 0.1.18 pola `src_1` i `src_2`, wiec `src_1` wskazuje teraz inne pole (#738).
+TEST(xcompiler, qualified_star_warns_when_a_field_name_changed_its_meaning) {
+  // covers: compiler.compiler.20~1, compiler.compiler.30~1
+  const std::string z = std::string(kStarSources) + "SELECT src.* STREAM z FROM aux+src\n";
+  const auto compiled = [&z](const std::string &reference) {
+    qTree plan;
+    const std::string parsed = parsePlanText(plan, z + "SELECT " + reference + " STREAM y FROM z").status;
+    if (parsed != "OK") return std::pair{parsed, std::vector<std::string>{}};
+    compiler cm(plan);
+    std::string status = cm.compile();
+    return std::pair{std::move(status), cm.fieldNameWarnings()};
+  };
+  const std::vector<std::string> none;
+  EXPECT_EQ(compiled("src_1"),
+            (std::pair{std::string("OK"), std::vector<std::string>{"stream 'y': 'src_1' reads z[1]; release 0.1.18 read z[0]; "
+                                                                   "write the index to state which field is meant"}}));
+  EXPECT_EQ(compiled("src_0"), (std::pair{std::string("OK"), none}));
+  EXPECT_EQ(compiled("src_2").first,
+            "Stream 'y' refers to 'src_2', which names no field; release 0.1.18 read z[1] under this name");
+}
+
+// Zapytanie ad hoc kompiluje kopie zywego planu, w ktorym `*` jest juz rozwiniete.
+TEST(xcompiler, qualified_star_follows_the_same_rules_next_to_a_compiled_plan) {
+  // covers: compiler.compiler.30~1
+  qTree live;
+  ASSERT_EQ(compilePlan(live, "SELECT aux.* STREAM q FROM src+aux\nSELECT * STREAM m FROM src"), "OK");
+  const auto attach = [&live](qTree &copy, const std::string &statement) {
+    copy                                   = live;
+    const auto [status, keyword, attached] = parserRQLString(copy, statement);
+    return status == "OK" ? compiler(copy).compile() : status;
+  };
+  qTree copy;
+  ASSERT_EQ(attach(copy, "SELECT aux.* STREAM y FROM m+aux"), "OK");
+  EXPECT_EQ(fieldNames(copy, "y"), (std::vector<std::string>{"aux_0"}));
+  EXPECT_EQ(slotsOf(copy, "y"), (std::vector<int>{2}));
+  EXPECT_EQ(fieldNames(copy, "q"), (std::vector<std::string>{"aux_0"}));
+  EXPECT_TRUE(
+      attach(copy, "SELECT aux.* STREAM y FROM m").starts_with("Stream 'y' refers to 'aux', which is not in its FROM clause."));
+  EXPECT_EQ(attach(copy, "SELECT nosuch.* STREAM y FROM m"), "Stream 'y' refers to 'nosuch.*', but there is no stream 'nosuch'");
+}

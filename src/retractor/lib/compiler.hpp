@@ -76,6 +76,7 @@ inline constexpr std::string_view kInternalCompilerError = "internal compiler er
 /// - [compiler.compiler.27~1] okno rekordowe z listy SELECT nad strumieniem innym niż strumień z FROM zapytania odrzucać tym samym komunikatem co odwołanie bez okna, niezależnie od szerokości okna, pozostałych zapytań planu i przełączników RDB_OPT_* (#757).
 /// - [compiler.compiler.28~1] plan, w którym strumień użytkownika albo deklaracja nosi nazwę substratu, odrzucać z tą nazwą niezależnie od kolejności zapytań i przełączników RDB_OPT_*, także przy dołączaniu zapytania do działającego planu; nazwę zgodną z konwencją kompilatora przyjmować, dopóki w planie nie powstaje taki substrat (#747).
 /// - [compiler.compiler.29~1] plan, w którym dwa strumienie użytkownika albo deklaracje mają tę samą nazwę, odrzucać z tą nazwą, także przy równych definicjach, niezależnie od ich kolejności i przełączników RDB_OPT_*; powtórzonych dyrektyw nie traktować jak strumieni (#763).
+/// - [compiler.compiler.30~1] z listy `X.*` oddawać tylko pola strumienia `X`, o nazwach `X_0`, `X_1`, ..., a cały rekord FROM pod nazwami z `*`, gdy `X` wypełnia go samo albo jest nazwą zapytania; `X` spoza FROM, spoza planu i bez spójnego bloku pól w FROM odrzucać, niezależnie od przełączników RDB_OPT_* (#756).
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;
@@ -158,6 +159,7 @@ struct compiler {
   std::string resolveStreamIntervals();
   std::string extractIntermediateStreams();
   std::string expandSchemaWildcards();
+  std::string keepFieldsOfStream(query &q, const std::string &name);
   std::string expandIndexWildcards(query &q);
   std::optional<int> sourceSpanInFrom(query &q, const std::string &name);
   std::optional<int> sourceSpanIn(query &node, int nodeWidth, const std::string &name);
