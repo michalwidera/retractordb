@@ -2104,27 +2104,16 @@ std::expected<std::map<std::string, int>, std::string> compiler::computeRequired
         break;
       case STREAM_SUBTRACT: {
         const auto &source = coreInstance[arg1];
-        // ratio = Delta_out/Delta_src. Dla deklaracji maksimum odległości od c_{ceil(n*ratio)}
-        // występuje w fazie całkowitej. Dwa rekordy startowe mają tę samą
-        // genezę co w AGSE (uzbrojenie storage i zerowy prefetch).
-        // Dla strumienia pośredniego ceil(Wout*ratio) - Wsrc różni się od dawnego
-        // ceilR(Wout*ratio - Wsrc) tylko dla wartości ujemnych, a te podnosi maksimum z 1.
-        __int128 required = source.isDeclaration()
-                                ? floorScaled(q.startupLatency, q.rInterval, source.rInterval) + 2
-                                : ceilScaled(q.startupLatency, q.rInterval, source.rInterval) - source.startupLatency;
-        // K24/P1: formuła dla deklaracji zaniżała pojemność dla 39,1% par
-        // (konsument, deklaracja) w korpusie 10 010 planów. Przy ilorazie
-        // całkowitym >= 3 odczyt wypadał poza historią i dawał CICHY rekord
-        // all-NULL - cały strumień wyjściowy był pusty przy poprawnej liczbie
-        // rekordów. Odległość wsteczna z modelu zdarzeniowego wynosi dla
-        // deklaracji (Wsrc=0)
-        //   max_n [ floor((n+1+Wout)*ratio) - ceil(n*ratio) ] = floor((1+Wout)*ratio),
-        // co potwierdzono wyczerpująco na 2070 parach (ratio, Wout).
-        // Maksimum obu wartości - patrz komentarz przy STREAM_AGSE.
-        if (source.isDeclaration()) {
-          required = std::max(
-              required, floorScaled(std::int64_t{1} + q.startupLatency, q.rInterval, source.rInterval) + kDeclarationPrefetch);
-        }
+        // ratio = Delta_out/Delta_src. Rekord n czyta c_{ceil(n*ratio)}, a w chwili jego emisji źródło ma
+        // floor((n+1+Wout)*ratio) - Wsrc rekordów. Potrzebna pojemność to maksimum różnicy, z fazy całkowitej:
+        //   max_n [ floor((n+1+Wout)*ratio) - ceil(n*ratio) ] - Wsrc = floor((1+Wout)*ratio) - Wsrc.
+        // Dla deklaracji (Wsrc=0) potwierdzono to wyczerpująco na 2070 parach (ratio, Wout) (K24/P1); dochodzi
+        // wyprzedzenie czoła, ten sam człon co w STREAM_ADD i STREAM_AGSE. Do 0.1.18 źródło niebędące
+        // deklaracją dostawało ceil(Wout*ratio) - Wsrc, czyli bez rekordów z bieżącego slotu konsumenta:
+        // `m-1/10` nad strumieniem w pamięci co 1/20 kończyło serwer odczytem spoza pierścienia (#752).
+        __int128 required =
+            floorScaled(std::int64_t{1} + q.startupLatency, q.rInterval, source.rInterval) - source.startupLatency;
+        if (source.isDeclaration()) required += kDeclarationPrefetch;
         if (!raiseCapacity(arg1, q.id, required, 1)) return std::unexpected(rangeError);
       } break;
       default:

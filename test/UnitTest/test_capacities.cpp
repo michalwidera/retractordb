@@ -39,17 +39,18 @@ std::string declareSource(const std::string &id, int width, const ratio &delta) 
   return rql + " STREAM " + id + ", " + ratioText(delta) + " FILE '" + id + ".txt'\n";
 }
 
+constexpr int kDeclarationPrefetch = 2;
+
 // W chwili emisji rekordu n konsumenta źródło ma na czole
-// floor((n+1+Wout)*ratio) rekordów z modelu czasu. Potrzebny jest rekord
+// floor((n+1+Wout)*ratio) - Wsrc rekordów z modelu czasu. Potrzebny jest rekord
 // ceil(n*ratio), a deklaracja ma jeszcze dwa rekordy prefetchu realizacyjnego.
 // Reszty n*ratio powtarzają się po mianowniku zredukowanego ilorazu.
-int eventCapacity(const ratio &intervalRatio, int outputTail) {
-  constexpr int declarationPrefetch = 2;
-  int required                      = 1;
+int eventCapacity(const ratio &intervalRatio, int outputTail, int sourceTail, int prefetch) {
+  int required = 1;
   for (int n = 0; n < intervalRatio.denominator(); ++n) {
-    const int sourceCount = floorOf(ratio(n + 1 + outputTail) * intervalRatio);
+    const int sourceCount = floorOf(ratio(n + 1 + outputTail) * intervalRatio) - sourceTail;
     const int sourceIndex = ceilOf(ratio(n) * intervalRatio);
-    required              = std::max(required, sourceCount - sourceIndex + declarationPrefetch);
+    required              = std::max(required, sourceCount - sourceIndex + prefetch);
   }
   return required;
 }
@@ -171,9 +172,66 @@ TEST(capacities, subtract_declared_matches_event_table) {
     const auto &result = instance.getQuery("result");
     EXPECT_EQ(result.rInterval, targetDelta) << rql;
     EXPECT_EQ(result.startupLatency, testCase.expectedTail) << rql;
-    EXPECT_EQ(eventCapacity(testCase.intervalRatio, testCase.expectedTail), testCase.expectedCapacity) << rql;
+    EXPECT_EQ(eventCapacity(testCase.intervalRatio, testCase.expectedTail, 0, kDeclarationPrefetch), testCase.expectedCapacity)
+        << rql;
     EXPECT_EQ(instance.maxCapacity.at("src"), testCase.expectedCapacity) << rql;
   }
+}
+
+// Źródłem jest strumień, a nie deklaracja (#752): bez prefetchu, za to z własnym ogonem. Do 0.1.18 wychodziło
+// tu ceil(Wout*ratio) - Wsrc, czyli przy zerowym ogonie zawsze 1, i `-` czytało rekord spoza pierścienia.
+TEST(capacities, subtract_over_a_query_matches_event_table) {
+  // covers: compiler.compiler.8~1
+  struct queryCase {
+    std::string from;
+    ratio sourceDelta;
+    int sourceTail;
+    ratio intervalRatio;
+    int expectedCapacity;
+  };
+  const std::vector<queryCase> cases{
+      {.from = "src", .sourceDelta = ratio(1, 100), .sourceTail = 0, .intervalRatio = ratio(1), .expectedCapacity = 1},
+      {.from = "src", .sourceDelta = ratio(1, 100), .sourceTail = 0, .intervalRatio = ratio(3, 2), .expectedCapacity = 1},
+      {.from = "src", .sourceDelta = ratio(1, 100), .sourceTail = 0, .intervalRatio = ratio(2), .expectedCapacity = 2},
+      {.from = "src", .sourceDelta = ratio(1, 100), .sourceTail = 0, .intervalRatio = ratio(20, 7), .expectedCapacity = 2},
+      {.from = "src", .sourceDelta = ratio(1, 100), .sourceTail = 0, .intervalRatio = ratio(10), .expectedCapacity = 10},
+      {.from = "src#src", .sourceDelta = ratio(1, 200), .sourceTail = 1, .intervalRatio = ratio(1), .expectedCapacity = 1},
+      {.from = "src#src", .sourceDelta = ratio(1, 200), .sourceTail = 1, .intervalRatio = ratio(5, 2), .expectedCapacity = 1},
+      {.from = "src#src", .sourceDelta = ratio(1, 200), .sourceTail = 1, .intervalRatio = ratio(4), .expectedCapacity = 3},
+      {.from = "src#other", .sourceDelta = ratio(3, 500), .sourceTail = 2, .intervalRatio = ratio(10), .expectedCapacity = 8},
+      {.from = "src+other", .sourceDelta = ratio(1, 100), .sourceTail = 1, .intervalRatio = ratio(7, 3), .expectedCapacity = 3},
+  };
+  for (const auto &testCase : cases) {
+    const std::string rql = declareSource("src", 1, ratio(1, 100)) + declareSource("other", 1, ratio(3, 200)) +
+                            "SELECT * STREAM mid FROM " + testCase.from + " VOLATILE\nSELECT * STREAM result FROM mid-" +
+                            ratioText(testCase.sourceDelta * testCase.intervalRatio) + "\n";
+    SCOPED_TRACE(rql);
+    qTree plan;
+    ASSERT_EQ(std::get<0>(parserRQLString(plan, rql)), "OK");
+    ASSERT_EQ(compiler(plan).compile(), "OK");
+    ASSERT_EQ(plan.getQuery("mid").rInterval, testCase.sourceDelta);
+    EXPECT_EQ(plan.getQuery("mid").startupLatency, testCase.sourceTail);
+    const int outputTail = plan.getQuery("result").startupLatency;
+    EXPECT_EQ(eventCapacity(testCase.intervalRatio, outputTail, testCase.sourceTail, 0), testCase.expectedCapacity);
+    EXPECT_EQ(plan.maxCapacity.at("mid"), testCase.expectedCapacity);
+    EXPECT_EQ(plan.getQuery("mid").policy.second, static_cast<std::size_t>(testCase.expectedCapacity));
+  }
+}
+
+// Ta sama liczba rozstrzyga o retencji na dysku: `mid-1/10` potrzebuje 10 rekordów, a po rotacji zostają 3.
+TEST(capacities, subtract_over_too_short_disk_retention_is_refused) {
+  // covers: compiler.compiler.8~1
+  const auto compile = [](const std::string &retention) {
+    qTree plan;
+    EXPECT_EQ(
+        std::get<0>(parserRQLString(plan, declareSource("src", 1, ratio(1, 100)) + "SELECT * STREAM mid FROM src RETENTION " +
+                                              retention + "\nSELECT * STREAM result FROM mid-1/10\n")),
+        "OK");
+    return compiler(plan).compile();
+  };
+  EXPECT_EQ(compile("2 2"),
+            "Stream 'mid' keeps only 3 record(s) on disk under RETENTION 2 2, but the plan reads 10 record(s) back from it");
+  EXPECT_EQ(compile("9 2"), "OK");
 }
 
 TEST(capacities, add_declared_matches_event_table) {
