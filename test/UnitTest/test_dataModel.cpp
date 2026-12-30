@@ -12,6 +12,8 @@
 #include <iterator>
 #include <list>
 #include <locale>
+#include <map>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -30,6 +32,7 @@
 #include "rdb/storage.hpp"
 #include "rdbResult.hpp"
 #include "retractor/lib/compiler.hpp"
+#include "retractor/lib/CRSMath.hpp"
 #include "retractor/lib/dataModel.hpp"
 #include "retractor/lib/executorsmState.hpp"
 #include "retractor/lib/planSource.hpp"
@@ -1436,7 +1439,7 @@ TEST_F(DataModelSlotContract, reads_by_offset_and_forward_index_fall_back_to_nul
 // Strumien dolaczony w slocie T = 4 przy ogonie 0 dostaje indeks pierwszego rekordu
 // n = T/Delta - 1 = 3 i emituje w tym samym slocie rekord zrodla o indeksie 3.
 TEST_F(DataModelSlotContract, adhoc_stream_starts_at_the_index_of_its_first_due_slot) {
-  // covers: datamodel.data-model.3~1, datamodel.data-model.6~1
+  // covers: datamodel.data-model.3~1, datamodel.data-model.6~2
   ASSERT_RDB_OK(model->processZeroStep());
   for (int slot = 1; slot <= 3; ++slot)
     ASSERT_RDB_OK(model->processRows(due({"src", "a"}), slot));
@@ -1478,6 +1481,174 @@ TEST_F(DataModelSlotContract, exhaustedInputStream_names_the_source_after_its_la
   EXPECT_EQ(sourceValue(), std::optional<rdb::descFldVT>(50));
   ASSERT_RDB_OK(model->processRows(due({"src"}), 5));
   EXPECT_EQ(model->exhaustedInputStream(), "src");
+}
+
+// ============================================================
+// Przeplot dolaczony ad hoc (#753): skladowe zaczynaja sie w roznych chwilach
+// ============================================================
+
+// Zapytanie dolaczone w chwili T daje rekordy od wlasnego indeksu n0. Od niego w gore musza byc te same co w planie,
+// ktory mial to zapytanie od poczatku - to jest odniesienie testow ponizej, policzone inna droga startu.
+class DataModelAdHocHash : public ::testing::Test {
+ protected:
+  using TimePoint = CRationalStreamMath::TimePoint;
+
+  struct Session {
+    qTree plan;
+    rdb::MemoryStore store;
+    std::unique_ptr<compiler> live;
+    std::unique_ptr<dataModel> model;
+    std::unique_ptr<CRationalStreamMath::TimeLine> axis;
+    TimePoint now{0};
+  };
+
+  std::filesystem::path dir = std::filesystem::temp_directory_path() / "ut_datamodel_adhoc_hash";
+  int sessions{0};
+
+  void SetUp() override {
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    for (const auto &[name, first] :
+         {std::pair{"fast", 1}, std::pair{"twin", 1001}, std::pair{"odd", 2001}, std::pair{"slow", 3001}}) {
+      std::ofstream file(dir / name);
+      for (int row = 0; row < 200; ++row)
+        file << first + row << '\n';
+    }
+  }
+
+  void TearDown() override {
+    pProc = nullptr;
+    std::filesystem::remove_all(dir);
+  }
+
+  [[nodiscard]] static std::string select(const std::string &from) {
+    return "SELECT * STREAM q FROM " + from + " RETENTION 100 STORAGE MEMORY";
+  }
+
+  // Zrodla co 1, 1, 3/2 i 3 s. `keep` czyta tylko biezacy rekord, wiec historia zrodel ma na starcie najmniejsza dlugosc.
+  void start(Session &session, const std::string &query = "") {
+    // Osobny katalog magazynu: pliki .desc jednej sesji opisywalyby strumienie nastepnej.
+    const auto storage = dir / std::format("session{}", ++sessions);
+    std::filesystem::create_directories(storage);
+    std::string text = "STORAGE '" + storage.string() + "'\nSUBSTRAT 'memory'\n";
+    for (const auto &[name, interval] :
+         {std::pair{"fast", "1"}, std::pair{"twin", "1"}, std::pair{"odd", "3/2"}, std::pair{"slow", "3"}})
+      text += std::string("DECLARE v INTEGER STREAM ") + name + ", " + interval + " TEXTFILE '" + (dir / name).string() + "'\n";
+    text += "SELECT * STREAM keep FROM fast STORAGE MEMORY\n" + query + "\n";
+    ASSERT_EQ(parsePlanText(session.plan, text).status, "OK") << text;
+    session.live = std::make_unique<compiler>(session.plan);
+    ASSERT_EQ(session.live->compile(), "OK");
+    session.model = rdbtest::ok(dataModel::create(session.plan, &session.store));
+    pProc         = session.model.get();
+    session.axis  = std::make_unique<CRationalStreamMath::TimeLine>(rdbtest::ok(session.plan.getAvailableTimeIntervals()));
+    ASSERT_RDB_OK(session.model->processZeroStep());
+  }
+
+  // Ta sama kolejnosc co w executorsm::getAdHoc(): kompilacja kopii, import, kompilacja zywego planu, model, os czasu.
+  static void attach(Session &session, const std::string &from) {
+    qTree copy = session.plan;
+    // Strumienie posrednie w pamieci, jak w planie: model usunal z niego dyrektywy, a fsync zamykanych plikow
+    // zajmowal wiekszosc czasu testu. importFrom() dyrektyw nie przenosi.
+    ASSERT_EQ(std::get<0>(parserRQLString(copy, "SUBSTRAT 'memory'")), "OK");
+    ASSERT_EQ(std::get<0>(parserRQLString(copy, select(from))), "OK");
+    ASSERT_EQ(compiler(copy).compile(), "OK");
+    const auto added = session.live->importFrom(copy);
+    ASSERT_EQ(session.live->compile(), "OK");
+    session.model->syncDeclaredCapacities();
+    ASSERT_EQ(session.model->addQueriesToModel(added), "");
+    ASSERT_RDB_OK(session.axis->updateTimeIntervals(rdbtest::ok(session.plan.getAvailableTimeIntervals())));
+  }
+
+  // Sloty osi do chwili `until` wlacznie.
+  static void runUntil(Session &session, const TimePoint &until) {
+    while (session.now < until) {
+      session.now = rdbtest::ok(session.axis->getNextTimeSlot());
+      std::vector<char> due;
+      for (const auto &q : session.plan)
+        due.push_back(session.axis->isThisDeltaAwaitCurrentTimeSlot(q.rInterval) ? 1 : 0);
+      ASSERT_RDB_OK(session.model->processRows(due, session.now));
+    }
+  }
+
+  // Rekordy q po indeksie logicznym; NULL to brak wartosci.
+  static std::map<int, std::optional<rdb::descFldVT>> records(Session &session) {
+    std::map<int, std::optional<rdb::descFldVT>> byIndex;
+    auto &runtime    = *session.model->qSet.at("q");
+    const auto count = static_cast<int>(runtime.outputPayload->getRecordsCount());
+    for (int k = 0; k < count; ++k) {
+      EXPECT_EQ(rdbtest::ok(runtime.outputPayload->revRead(count - 1 - k)), rdb::ReadStatus::Ok);
+      byIndex[*runtime.logicalIndexBase + k] = runtime.outputPayload->getPayload()->getItemVT(0);
+    }
+    return byIndex;
+  }
+};
+
+// Skladowe w obu kolejnosciach i w kazdej fazie dolaczenia (wspolny okres zrodel to 3 s). Do #753 czesc tych zapytan
+// konczyla proces na strumieniu bez bazy, a czesc wpisywala NULL sprzed poczatku skladowej.
+TEST_F(DataModelAdHocHash, every_record_equals_the_one_of_a_plan_that_had_the_query_from_the_start) {
+  // covers: datamodel.data-model.6~2
+  constexpr int kEnd = 24;
+  for (const std::string from :
+       {"(fast>1)#twin", "twin#(fast>1)", "((fast>1)#(twin>3))>1", "(odd>1)#fast", "(fast>1)#slow", "slow#(fast>3)",
+        "(slow>1)#fast", "((fast>1)#slow)#(odd>2)", "(fast@(1,3))#(slow@(1,3))", "((fast>2)+twin)#(twin+(fast>4))"}) {
+    Session planned;
+    start(planned, select(from));
+    runUntil(planned, kEnd);
+    if (HasFatalFailure()) return;
+    const auto expected = records(planned);
+
+    for (int attachedAt = 0; attachedAt <= 6; ++attachedAt) {
+      SCOPED_TRACE(std::format("{} dolaczone w chwili {}", from, attachedAt));
+      Session joined;
+      start(joined);
+      runUntil(joined, attachedAt);
+      attach(joined, from);
+      runUntil(joined, kEnd);
+      if (HasFatalFailure()) return;
+      const auto actual = records(joined);
+      ASSERT_FALSE(actual.empty());
+      EXPECT_EQ(actual.rbegin()->first, expected.rbegin()->first);
+      for (const auto &[index, value] : actual) {
+        ASSERT_TRUE(value.has_value()) << "NULL w rekordzie " << index;
+        ASSERT_EQ(value, expected.at(index)) << "rekord " << index;
+      }
+    }
+  }
+}
+
+// Poczatek nie jest pozniejszy, niz trzeba. Zapytania z pierwszej grupy dzialaly przed #753 i zaczynaja od tego samego
+// rekordu co wtedy; w drugiej rekord wczesniejszy potrzebowalby rekordu, ktorego skladowa juz nie wyda.
+TEST_F(DataModelAdHocHash, start_is_the_first_index_with_every_later_record_available) {
+  // covers: datamodel.data-model.6~2
+  struct Case {
+    std::string from;
+    int attachedAt;
+    int first;
+  };
+  for (const auto &[from, attachedAt, first] :
+       {Case{"twin#(fast>1)", 3, 7}, Case{"fast#(odd>1)", 3, 6}, Case{"fast#(slow>1)", 4, 6}, Case{"slow#(fast>3)", 3, 7},
+        Case{"(fast>1)#twin", 3, 8}, Case{"(fast>1)#slow", 4, 7}, Case{"(slow>1)#fast", 3, 8}}) {
+    SCOPED_TRACE(std::format("{} dolaczone w chwili {}", from, attachedAt));
+    Session session;
+    start(session);
+    runUntil(session, attachedAt);
+    attach(session, from);
+    runUntil(session, 12);
+    if (HasFatalFailure()) return;
+    EXPECT_EQ(session.model->qSet.at("q")->logicalIndexBase, std::optional<int>(first));
+  }
+
+  // Wolniejsza skladowa, ktora ruszy dopiero po pierwszym rekordzie wyniku, nie wstrzymuje go: `slow>4` zaczyna w chwili
+  // 15, a rekord 13 przeplotu pochodzi z `fast` i powstaje w chwili (13 + 1 + 3) * 3/4.
+  Session session;
+  start(session);
+  runUntil(session, 1);
+  attach(session, "fast#(slow>4)");
+  runUntil(session, TimePoint(51, 4));
+  if (HasFatalFailure()) return;
+  EXPECT_EQ(session.model->qSet.at("q")->logicalIndexBase, std::optional<int>(13));
+  EXPECT_FALSE(session.model->qSet.at("STREAM_TIMEMOVE_4_slow")->logicalIndexBase.has_value());
+  EXPECT_EQ(session.model->getStreamCount("q"), 1U);
 }
 
 // Restore fixture: the null-test fixtures above delete and recreate str1/str2,

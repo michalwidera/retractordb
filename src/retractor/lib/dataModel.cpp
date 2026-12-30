@@ -65,6 +65,85 @@ std::string keptRecordsRefusal(const query &qry, const streamInstance &runtime) 
       qry.id, records);
 }
 
+// Liczba slotow interwalu, ktore minely do chwili now wlacznie. Iloczyny w __int128, jak w CRationalStreamMath::slotsAt().
+std::int64_t slotsElapsed(const boost::rational<std::int64_t> &now, const boost::rational<int> &interval) {
+  return static_cast<std::int64_t>((__int128{now.numerator()} * interval.denominator()) /
+                                   (__int128{now.denominator()} * interval.numerator()));
+}
+
+// Czy warunek zachodzi dla kazdego rekordu, od ktorego zalezy rekord logicalIndex zapytania:
+//   holds(zrodlo, indeks, readNow).
+// readNow == false dotyczy tylko `#`: rekord przeplotu pochodzi z jednej skladowej, a wywolanie podaje najblizszy
+// rekord drugiej, potrzebny ktoremus z nastepnych rekordow wyniku. Wszystkie odwzorowania sa niemalejace, wiec
+// najnizszy podany indeks zrodla ogranicza z dolu takze odczyty kazdego nastepnego rekordu.
+template <typename Condition>
+bool allInputs(qTree &plan, const query &qry, const int logicalIndex, Condition holds) {
+  if (qry.lProgram.empty()) return true;
+
+  const auto &operation = qry.lProgram.back();
+  const auto cmd        = operation.getCommandID();
+
+  bool available = false;
+  switch (cmd) {
+    case PUSH_STREAM:
+      available = holds(std::get<std::string>(operation.getVT()), logicalIndex, true);
+      break;
+    case STREAM_TIMEMOVE:
+      available = holds(programNameArg(qry, 0), logicalIndex - std::get<int>(operation.getVT()), true);
+      break;
+    case STREAM_DEHASH_MOD:
+      available = holds(programNameArg(qry, 0), Mod(programArg(qry, 1).getRI(), qry.rInterval, logicalIndex), true);
+      break;
+    case STREAM_DEHASH_DIV:
+      available = holds(programNameArg(qry, 0), Div(qry.rInterval, programArg(qry, 1).getRI(), logicalIndex), true);
+      break;
+    case STREAM_SUM:
+    case STREAM_AVG:
+    case STREAM_MIN:
+    case STREAM_MAX:
+      available = holds(programNameArg(qry, 0), logicalIndex, true);
+      break;
+    case STREAM_SUBTRACT:
+      available = holds(programNameArg(qry, 0),
+                        Subtract(plan.getQuery(programNameArg(qry, 0)).rInterval, operation.getRI(), logicalIndex), true);
+      break;
+    case STREAM_ADD:
+      available =
+          holds(programNameArg(qry, 0), Add(qry.rInterval, plan.getQuery(programNameArg(qry, 0)).rInterval, logicalIndex),
+                true) &&
+          holds(programNameArg(qry, 1), Add(qry.rInterval, plan.getQuery(programNameArg(qry, 1)).rInterval, logicalIndex), true);
+      break;
+    case STREAM_AGSE: {
+      const auto &source        = programNameArg(qry, 0);
+      const auto [step, length] = std::get<std::pair<int, int>>(operation.getVT());
+      const int sourceWidth     = plan.getQuery(source).descriptorStorage().flatElementCount();
+      const int lengthAbs       = length < 0 ? -length : length;
+      // Pozycja splaszczona w int64 - patrz floorDiv. Iloraz jest indeksem rekordu zrodla i zostaje
+      // w int64: dla step > F rosnie szybciej niz logicalIndex i moze wyjsc poza int (#636).
+      const std::int64_t newestPosition = static_cast<std::int64_t>(logicalIndex) * step;
+      const std::int64_t firstRecord    = floorDiv(newestPosition - (lengthAbs - 1), sourceWidth);
+      const std::int64_t lastRecord     = floorDiv(newestPosition, sourceWidth);
+      available                         = holds(source, firstRecord, true) && holds(source, lastRecord, true);
+    } break;
+    case STREAM_HASH: {
+      int forwardIndex      = 0;
+      const auto &first     = programNameArg(qry, 0);
+      const auto &second    = programNameArg(qry, 1);
+      const bool takeSecond = Hash(plan.getQuery(first).rInterval, plan.getQuery(second).rInterval, logicalIndex, forwardIndex);
+      // Sposrod logicalIndex poprzednich rekordow przeplotu forwardIndex pochodzi z wybranej skladowej, a reszta z drugiej.
+      available = holds(takeSecond ? second : first, forwardIndex, true) &&
+                  holds(takeSecond ? first : second, logicalIndex - forwardIndex, false);
+    } break;
+    default:
+      rdb::fatal(fmt::format("dataModel::allInputs: undefined command_id {}", static_cast<int>(cmd)));
+  }
+
+  if (!available) return false;
+  return std::ranges::all_of(qry.windowGroups, [&](const auto &group) {
+    return holds(group.source, logicalIndex - group.width + 1, true) && holds(group.source, logicalIndex, true);
+  });
+}
+
 }  // namespace
 
 // ctest -R '^ut-dataModel' -V
@@ -262,73 +341,52 @@ bool dataModel::forwardRecordAvailable(const std::string &instance, const std::i
   return reverseIndex >= 0 && std::cmp_less(reverseIndex, output.historySize());
 }
 
-bool dataModel::queryInputsAvailable(const query &qry, const int logicalIndex) {
-  if (qry.lProgram.empty()) return true;
+bool dataModel::recordsWillFollow(const std::string &instance, const std::int64_t firstIndex,
+                                  const boost::rational<std::int64_t> &now) {
+  // Jedno przejscie planu od konca z najnizszym potrzebnym indeksem kazdego strumienia: konsument stoi w planie za
+  // producentem, wiec gdy petla dochodzi do wezla, zna juz potrzeby wszystkich jego konsumentow. Rekurencja po
+  // zrodlach liczylaby wspolne podwyrazenia i lancuchy `@` wykladniczo wiele razy.
+  std::map<std::string, std::int64_t> needed{{instance, firstIndex}};
+  for (std::size_t position = coreInstance_.size(); position-- > 0;) {
+    const query &producer = coreInstance_.at(position);
+    const auto found      = needed.find(producer.id);
+    if (found == needed.end()) continue;
+    const std::int64_t index = found->second;
+    const auto &runtime      = handleAt(position, producer);
 
-  const auto &operation = qry.lProgram.back();
-  const auto cmd        = operation.getCommandID();
+    if (const auto &logicalBase = runtime.logicalIndexBase; logicalBase.has_value()) {
+      // Strumien juz dziala: brakuje rekordow sprzed jego poczatku i tych, ktorych historia deklaracji nie ma -
+      // powiekszenie historii przy dolaczeniu (syncDeclaredCapacities) nie przywraca starszych rekordow.
+      const auto &output = *runtime.outputPayload;
+      const auto dropped = output.isDeclared() ? static_cast<std::int64_t>(output.getRecordsCount()) -
+                                                     static_cast<std::int64_t>(output.historySize())
+                                               : 0;
+      if (index < *logicalBase + dropped) return false;
+      continue;
+    }
 
-  bool available = false;
-  switch (cmd) {
-    case PUSH_STREAM:
-      available = forwardRecordAvailable(std::get<std::string>(operation.getVT()), logicalIndex);
-      break;
-    case STREAM_TIMEMOVE:
-      available = forwardRecordAvailable(programNameArg(qry, 0), logicalIndex - std::get<int>(operation.getVT()));
-      break;
-    case STREAM_DEHASH_MOD:
-      available = forwardRecordAvailable(programNameArg(qry, 0), Mod(programArg(qry, 1).getRI(), qry.rInterval, logicalIndex));
-      break;
-    case STREAM_DEHASH_DIV:
-      available = forwardRecordAvailable(programNameArg(qry, 0), Div(qry.rInterval, programArg(qry, 1).getRI(), logicalIndex));
-      break;
-    case STREAM_SUM:
-    case STREAM_AVG:
-    case STREAM_MIN:
-    case STREAM_MAX:
-      available = forwardRecordAvailable(programNameArg(qry, 0), logicalIndex);
-      break;
-    case STREAM_SUBTRACT:
-      available = forwardRecordAvailable(
-          programNameArg(qry, 0),
-          Subtract(coreInstance_.getQuery(programNameArg(qry, 0)).rInterval, operation.getRI(), logicalIndex));
-      break;
-    case STREAM_ADD:
-      available =
-          forwardRecordAvailable(programNameArg(qry, 0),
-                                 Add(qry.rInterval, coreInstance_.getQuery(programNameArg(qry, 0)).rInterval, logicalIndex)) &&
-          forwardRecordAvailable(programNameArg(qry, 1),
-                                 Add(qry.rInterval, coreInstance_.getQuery(programNameArg(qry, 1)).rInterval, logicalIndex));
-      break;
-    case STREAM_AGSE: {
-      const auto &source        = programNameArg(qry, 0);
-      const auto [step, length] = std::get<std::pair<int, int>>(operation.getVT());
-      const int sourceWidth     = coreInstance_.getQuery(source).descriptorStorage().flatElementCount();
-      const int lengthAbs       = length < 0 ? -length : length;
-      // Pozycja splaszczona w int64 - patrz floorDiv. Iloraz jest indeksem rekordu zrodla i zostaje
-      // w int64: dla step > F rosnie szybciej niz logicalIndex i moze wyjsc poza int (#636).
-      const std::int64_t newestPosition = static_cast<std::int64_t>(logicalIndex) * step;
-      const std::int64_t firstRecord    = floorDiv(newestPosition - (lengthAbs - 1), sourceWidth);
-      const std::int64_t lastRecord     = floorDiv(newestPosition, sourceWidth);
-      available = forwardRecordAvailable(source, firstRecord) && forwardRecordAvailable(source, lastRecord);
-    } break;
-    case STREAM_HASH: {
-      int forwardIndex   = 0;
-      const auto &first  = programNameArg(qry, 0);
-      const auto &second = programNameArg(qry, 1);
-      const bool takeSecond =
-          Hash(coreInstance_.getQuery(first).rInterval, coreInstance_.getQuery(second).rInterval, logicalIndex, forwardIndex);
-      available = forwardRecordAvailable(takeSecond ? second : first, forwardIndex);
-    } break;
-    default:
-      rdb::fatal(fmt::format("dataModel::queryInputsAvailable: undefined command_id {}", static_cast<int>(cmd)));
+    // Strumien jeszcze nie ruszyl. Rekord n powstaje w slocie n + 1 + ogon, wiec rekord, ktorego slot juz minal,
+    // nie powstanie. Indeks ponad INT_MAX lezy za horyzontem osi (TimeLine).
+    if (index > std::numeric_limits<int>::max()) return false;
+    if (index + 1 + producer.startupLatency <= slotsElapsed(now, producer.rInterval)) return false;
+    if (producer.isDeclaration()) continue;
+    if (index < producer.logicalOrigin) return false;
+    allInputs(coreInstance_, producer, static_cast<int>(index),
+              [&needed](const std::string &source, const std::int64_t sourceIndex, bool) {
+                const auto [entry, added] = needed.try_emplace(source, sourceIndex);
+                if (!added) entry->second = std::min(entry->second, sourceIndex);
+                return true;
+              });
   }
+  return true;
+}
 
-  if (!available) return false;
-  return std::ranges::all_of(qry.windowGroups, [&](const auto &group) {
-    return forwardRecordAvailable(group.source, logicalIndex - group.width + 1) &&
-           forwardRecordAvailable(group.source, logicalIndex);
-  });
+bool dataModel::queryInputsAvailable(const query &qry, const int logicalIndex, const boost::rational<std::int64_t> &now) {
+  return allInputs(coreInstance_, qry, logicalIndex,
+                   [this, &now](const std::string &source, const std::int64_t forwardIndex, const bool readNow) {
+                     return readNow ? forwardRecordAvailable(source, forwardIndex)
+                                    : recordsWillFollow(source, forwardIndex, now);
+                   });
 }
 
 rdb::Result<> dataModel::advanceDeclaration(const query &qry, rdb::storage &output) {
@@ -470,7 +528,7 @@ rdb::Result<> dataModel::processRows(std::span<const char> dueMask, const boost:
                  "dataModel::processRows: current slot {} is not aligned with interval {} for '{}'", currentTimeSlot,
                  q.rInterval, q.id);
       const int firstLogicalIndex = static_cast<int>(*slotNumber - 1 - q.startupLatency);
-      if (firstLogicalIndex < q.logicalOrigin || !queryInputsAvailable(q, firstLogicalIndex)) continue;
+      if (firstLogicalIndex < q.logicalOrigin || !queryInputsAvailable(q, firstLogicalIndex, currentTimeSlot)) continue;
 
       runtime.logicalIndexBase = firstLogicalIndex;
       // Bieżąca oś przeszła już origin i ogon. Ustawienie licznika na granicy
