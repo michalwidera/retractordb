@@ -829,6 +829,77 @@ TEST(xrdb, null_index_size_follows_the_retained_records) {
   std::filesystem::remove_all(root);
 }
 
+// #742: granica musi zgadzac sie z tym, co read() naprawde odda - rekord z niej jest, a poprzedni juz nie.
+TEST(xrdb, first_retained_is_the_oldest_readable_record) {
+  // covers: storage.storage.16~1
+  constexpr std::size_t written = 40;
+  constexpr int ring            = 8;
+  const auto root               = std::filesystem::temp_directory_path() / "test_rdb_first_retained";
+  // RETENTION 10 2: po rotacji zostaje pelny segment i niepelny, wiec granica skacze co 10 rekordow.
+  const auto segmented = [](const std::size_t count) { return count <= 20 ? 0 : (((count - 1) / 10) - 1) * 10; };
+  const auto ringed    = [](const std::size_t count) { return count - std::min<std::size_t>(count, ring); };
+  const auto unlimited = [](const std::size_t) { return std::size_t{0}; };
+  const auto disk      = rdb::Descriptor("retention", 2, 10, rdb::RETENTION);
+
+  struct Scenario {
+    std::string type;
+    rdb::Descriptor policy;
+    std::function<std::size_t(std::size_t)> oldest;
+  };
+  for (const auto &[type, policy, oldest] :
+       {Scenario{.type = "DEFAULT", .policy = disk, .oldest = segmented},
+        Scenario{.type = "DIRECT", .policy = disk, .oldest = segmented},
+        Scenario{.type = "MEMORY", .policy = rdb::Descriptor("retention-mem", ring, 1, rdb::RETMEMORY), .oldest = ringed},
+        Scenario{.type = "DEFAULT", .policy = rdb::Descriptor(), .oldest = unlimited}}) {
+    SCOPED_TRACE(type);
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    const auto descriptor = rdb::Descriptor("a", 4, 1, rdb::INTEGER) + rdb::Descriptor(type, 0, 0, rdb::TYPE) + policy;
+
+    const auto expectOldest = [&](rdb::storage &stream, const std::size_t count) {
+      ASSERT_EQ(stream.getRecordsCount(), count);
+      ASSERT_EQ(stream.firstRetained(), oldest(count)) << count;
+      if (count == 0) return;
+      ASSERT_EQ(rdbtest::ok(stream.read(stream.firstRetained())), rdb::ReadStatus::Ok) << count;
+      ASSERT_EQ(std::any_cast<int>(*stream.getPayload()->getItem(0)), static_cast<int>(oldest(count))) << count;
+    };
+    {
+      auto owner           = rdbtest::ok(rdb::storage::create("kept", "kept", root.string(), type));
+      rdb::storage &stream = *owner;
+      ASSERT_RDB_OK(stream.attachDescriptor(&descriptor));
+      expectOldest(stream, 0);
+      for (std::size_t record = 0; record < written; ++record) {
+        stream.getPayload()->setItem(0, static_cast<int>(record));
+        ASSERT_EQ(rdbtest::ok(stream.write()), rdb::WriteStatus::Ok);
+        expectOldest(stream, record + 1);
+        // Pierscien MEMORY oddalby tu cudzy rekord, a nie blad, dlatego sprawdzany jest tylko dysk.
+        if (type != "MEMORY" && stream.firstRetained() > 0)
+          EXPECT_RDB_ERROR(stream.read(stream.firstRetained() - 1), rdb::Errc::IO);
+      }
+    }
+    if (type != "MEMORY") {
+      auto reopened = rdbtest::ok(rdb::storage::create("kept", "kept", root.string(), type));
+      ASSERT_RDB_OK(reopened->attachDescriptor());
+      expectOldest(*reopened, written);
+    }
+  }
+
+  std::ofstream(root / "input.txt") << "1 2 3";
+  const auto source = rdb::Descriptor("a", 4, 1, rdb::INTEGER) + rdb::Descriptor((root / "input.txt").string(), 0, 0, rdb::REF);
+  auto declared     = rdbtest::ok(rdb::storage::create("source", "unused", root.string(), "TEXTSOURCE", true));
+  ASSERT_RDB_OK(declared->attachDescriptor(&source));
+  declared->setCapacity(2);
+  for (std::size_t count = 1; count <= 3; ++count) {
+    declared->bufferState = rdb::sourceState::flux;
+    ASSERT_EQ(rdbtest::ok(declared->revRead(0)), rdb::ReadStatus::Ok);
+    declared->fire();
+    ASSERT_EQ(declared->getRecordsCount(), count);
+    EXPECT_EQ(declared->firstRetained(), count == 3 ? 1U : 0U);
+  }
+  declared.reset();
+  std::filesystem::remove_all(root);
+}
+
 TEST(xrdb, storage_no_rotation_when_counts_match) {
   const std::string qryID2    = "ut-no-rotation";
   const std::string dataFile2 = "ut-no-rotation.bin";

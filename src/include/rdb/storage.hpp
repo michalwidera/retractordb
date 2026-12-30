@@ -95,7 +95,10 @@ enum class WriteStatus : std::uint8_t {
 ///   nie ma na dysku, odrzucać zapis tak samo, ale bez ostrzeżenia,
 /// - [storage.storage.15~1] przez openArchive() otwierać pliki rotacji `<nazwa>.old<N>` razem z ich indeksem i cieniami, na podstawie
 ///   istniejącego deskryptora, wyłącznie do odczytu: nie tworzyć, nie zmieniać ani nie usuwać żadnego pliku, a write() i purge()
-///   odrzucać z Errc::Config; brak danych archiwum kończy otwarcie błędem.
+///   odrzucać z Errc::Config; brak danych archiwum kończy otwarcie błędem,
+/// - [storage.storage.16~1] podawać przez firstRetained() indeks najstarszego rekordu, który da się jeszcze odczytać: dla źródła
+///   deklarowanego z bufora historii, dla pozostałych magazynów z FileInterface::firstRetained(); getRecordsCount() i indeksy
+///   rekordów pozostają liczone od początku strumienia.
 ///
 /// @note Klasa sama nie implementuje fizycznego formatu magazynu; deleguje operacje I/O do accessor_.
 /// @note Semantyka nullfill i gap dotyczy tylko ścieżki zapisu z włączonym mechanizmem gap detection (configureGapDetection()).
@@ -252,6 +255,8 @@ class storage {
 
   void releaseOnHold();
   [[nodiscard]] size_t getRecordsCount() const;
+  /// @brief Indeks najstarszego rekordu do odczytania; równy getRecordsCount(), gdy nie ma żadnego.
+  [[nodiscard]] size_t firstRetained() const;
   [[nodiscard]] bool descriptorFileExist() const;
 
   /// @brief Rekord historii źródła deklarowanego (0 = najnowszy) bez mutacji bieżącego payloadu.

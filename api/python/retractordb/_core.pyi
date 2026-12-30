@@ -172,7 +172,16 @@ class Storage:
     @property
     def descriptor(self) -> Descriptor: ...
     @property
-    def record_count(self) -> int: ...
+    def record_count(self) -> int:
+        """Records written to the stream, retained or not."""
+    @property
+    def retained_from(self) -> int:
+        """Index of the oldest record still readable: 0 unless RETENTION removed older segments.
+
+        Iterating the storage starts from record 0, so read a stream with removed segments
+        by index, from ``retained_from`` to ``record_count``. ``read()`` of an older record
+        raises IOError.
+        """
     @property
     def is_declared(self) -> bool:
         """True for BINFILE, TEXTFILE and DEVICE sources, which cannot be read directly."""
@@ -283,9 +292,11 @@ class Engine:
     def retained_from(self, stream: str) -> int:
         """Index of the oldest record still readable.
 
-        0 for a stream on disk; higher for a declared source (its history ring) or a
-        VOLATILE stream (a MEMORY ring the size the compiler asked for). Asking for an
-        older record raises IndexError instead of returning someone else's record.
+        0 for a stream on disk that keeps everything. ``RETENTION n s`` removes whole
+        segments, so there it moves n records at a time. A declared source (its history
+        ring) and a VOLATILE stream (a MEMORY ring the size the compiler asked for) keep
+        only a tail. Asking for an older record raises IndexError instead of returning
+        someone else's record.
         """
     def record(self, stream: str, index: int) -> Record:
         """Oldest first; a negative index counts from the end. Always a copy."""

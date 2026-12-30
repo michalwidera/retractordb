@@ -271,6 +271,11 @@ void storage::releaseOnHold() { isHold_ = false; }
 
 size_t storage::getRecordsCount() const { return recordsCount_; }
 
+size_t storage::firstRetained() const {
+  if (isDeclared()) return recordsCount_ - buffer_.size();
+  return accessor_ == nullptr ? 0 : accessor_->firstRetained();
+}
+
 /// Cztery niezmienniki, ktorych zlamanie znaczy uzycie magazynu przed attachDescriptor().
 ///
 /// Errc::Logic, a nie Config: zadnego z nich nie da sie wywolac poprawna sekwencja wywolan,

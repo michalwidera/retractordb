@@ -78,7 +78,7 @@ namespace rdb::embed {
 /// - [engine.engine.23~1] po błędzie Result z wykonania slotu oznaczać plan jako failed i odmawiać kolejnych kroków z kategorią, kodem systemowym i przyczyną pierwszego błędu oraz numerem slotu, w którym plan się zatrzymał, aż do compile lub close, pozostawiając możliwość odczytu dostępnych wyników.
 /// - [engine.engine.24~1] udostępniać identyfikatory strumieni planu bez dyrektyw w kolejności wykonania, ich schematy, rozróżnienie deklaracji i wyników SELECT oraz liczniki zapisanych rekordów.
 /// - [engine.engine.25~1] zwracać z schema wskaźnik do deskryptora magazynu strumienia, ważny do close lub kolejnego compile.
-/// - [engine.engine.26~1] wyznaczać retainedFrom jako najstarszy nadal dostępny indeks postępujący, uwzględniając ograniczoną historię deklaracji i pojemność magazynów MEMORY.
+/// - [engine.engine.26~2] wyznaczać retainedFrom jako najstarszy nadal dostępny indeks postępujący, uwzględniając ograniczoną historię deklaracji, pojemność magazynów MEMORY i segmenty usunięte przez RETENTION na dysku.
 /// - [engine.engine.27~1] zwracać z record niezależną kopię rekordu wraz z informacją NULL, odrzucając indeksy spoza zakresu od retainedFrom do liczby zapisanych rekordów jako Errc::Config i nie zużywając kolejnego rekordu źródła podczas odczytu historii deklaracji.
 /// - [engine.engine.28~1] zwracać z project kopię wybranych elementów numerycznych jako wektor double w kolejności wierszy i wskazanych pól, odwzorowując NULL na NaN oraz odrzucając jako Errc::Config niepoprawne zakresy, indeksy pól i odczytane wartości nienumeryczne.
 /// - [engine.engine.29~1] odmawiać operacji wymagających planu, gdy planu nie ma, oraz operacji wskazujących nieznany strumień przez Errc::Config.
@@ -216,9 +216,9 @@ class Engine {
   /// Liczba rekordow strumienia zapisanych od startu planu.
   [[nodiscard]] Result<std::size_t> recordCount(const std::string &stream) const;
 
-  /// Indeks najstarszego rekordu, ktory da sie jeszcze odczytac. Zero dla strumienia na dysku; dla
-  /// deklaracji i strumieni VOLATILE (pierscien MEMORY) wiekszy, bo starsze rekordy juz nie
-  /// istnieja - trzymany jest tylko ogon o pojemnosci z kompilatora.
+  /// Indeks najstarszego rekordu, ktory da sie jeszcze odczytac. Zero dla strumienia na dysku bez
+  /// RETENTION; z RETENTION n s rosnie o n z kazdym usunietym segmentem. Dla deklaracji i strumieni
+  /// VOLATILE (pierscien MEMORY) trzymany jest tylko ogon o pojemnosci z kompilatora.
   [[nodiscard]] Result<std::size_t> retainedFrom(const std::string &stream) const;
 
   /// Rekord strumienia o indeksie POSTEPUJACYM (0 = najstarszy). KOPIA - nastepny slot nie ma jak

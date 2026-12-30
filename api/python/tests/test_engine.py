@@ -198,6 +198,38 @@ def test_record_access_follows_python_conventions(rdb, plan_dir: Path) -> None:
                 engine.record("src", 0)
 
 
+def test_disk_retention_moves_the_oldest_readable_record(rdb, tmp_path: Path) -> None:
+    source = write_source(tmp_path, range(50))
+    with rdb.Engine() as engine:
+        engine.compile(f"DECLARE a INTEGER STREAM src, 1 TEXTFILE '{source}'\n"
+                       "SELECT a STREAM dst FROM src RETENTION 10 2\n")
+        for count, oldest in [(20, 0), (21, 10), (30, 10), (31, 20), (40, 20)]:
+            engine.run(slots=count - engine.record_count("dst"))
+            assert (engine.record_count("dst"), engine.retained_from("dst")) == (count, oldest)
+            kept = list(range(oldest, count))
+            assert [(row.index, row[0]) for row in engine.rows("dst")] == [(value, value) for value in kept]
+            assert engine.record("dst", oldest)[0] == oldest
+            if oldest:
+                with pytest.raises(IndexError):
+                    engine.record("dst", oldest - 1)
+
+
+def test_numpy_readers_start_after_the_segments_retention_removed(rdb, tmp_path: Path) -> None:
+    pytest.importorskip("numpy")
+    source = write_source(tmp_path, range(50))
+    with rdb.Engine() as engine:
+        engine.compile(f"DECLARE a INTEGER STREAM src, 1 TEXTFILE '{source}'\n"
+                       "SELECT a STREAM dst FROM src RETENTION 10 2\n")
+        engine.run(slots=40)
+        assert engine.to_numpy("dst").ravel().tolist() == list(range(20, 40))
+        assert engine.to_numpy("dst", first=20, count=3).ravel().tolist() == [20, 21, 22]
+        with pytest.raises(IndexError, match="outside records 20..40"):
+            engine.to_numpy("dst", first=19)
+        windows = engine.window("dst", fields=["dst_0"], size=5).to_numpy()
+        assert windows.shape == (16, 5, 1)
+        assert windows[0].ravel().tolist() == [20, 21, 22, 23, 24]
+
+
 def test_recompile_replaces_the_plan(rdb, plan_dir: Path) -> None:
     other = write_source(plan_dir, [1, 2, 3], name="other.txt")
     with rdb.Engine(str(plan_dir / "storage")) as engine:

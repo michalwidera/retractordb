@@ -121,6 +121,33 @@ def test_rotation_archive_keeps_its_nulls_and_its_files(rdb, shadowed_storage: P
     assert {file.name: file.read_bytes() for file in shadowed_storage.iterdir()} == before
 
 
+def test_retained_from_is_the_first_record_the_segments_still_hold(rdb, plain_storage: Path, tmp_path: Path) -> None:
+    # covers: module.bound-storage.6~1
+    with open_plain(rdb, plain_storage) as storage:
+        assert storage.retained_from == 0
+
+    source = tmp_path / "source.txt"
+    source.write_text("".join(f"{value}\n" for value in range(50)))
+    with rdb.Engine() as engine:
+        engine.compile(f"DECLARE a INTEGER STREAM src, 1 TEXTFILE '{source}'\n"
+                       "SELECT a STREAM dst FROM src RETENTION 10 2\n")
+        engine.run(slots=35)
+        directory = engine.storage_dir
+        engine.close()
+        with rdb.Storage("dst", "dst", storage_param=directory) as storage:
+            assert (storage.record_count, storage.retained_from) == (35, 20)
+            kept = range(storage.retained_from, storage.record_count)
+            assert [storage[index][0] for index in kept] == list(range(20, 35))
+            with pytest.raises(rdb.IOError) as gone:
+                storage.read(19)
+            assert gone.value.errno == errno.ERANGE
+            # IndexError z __getitem__(0) skonczylby petle bez zadnego rekordu, jakby magazyn byl pusty.
+            with pytest.raises(rdb.IOError):
+                list(storage)
+    with pytest.raises(rdb.StorageError, match="closed"):
+        storage.retained_from
+
+
 def test_missing_storage_directory_raises(rdb, tmp_path: Path) -> None:
     with pytest.raises(rdb.NoSuchStream):
         rdb.Storage("plain_file", "plain_file", storage_param=str(tmp_path / "absent"))

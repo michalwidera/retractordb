@@ -340,8 +340,8 @@ class Engine(_core.Engine):
         """Records of ``stream`` from ``first``, oldest first. Each is an independent copy.
 
         ``first`` defaults to the oldest record still readable (``retained_from``): a
-        stream on disk keeps everything, a declared source or a VOLATILE stream only
-        a tail the size the compiler asked for.
+        stream on disk keeps everything, or its newest segments when it has RETENTION; a
+        declared source or a VOLATILE stream only a tail the size the compiler asked for.
         """
         total = self.record_count(stream)
         if first is None:

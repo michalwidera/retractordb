@@ -273,6 +273,40 @@ def test_retention_gap_is_refused_and_changes_nothing(engine, device) -> None:
     assert fresh.first_record == engine.retained_from("src")
 
 
+def test_segments_removed_by_disk_retention_are_a_retention_gap(rdb, tmp_path: Path, device) -> None:
+    from retractordb.torch import RetentionGap, StreamDataset
+
+    source = tmp_path / "numbers.txt"
+    source.write_text("".join(f"{value}\n" for value in range(50)))
+    with rdb.Engine() as engine:
+        engine.compile(f"DECLARE a INTEGER STREAM src, 1 TEXTFILE '{source}'\n"
+                       "SELECT a STREAM dst FROM src RETENTION 10 2\n")
+        engine.run(slots=5)
+        old = loader_for(engine, device, fields=["dst_0"], window=1)
+        held = stacked(old)
+        assert held.ravel().tolist() == [0, 1, 2, 3, 4]
+
+        engine.run(slots=35)
+        for _ in range(2):
+            with pytest.raises(RetentionGap, match=r"no longer keeps records 5\.\.19"):
+                old.refresh()
+            assert (old.first_record, old.record_count, old.transferred_bytes) == (0, 5, 5 * 4)
+            assert_same_bits(stacked(old), held)
+
+        fresh = loader_for(engine, device, fields=["dst_0"], window=1)
+        assert (fresh.first_record, fresh.window_count) == (20, 20)
+        assert stacked(fresh).ravel().tolist() == list(range(20, 40))
+        dataset = StreamDataset(engine, "dst", fields=["dst_0"], window=5)
+        assert len(dataset) == 16
+        assert next(iter(dataset)).ravel().tolist() == [20, 21, 22, 23, 24]
+
+        # Segment usuniety juz po odczycie nie jest luka: loader ma jego rekordy na urzadzeniu.
+        engine.run(slots=5)
+        assert engine.retained_from("dst") == 30
+        assert fresh.refresh() == 5
+        assert stacked(fresh).ravel().tolist() == list(range(20, 45))
+
+
 def recompile(engine, plan: str) -> None:
     engine.compile(plan, until_eof=False)
 

@@ -112,7 +112,8 @@ class StreamDataset(IterableDataset):  # type: ignore[misc]
 class RetentionGap(IndexError):
     """The stream dropped records before ``DeviceWindowLoader.refresh()`` read them.
 
-    A declared source and a VOLATILE stream keep only a tail (``Engine.retained_from``).
+    A declared source, a VOLATILE stream and a stream with RETENTION keep only a tail
+    (``Engine.retained_from``).
     Windows never span such a gap: the refused ``refresh()`` leaves the loader as it was,
     and a new loader starts from the oldest record the stream still holds.
     """

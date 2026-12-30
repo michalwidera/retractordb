@@ -407,19 +407,8 @@ Result<std::size_t> Engine::recordCount(const std::string &stream) const {
 }
 
 Result<std::size_t> Engine::retainedFrom(const std::string &stream) const {
-  RDB_TRY_ASSIGN(storage *const found, streamStorage(stream, "retainedFrom"));
-  storage &store          = *found;
-  const std::size_t count = store.getRecordsCount();
-  std::size_t retained    = count;
-  if (store.isDeclared()) {
-    retained = store.historySize();
-  } else if (const auto [type, retention] = store.descriptor.storagePolicy(); type == "MEMORY" && retention != 0) {
-    // Strumien MEMORY (VOLATILE) jest pierscieniem o rozmiarze wyznaczonym przez kompilator
-    // z potrzeb konsumentow - czesto 1. memoryFile::read(pozycja) liczy slot modulo ten
-    // rozmiar, wiec indeks spoza pierscienia oddalby cicho CUDZY rekord, nie blad.
-    retained = std::min(count, retention);
-  }
-  return count - retained;
+  RDB_TRY_ASSIGN(const storage *const store, streamStorage(stream, "retainedFrom"));
+  return store->firstRetained();
 }
 
 Result<payload> Engine::record(const std::string &stream, const std::size_t index) {
@@ -430,7 +419,9 @@ Result<payload> Engine::record(const std::string &stream, const std::size_t inde
     return fail(Errc::Config,
                 std::format("Engine::record: stream '{}' has {} records, index {} is out of range", stream, count, index));
   }
-  RDB_TRY_ASSIGN(const std::size_t oldest, retainedFrom(stream));
+  // Granica musi byc sprawdzona przed odczytem: pierscien MEMORY liczy slot modulo swoj rozmiar, wiec
+  // indeks spoza pierscienia oddalby cicho CUDZY rekord, nie blad.
+  const std::size_t oldest = store.firstRetained();
   if (index < oldest) {
     return fail(Errc::Config, std::format("Engine::record: stream '{}' retains only records {}..{} of its {}; record {} is gone",
                                           stream, oldest, count - 1, count, index));
@@ -446,7 +437,7 @@ Result<payload> Engine::record(const std::string &stream, const std::size_t inde
   // Do WLASNEGO bufora: wewnetrzny payload magazynu jest stanem modelu, a jedyne, co read()
   // w nim zmienia przy podanym celu, to mapa NULL - i wlasnie ja stad przepisujemy.
   payload out(store.descriptor);
-  // Status odczytu bez znaczenia: zakres [retainedFrom, count) sprawdzony wyzej, wiec NoSuchRecord
+  // Status odczytu bez znaczenia: zakres [firstRetained, count) sprawdzony wyzej, wiec NoSuchRecord
   // nie zapada. Blad odczytu (nosnik, uprawnienia) wraca do hosta.
   RDB_TRY(store.read(index, out.span().data()));
   out.setNullBitset(store.getPayload()->getNullBitset());

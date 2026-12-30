@@ -15,6 +15,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
@@ -213,7 +214,7 @@ TEST(embedEnginePlan, compile_step_and_read_the_result) {
 // z roznych wejsc. Zanim dataModel dostal Memory Store, oba pisalyby do jednej mapy procesu i drugi
 // silnik czytalby wartosci pierwszego.
 TEST(embedEnginePlan, two_engines_with_the_same_volatile_stream_stay_isolated) {
-  // covers: engine.engine.1~1, engine.engine.26~1
+  // covers: engine.engine.1~1, engine.engine.26~2
   writeSource("low.txt", {1, 2, 3, 4});
   writeSource("high.txt", {100, 200, 300, 400});
   const auto plan = [](const std::string &source) {
@@ -512,7 +513,7 @@ TEST(embedEnginePlan, loop_source_wraps_and_does_not_end_the_plan) {
 }
 
 TEST(embedEnginePlan, retained_boundaries_and_history_reads_do_not_consume_input) {
-  // covers: engine.engine.26~1, engine.engine.27~1
+  // covers: engine.engine.26~2, engine.engine.27~1
   writeSource("history_input.txt", {3, 5, 7, 11});
   auto engine = rdbtest::ok(rdb::embed::Engine::create());
   ASSERT_RDB_OK(
@@ -538,6 +539,34 @@ TEST(embedEnginePlan, retained_boundaries_and_history_reads_do_not_consume_input
     EXPECT_EQ(rdbtest::ok(engine->recordCount("src")), count);
     if (oldest > 0) EXPECT_RDB_ERROR(engine->record("src", oldest - 1), rdb::Errc::Config);
   }
+}
+
+// #742: segment usuniety przez RETENTION przesuwa granice, a licznik i indeksy zostaja.
+TEST(embedEnginePlan, retained_from_follows_the_segments_removed_by_disk_retention) {
+  // covers: engine.engine.26~2, engine.engine.27~1
+  std::vector<int> values(50);
+  std::iota(values.begin(), values.end(), 0);
+  writeSource("retention_input.txt", values);
+  auto engine = rdbtest::ok(rdb::embed::Engine::create());
+  ASSERT_RDB_OK(
+      engine->compile("DECLARE a INTEGER STREAM src, 1 TEXTFILE 'retention_input.txt'\n"
+                      "SELECT a STREAM kept FROM src RETENTION 10 2\n"));
+  const std::map<std::size_t, std::size_t> boundary{{1, 0}, {20, 0}, {21, 10}, {30, 10}, {31, 20}, {40, 20}};
+  std::size_t oldest = 0;
+  for (std::size_t count = 1; count <= 40; ++count) {
+    ASSERT_TRUE(rdbtest::ok(engine->step()));
+    if (const auto found = boundary.find(count); found != boundary.end()) oldest = found->second;
+    ASSERT_EQ(rdbtest::ok(engine->recordCount("kept")), count);
+    ASSERT_EQ(rdbtest::ok(engine->retainedFrom("kept")), oldest) << count;
+    EXPECT_EQ(firstValue(rdbtest::ok(engine->record("kept", oldest))), static_cast<int>(oldest));
+    EXPECT_EQ(firstValue(rdbtest::ok(engine->record("kept", count - 1))), static_cast<int>(count - 1));
+    if (oldest > 0) EXPECT_RDB_ERROR(engine->record("kept", oldest - 1), rdb::Errc::Config, "retains only records");
+  }
+  const auto tail = rdbtest::ok(engine->project("kept", {0}, 20, 20));
+  ASSERT_EQ(tail.size(), 20U);
+  for (std::size_t row = 0; row < tail.size(); ++row)
+    EXPECT_DOUBLE_EQ(tail[row], static_cast<double>(20 + row));
+  EXPECT_RDB_ERROR(engine->project("kept", {0}, 19, 1), rdb::Errc::Config, "retains only records");
 }
 
 TEST(embedEnginePlan, failure_after_progress_preserves_results_and_close_clears_the_latch) {
