@@ -205,6 +205,22 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
     return ptRetval;
   }
 
+  // Pierscien dzialajacego strumienia w pamieci nie zmienia juz rozmiaru (patrz attachAdHocRule), a kompilacja
+  // kopii podniosla w niej jego pojemnosc do potrzeb nowego zapytania. Wieksza liczba w kopii znaczy wiec odczyt
+  // rekordow, ktorych pierscien nie ma: do 0.1.18 konczyl on serwer kodem 5 (#746). Strumien na dysku sprawdza
+  // compiler::applyDiskRetention(), a historie deklaracji powieksza po imporcie syncDeclaredCapacities().
+  for (const auto &planned : coreInstanceCopy) {
+    if (planned.policy.first != "MEMORY" || !coreInstancePtr->exists(planned.id)) continue;
+    const auto kept = coreInstancePtr->getQuery(planned.id).policy.second;
+    if (planned.policy.second <= kept) continue;
+    const std::string message =
+        std::format("Rejected: {} '{}' keeps only {} record(s) in memory, but the query needs {}",
+                    planned.isSubstrat ? "intermediate stream" : "stream", planned.id, kept, planned.policy.second);
+    ptRetval.put(std::string("db"), message);
+    SPDLOG_ERROR("AdHoc rejected: {}", message);
+    return ptRetval;
+  }
+
   // Horyzont osi planu z tym zapytaniem (#640). Nowy interwal moze go skrocic ponizej chwili, w
   // ktorej silnik juz jest - wtedy odmowa, zamiast bledu osi, ktory zatrzymalby caly silnik w
   // nastepnym slocie. Chwila opublikowana przez petle spoznia sie najwyzej o jeden slot

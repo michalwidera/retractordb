@@ -129,4 +129,19 @@ TEST_P(ExecutorsmAdHocRuleTest, attached_rule_rejects_history_equal_to_memory_ca
   EXPECT_TRUE(plan.getQuery("result").lRules.empty());
 }
 
+// #746: zapytanie o jeden rekord glebsze niz pierscien `result`. Zywy plan zostaje bez `q` i z tym samym pierscieniem.
+TEST_P(ExecutorsmAdHocRuleTest, attached_query_reading_past_the_memory_ring_is_refused) {
+  // covers: executorsm.executorsm.26~1
+  const auto capacity = plan.getQuery("result").policy.second;
+  const auto nodes    = plan.size();
+  testing::internal::CaptureStderr();
+  const auto reply = executorsm::getAdHoc("SELECT * STREAM q FROM result>" + std::to_string(capacity)).get<std::string>("db");
+  testing::internal::GetCapturedStderr();
+  EXPECT_EQ(reply, "Rejected: stream 'result' keeps only " + std::to_string(capacity) +
+                       " record(s) in memory, but the query needs " + std::to_string(capacity + 1));
+  EXPECT_EQ(plan.size(), nodes);
+  EXPECT_FALSE(plan.exists("q"));
+  EXPECT_EQ(plan.getQuery("result").policy.second, capacity);
+}
+
 INSTANTIATE_TEST_SUITE_P(BoundarySizes, ExecutorsmAdHocRuleTest, ::testing::Values(size_t{0}, size_t{1}, size_t{2}));
