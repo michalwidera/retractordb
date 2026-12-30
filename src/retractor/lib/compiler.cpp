@@ -202,10 +202,13 @@ namespace localContext {
 // wyciagal nazwe strumienia "0". Do 2026-08-31 nie bylo tego widac, bo nieznana nazwa
 // degradowala sie po cichu do offsetu 0 bufora wejsciowego - czyli akurat do wartosci
 // poprawnej dla jednozrodlowego konsumenta.
-boost::regex xprFieldId2(R"(([\w$]*)\[(\d*)\])");  // something[1]
-boost::regex xprFieldIdX("([\\w$]*)\\[_]");        // something[_]
-boost::regex xprFieldId1("(\\w*).(\\w*)");         // something.in_schema
-boost::regex xprFieldId3("(\\w*)");                // field_of_corn
+//
+// Do #758 dwa ostatnie wzorce mialy `\w`, a pierwszy z nich takze kropke bez ukosnika: `cell$0.v` rozpadalo sie na
+// strumien `cell` i pole `0`, a nazwa pola `p$q` czytala po cichu pole `p`.
+boost::regex xprFieldId2(R"(([\w$]*)\[(\d*)\])");   // something[1]
+boost::regex xprFieldIdX("([\\w$]*)\\[_]");         // something[_]
+boost::regex xprFieldId1(R"(([\w$]*)\.([\w$]*))");  // something.in_schema
+boost::regex xprFieldId3(R"(([\w$]*))");            // field_of_corn
 }  // namespace localContext
 
 using namespace localContext;
@@ -1310,6 +1313,16 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
           if (what.size() != 3) return internalCompilerError("compiler: PUSH_ID1 regex match has unexpected capture count");
           const std::string schema(what[1]);
           const std::string field(what[2]);
+          // Do #758 nazwa spoza planu zostawala tu bez bledu, a proces konczyl sie dopiero przy pierwszym rekordzie -
+          // takze serwer, ktory przyjal takie zapytanie ad hoc. Rodzina ma osobny tekst z tego powodu co `nazwa[k]`.
+          if (!coreInstance.exists(schema)) {
+            if (const std::string instance = instanceName(schema, 0); coreInstance.exists(instance))
+              return std::format(
+                  "Stream '{}' refers to '{}', but '{}' is a stream generator family, not a stream. Use the name of one "
+                  "instance, for example '{}'.",
+                  q.id, text, schema, instance);
+            return std::format("Stream '{}' refers to '{}', but there is no stream '{}'", q.id, text, schema);
+          }
           // aim of this procedure is found schema, next field in schema
           // and then insert
           for (auto &q1 : coreInstance) {
@@ -1500,6 +1513,18 @@ std::string compiler::resolveFieldReferences() {
       // nie tyka i nazwa dotrwa do wykonania bez zmian. Jedyne poprawne odwolanie to wlasne.
       for (const auto *program : {&r.condition, &r.setValue})
         for (const auto &t : *program) {
+          // `x[_]` i `$` rozwija sie tylko na liscie pol (expandIndexWildcards(), substituteOrdinal()). Do #758 z reguly
+          // dochodzily do ewaluatora, ktory konczyl na nich proces.
+          if (t.getCommandID() == PUSH_IDX)
+            return std::format(
+                "Stream '{}': rule '{}' uses '{}', but '[_]' expands only in a SELECT list. Refer to one element, for example "
+                "'{}[0]'.",
+                q.id, r.name, t.getStr_(), q.id);
+          if (t.getCommandID() == PUSH_GENIDX)
+            return std::format(
+                "Stream '{}': rule '{}' uses '$', but '$' has a value only in the SELECT list and FROM clause of a stream "
+                "generator.",
+                q.id, r.name);
           if (t.getCommandID() != PUSH_ID) continue;
           const auto [schema, index] = std::get<std::pair<std::string, int>>(t.getVT());
           if (schema == q.id) continue;
@@ -1539,6 +1564,11 @@ std::string compiler::checkFieldNames(const std::list<token> &program, query &q,
     } else {
       continue;
     }
+    // Nazwa, ktorej szukalo 0.1.18. Zapisy `pole` i `strumien.pole` urywalo na pierwszym `$` (#758): `p$q` czytalo pole
+    // `p`, a `cell$1.x` nie czytalo zadnego.
+    std::string legacyName = name;
+    if (t.getCommandID() != PUSH_ID2) legacyName = name.substr(0, name.find('$'));
+    if (!sources.empty() && sources.front().contains('$')) legacyName.clear();
     if (sources.empty()) {
       const auto [source1, source2, cmd]{GetArgs(q.lProgram)};
       sources.push_back(source1);
@@ -1559,7 +1589,7 @@ std::string compiler::checkFieldNames(const std::list<token> &program, query &q,
         return std::format("{}[{}]", source, entry->first + element);
       };
       if (std::string found = indexed(namedEntrySlots(node, name)); !found.empty()) current.push_back(std::move(found));
-      if (legacy.empty()) legacy = indexed(namedEntrySlots(node, name, true));
+      if (legacy.empty() && !legacyName.empty()) legacy = indexed(namedEntrySlots(node, legacyName, true));
       if (sources.size() > 1) base += node.descriptorStorage().flatElementCount();
     }
 

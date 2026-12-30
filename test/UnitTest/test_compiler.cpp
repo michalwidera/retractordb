@@ -6718,6 +6718,20 @@ TEST(xcompiler, field_name_warnings_name_references_that_changed_since_0_1_18) {
   EXPECT_EQ(warnings(az + "SELECT src_2 STREAM y FROM z"),
             (std::vector<std::string>{
                 "Stream 'y' refers to 'src_2', which names no field; release 0.1.18 read z[1] under this name"}));
+
+  // 0.1.18 urywalo nazwe na pierwszym `$`: `p$q` czytalo pole `p` (#758). Zapisu `p$q[0]` to nie dotyczylo.
+  const std::string d = "DECLARE p INTEGER, p$q INTEGER STREAM d, 1 TEXTFILE 'p.txt'\n";
+  EXPECT_EQ(warnings(d + "SELECT p$q, d.p$q, p$q[0], p STREAM y FROM d"),
+            (std::vector<std::string>{"stream 'y': 'p$q' reads d[1]; release 0.1.18 read d[0]" + advice,
+                                      "stream 'y': 'd.p$q' reads d[1]; release 0.1.18 read d[0]" + advice}));
+  EXPECT_EQ(
+      warnings(d + "SELECT p$r STREAM y FROM d"),
+      (std::vector<std::string>{"Stream 'y' refers to 'p$r', which names no field; release 0.1.18 read d[0] under this name"}));
+  // Pola instancji generatora 0.1.18 nie czytalo po nazwie wcale, takze gdy dawna numeracja dawala mu inny numer.
+  EXPECT_EQ(
+      warnings("SELECT * STREAM a FROM aux\nSELECT src[$], src[0] STREAM cell[2] FROM src\nSELECT * STREAM z FROM cell[1]\n"
+               "SELECT z.cell$1_1, cell$1_1 STREAM y FROM z\nSELECT cell$1.cell$1_1 STREAM t FROM cell[1]"),
+      none);
 }
 
 // Plan dzialajacy oddaje dawne nazwy kopii, w ktorej kompiluje sie zapytanie ad hoc.
@@ -7086,4 +7100,156 @@ TEST(xcompiler, interleave_of_equally_wide_records_is_still_accepted) {
       EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM " + from), "OK");
     }
   }
+}
+
+// ---- #758: odwolanie, ktorego kompilator nie rozwiazal, konczylo proces przy pierwszym rekordzie ----
+
+namespace {
+/// Czy w programie zostal token, ktory zyje tylko w czasie kompilacji. Ewaluator konczy na nim proces.
+bool hasUnresolvedReference(const std::list<token> &program) {
+  return std::ranges::any_of(program, [](const token &t) {
+    switch (t.getCommandID()) {
+      case PUSH_ID1:
+      case PUSH_ID2:
+      case PUSH_ID3:
+      case PUSH_ID4:
+      case PUSH_ID5:
+      case PUSH_IDX:
+      case PUSH_TSCAN:
+      case PUSH_GENIDX:
+        return true;
+      default:
+        return false;
+    }
+  });
+}
+
+bool hasUnresolvedReference(const query &q) {
+  return std::ranges::any_of(q.lSchema, [](const field &f) { return hasUnresolvedReference(f.lProgram); }) ||
+         std::ranges::any_of(q.windowGroups, [](const auto &g) { return hasUnresolvedReference(g.program); }) ||
+         std::ranges::any_of(
+             q.lRules, [](const rule &r) { return hasUnresolvedReference(r.condition) || hasUnresolvedReference(r.setValue); });
+}
+}  // namespace
+
+// `nosuch[0]` dostawalo odmowe zawsze, a `nosuch.v` przechodzilo kompilacje.
+TEST(xcompiler, dotted_reference_to_a_stream_outside_the_plan_is_refused) {
+  // covers: compiler.compiler.25~1
+  const std::string refusal = "Stream 'y' refers to 'nosuch.v', but there is no stream 'nosuch'";
+  for (const std::string from : {"src", "src+aux", "src#src2", "src@(1,3)", "SUMC(src)"})
+    for (const std::string list :
+         {"nosuch.v", "nosuch.v+1", "-nosuch.v", "Sqrt(nosuch.v)", "to_string(nosuch.v:8)", "1, nosuch.v"}) {
+      SCOPED_TRACE(list + " / " + from);
+      EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM " + from), refusal);
+    }
+  EXPECT_EQ(planStatus("SELECT src[_]+nosuch.v STREAM y FROM src"), refusal);
+  EXPECT_EQ(planStatus("SELECT MIN(nosuch.v:3) STREAM y FROM src"), refusal);
+
+  // Warunek reguly i prawa strona SET ida ta sama droga; w SET odmowa mowila dotad o nieznanym typie.
+  for (const std::string rule :
+       {"nosuch.v > 1 DO DUMP -1 TO 1", "y[0] > 1 AND NOT nosuch.v = 1 DO DUMP 0 TO 1", "nosuch.v > 1 DO SYSTEM 'true'",
+        "y[0] > 1 DO SET ?G = nosuch.v", "y[0] > 1 DO SET ?G = to_integer(nosuch.v)+1"}) {
+    SCOPED_TRACE(rule);
+    EXPECT_EQ(planStatus("VAR G = 0\nSELECT v STREAM y FROM src\nRULE r ON y WHEN " + rule), refusal);
+  }
+
+  // Rodzina generatora stoi w tekscie planu, ale strumieniami sa tylko jej instancje.
+  const std::string family = "SELECT src[$] STREAM cell[2] FROM src\n";
+  EXPECT_EQ(planStatus(family + "SELECT cell.v STREAM y FROM cell[1]"),
+            "Stream 'y' refers to 'cell.v', but 'cell' is a stream generator family, not a stream. Use the name of one "
+            "instance, for example 'cell$0'.");
+  EXPECT_EQ(planStatus(family + "SELECT cell$2.v STREAM y FROM cell[1]"),
+            "Stream 'y' refers to 'cell$2.v', but there is no stream 'cell$2'");
+}
+
+// `$` jest zwyklym znakiem nazwy i ma go kazda instancja generatora. `cell$1.x` znaczylo pole `1` strumienia `cell`,
+// a `p$q` czytalo po cichu pole `p`.
+TEST(xcompiler, reference_by_name_uses_the_whole_name_with_a_dollar) {
+  // covers: compiler.compiler.26~1
+  const std::string dollar = "DECLARE p INTEGER, p$q INTEGER, q INTEGER STREAM d$1, 1 TEXTFILE 'p.txt'\n";
+  {
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, dollar + "SELECT p$q, d$1.p$q, p, d$1.p, q, d$1.q, p$q[0] STREAM y FROM d$1"), "OK");
+    EXPECT_EQ(slotsOf(plan, "y"), (std::vector<int>{1, 1, 0, 0, 2, 2, 1}));
+  }
+  EXPECT_EQ(planStatus(dollar + "SELECT d$1.p$r STREAM y FROM d$1"),
+            "Stream 'y' refers to 'd$1.p$r', but stream 'd$1' has no field 'p$r'");
+  EXPECT_EQ(planStatus(dollar + "SELECT r$p STREAM y FROM d$1"),
+            "Stream 'y' has no field 'r$p' in the schema of its FROM clause");
+
+  const std::string family = "SELECT src[$], src[0] STREAM cell[2] FROM src\n";
+  {
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, family + "SELECT cell$1.cell$1_1, cell$0.cell$0_0, cell$1_0 STREAM y FROM cell[0]+cell[1]\n"
+                                         "SELECT * STREAM z FROM cell[1]\n"
+                                         "SELECT z.cell$1_1, cell$1_0 STREAM t FROM z\n"
+                                         "SELECT v, w STREAM s$1 FROM src\n"
+                                         "RULE r ON s$1 WHEN s$1.s$1_1 > 1 DO DUMP 0 TO 1"),
+              "OK");
+    EXPECT_EQ(slotsOf(plan, "y"), (std::vector<int>{3, 0, 2}));
+    EXPECT_EQ(slotsOf(plan, "t"), (std::vector<int>{1, 0}));
+    EXPECT_EQ(slotOf(plan.getQuery("s$1").lRules.front().condition), 1);
+  }
+  // Skladowa przeplotu wskazana przez pole dostaje te sama odmowe co `cell$1[0]`.
+  for (const std::string list : {"cell$1.cell$1_0", "cell$1_0"}) {
+    SCOPED_TRACE(list);
+    const std::string status = planStatus(family + "SELECT " + list + " STREAM y FROM cell[0]#cell[1]");
+    EXPECT_TRUE(status.starts_with("Stream 'y' refers to 'cell$1', which is a constituent of an interleave (#).")) << status;
+  }
+}
+
+// `x[_]` powiela pozycje listy SELECT, a `$` to numer instancji w szablonie generatora. Regula nie ma ani jednego, ani
+// drugiego, wiec oba tokeny dochodzily do ewaluatora.
+TEST(xcompiler, rule_with_a_wildcard_index_or_an_instance_number_is_refused) {
+  // covers: compiler.compiler.25~1
+  const std::string y        = "VAR G = 0\nSELECT v, w STREAM y FROM src\nRULE r ON y WHEN ";
+  const std::string cell     = "SELECT src[$] STREAM cell[2] FROM src\nRULE r ON cell WHEN ";
+  const auto wildcardRefusal = [](const std::string &stream, const std::string &text) {
+    return "Stream '" + stream + "': rule 'r' uses '" + text +
+           "', but '[_]' expands only in a SELECT list. Refer to one element, for example '" + stream + "[0]'.";
+  };
+  const auto ordinalRefusal = [](const std::string &stream) {
+    return "Stream '" + stream +
+           "': rule 'r' uses '$', but '$' has a value only in the SELECT list and FROM clause of a stream generator.";
+  };
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {y + "y[_] > 1 DO DUMP 0 TO 1", wildcardRefusal("y", "y[_]")},
+      {y + "nosuch[_] > 1 DO DUMP 0 TO 1", wildcardRefusal("y", "nosuch[_]")},
+      {y + "y[0] > 1 DO SET ?G = y[_]", wildcardRefusal("y", "y[_]")},
+      {cell + "cell[_] > 1 DO DUMP 0 TO 1", wildcardRefusal("cell$0", "cell[_]")},
+      {y + "$ > 1 DO DUMP 0 TO 1", ordinalRefusal("y")},
+      {y + "y[0] > 1 DO SET ?G = $", ordinalRefusal("y")},
+      {cell + "$ > 0 DO DUMP 0 TO 1", ordinalRefusal("cell$0")},
+  };
+  for (const auto &[rql, refusal] : cases) {
+    SCOPED_TRACE(rql);
+    EXPECT_EQ(planStatus(rql), refusal);
+  }
+}
+
+// Kazdy zapis odwolania w kazdym miejscu konczy sie odmowa albo planem bez nierozwiazanych tokenow. Trzeciego wyjscia nie
+// ma: na takim tokenie silnik konczy proces.
+TEST(xcompiler, accepted_plan_has_no_unresolved_reference) {
+  // covers: compiler.compiler.25~1, compiler.compiler.26~1
+  std::vector<std::string> references{"v", "u", "nosuch", "cell$1_0", "$", "1"};
+  for (const std::string stream : {"src", "aux", "y", "nosuch", "cell", "cell$1", "cell$7"})
+    for (const std::string suffix : {".v", ".y_0", ".cell$1_0", "[0]", "[_]", "[$]"})
+      references.push_back(stream + suffix);
+
+  const std::string sources = "VAR G = 0\nSELECT src[$] STREAM cell[2] FROM src\n";
+  const std::string y       = "SELECT src[0] STREAM y FROM src\nRULE r ON y WHEN ";
+  int accepted              = 0;
+  for (const std::string &reference : references)
+    for (const std::string &queries :
+         {"SELECT " + reference + " STREAM y FROM src+cell[1]", "SELECT MIN(" + reference + ":2) STREAM y FROM src",
+          y + reference + " > 1 DO DUMP 0 TO 1", y + "y[0] > 1 DO SET ?G = " + reference}) {
+      SCOPED_TRACE(queries);
+      qTree plan;
+      if (compilePlan(plan, sources + queries) != "OK") continue;
+      ++accepted;
+      for (const auto &q : plan)
+        EXPECT_FALSE(hasUnresolvedReference(q)) << q.id;
+    }
+  // Bez tej granicy zielona bylaby takze naprawa "odmawiaj zawsze".
+  EXPECT_GE(accepted, 20);
 }
