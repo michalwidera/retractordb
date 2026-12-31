@@ -96,6 +96,10 @@ for name, position, words in (("i", 0, ("", "abc", "12abc", "1.5", "0x1", "+-5",
         cases += [(f"input i 5 {name} {word}", "input: ")] if word else []
 cases += [("set", "set: "), ("set nofield 5", "set: "), ("input nofield 5 i 1", "input: "),
           ("set v 1 2", "set: "), ("set v 1 2 x", "set: "), ("input i 5 v 1 2", "input: ")]
+# Pole podane drugi raz zajmowalo miejsce pominietego, ktore zostawalo z poprzedniego rekordu (#744). Tablica to jedno pole.
+cases += [(command, f"input: field '{name}' given twice") for name, command in (
+    ("i", "input i 5 i 6 u 2 b 3 f 4.5 d 5.5 r 6/7 s abc v 8 9 10"), ("i", "input i 5 u 2 b 3 f 4.5 d 5.5 r 6/7 s abc v 8 9 10 i 6"),
+    ("i", "input i 5\ni 6"), ("v", "input v 8 9 10 v 8 9 10 i 5"), ("v", "input i 5 v 8 9 10 v 8 9"))]
 # Pozostale polecenia z argumentem: brakujacego nie wolno wziac z nastepnej linii.
 cases += [("storage", "storage: "), ("policy", "policy: ")]
 refused(cases, "open a", "read 1", row=SECOND)
@@ -138,6 +142,11 @@ cases = [
      ["changed", FIRST]),
     (["open q { INTEGER a INTEGER b RETENTION 3 2 }", "input a 5 b 6", "append", "size", "list 1"],
      ["1 Record(s)", "8 Byte(s) per record.", "{ a:5 b:6 }"]),
+    (["open w { INTEGER a INTEGER v[2] RETENTION 3 2 }", "input v 5 6 v 7 8", "input v 5 6 a 1", "append", "size", "list 1"],
+     ["input: field 'v' given twice", "1 Record(s)", "12 Byte(s) per record.", "{ a:1 v:5 6 }"]),
+    # Po odmowie dziala poprawne input, z polami w dowolnej kolejnosci.
+    (["open a", "read 1", "input i 5 i 6", "input z 11 v 8 9 10 s abc r 6/7", "d 5.5 f 4.5 b 3 u 2 i 1", "status", "printt"],
+     ["input: field 'i' given twice", "changed", FIRST]),
     # hex dotyczy wartosci pol calkowitych, nie numerow rekordow ani rozmiarow w schemacie.
     (["open n { INTEGER a STRING t[16] }", *(line for n in range(17) for line in (f"set a {n}", "append")), "hex", "set a fF",
       "printt", "descc", "read 10", "dec", "printt", "hex", "set a 0x1F", "dec", "printt"],
