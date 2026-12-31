@@ -244,7 +244,7 @@ TEST(PlanSource, comments_and_blank_lines_alone_are_an_empty_plan) {
 }
 
 TEST(PlanSource, statements_land_in_the_plan_and_in_the_line_list) {
-  // covers: plansource.parse-plan-text.1~1, plansource.parse-plan-text.2~1
+  // covers: plansource.parse-plan-text.1~1, plansource.parse-plan-text.2~2
   qTree plan;
   const PlanSource loaded = parsePlanText(plan,
                                           "DECLARE a INTEGER STREAM src, 1 FILE 'data.txt'\n"
@@ -256,6 +256,24 @@ TEST(PlanSource, statements_land_in_the_plan_and_in_the_line_list) {
   EXPECT_EQ(loaded.lines[1].first, "dst");
   EXPECT_TRUE(plan.exists("src"));
   EXPECT_TRUE(plan.exists("dst"));
+}
+
+// `xqry -t` szuka zapytania strumienia po nazwie z tego wykazu. Instancja rodziny nie ma w nim wlasnego wiersza, wiec
+// regula z nazwa z `ON` wychodzilaby jako jej zapytanie (#760).
+TEST(PlanSource, a_rule_is_listed_without_a_stream_name) {
+  // covers: plansource.parse-plan-text.2~2
+  qTree plan;
+  const PlanSource loaded = parsePlanText(plan,
+                                          "DECLARE a INTEGER[2] STREAM src, 1 TEXTFILE 'data.txt'\n"
+                                          "SELECT src[$] STREAM ch[2] FROM src\n"
+                                          "RULE high ON ch$1 WHEN ch$1[0] > 5 DO DUMP 0 TO 1\n"
+                                          "rule all ON ch WHEN 1 = 1 DO DUMP 0 TO 1\n");
+  ASSERT_EQ(loaded.status, "OK");
+  EXPECT_EQ(loaded.lines,
+            (std::vector<std::pair<std::string, std::string>>{{"src", "DECLARE a INTEGER[2] STREAM src, 1 TEXTFILE 'data.txt'"},
+                                                              {"ch", "SELECT src[$] STREAM ch[2] FROM src"},
+                                                              {"", "RULE high ON ch$1 WHEN ch$1[0] > 5 DO DUMP 0 TO 1"},
+                                                              {"", "rule all ON ch WHEN 1 = 1 DO DUMP 0 TO 1"}}));
 }
 
 TEST(PlanSource, a_broken_statement_stops_the_load_and_reports_the_reason) {
@@ -1273,7 +1291,7 @@ TEST(PlanSource, missing_storage_is_a_service_plan_refusal_without_the_fatal_lat
 // Blad skladni wskazuje wiersz PLIKU i sam plik: parsePlanText podaje parserowi numer pierwszego
 // wiersza instrukcji i nazwe zrodla. Udane instrukcje sprzed bledu trafiaja na liste z trescia.
 TEST(PlanSource, syntax_error_names_the_file_line_and_keeps_earlier_statements) {
-  // covers: rqlparser.parser-rql-string.7~1, plansource.parse-plan-text.1~1, plansource.parse-plan-text.2~1
+  // covers: rqlparser.parser-rql-string.7~1, plansource.parse-plan-text.1~1, plansource.parse-plan-text.2~2
   // covers: plansource.parse-plan-text.3~1
   qTree plan;
   LogCapture log;

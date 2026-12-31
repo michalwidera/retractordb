@@ -8107,3 +8107,182 @@ TEST(xcompiler, equal_references_inside_from_still_share_one_computation) {
   EXPECT_EQ(sourcesOf(plan, "z"), own);
 #endif
 }
+
+// ---- #760: regula na rodzinie generatora i na jednej jej instancji ----
+
+namespace {
+const std::string kChannels = "DECLARE w INTEGER[2] STREAM w, 1/20 TEXTFILE 'w.txt'\n";
+const std::string kFamily   = kChannels + "SELECT w[$] STREAM ch[2] FROM w\n";
+const std::string kByHand   = kChannels + "SELECT w[0] STREAM ch$0 FROM w\nSELECT w[1] STREAM ch$1 FROM w\n";
+
+/// Status calego planu z pliku: odmowa parsera albo kompilatora.
+std::string fileStatus(const std::string &rql) {
+  qTree plan;
+  testing::internal::CaptureStderr();
+  std::string status = parsePlanText(plan, rql).status;
+  testing::internal::GetCapturedStderr();
+  return status == "OK" ? compiler(plan).compile() : status;
+}
+}  // namespace
+
+// Regula rodziny ma dac dokladnie ten plan, ktory daja reguly wypisane recznie dla kazdego kanalu.
+TEST(xcompiler, rule_on_a_generator_family_equals_rules_written_by_hand) {
+  // covers: compiler.compiler.35~1, rqlparser.parser-rql-string.23~1
+  // {warunek w regule rodziny, warunek dla ch$0, warunek dla ch$1}
+  const std::vector<std::array<std::string, 3>> conditions{
+      {"ch[0] > 5", "ch$0[0] > 5", "ch$1[0] > 5"},
+      {"ch.ch_0 > 5", "ch$0.ch$0_0 > 5", "ch$1.ch$1_0 > 5"},
+      {"ch[?K]*2 > 5 AND NOT ch.ch_0 = 7", "ch$0[?K]*2 > 5 AND NOT ch$0.ch$0_0 = 7", "ch$1[?K]*2 > 5 AND NOT ch$1.ch$1_0 = 7"},
+      {"Abs(-ch[0]) > 5", "Abs(-ch$0[0]) > 5", "Abs(-ch$1[0]) > 5"},
+      {"1 = 1", "1 = 1", "1 = 1"},
+  };
+  for (const auto &[family, first, second] : conditions)
+    for (const std::string action : {"DO DUMP 0 TO 1", "DO DUMP -2 TO 3 RETENTION 4", "DO SYSTEM 'true'"}) {
+      SCOPED_TRACE(family + " " + action);
+      const std::string constant  = "LET K = 0\n";
+      const std::string generated = letPlanFingerprint(constant + kFamily + "RULE high ON ch WHEN " + family + " " + action);
+      EXPECT_EQ(generated, letPlanFingerprint(constant + kByHand + "RULE high ON ch$0 WHEN " + first + " " + action +
+                                              "\nRULE high ON ch$1 WHEN " + second + " " + action));
+      EXPECT_TRUE(generated.contains("|rule:high")) << generated;
+    }
+
+  // Pola z `SELECT *` maja nazwy zrodel, wiec w regule zmienia sie tylko nazwa strumienia - takze gdy nazwa zrodla zaczyna
+  // sie od nazwy rodziny (`z_in`).
+  for (const std::string source : {"w", "z_in"}) {
+    SCOPED_TRACE(source);
+    const std::string input = "SELECT w[1] STREAM z_in FROM w\n";
+    const std::string tail  = "." + source + "_0 > 5 DO DUMP 0 TO 1\n";
+    const std::string star =
+        letPlanFingerprint(kFamily + input + "SELECT * STREAM z[2] FROM " + source + "+ch[$]\nRULE high ON z WHEN z" + tail);
+    EXPECT_EQ(star,
+              letPlanFingerprint(kByHand + input + "SELECT * STREAM z$0 FROM " + source + "+ch$0\nSELECT * STREAM z$1 FROM " +
+                                 source + "+ch$1\nRULE high ON z$0 WHEN z$0" + tail + "RULE high ON z$1 WHEN z$1" + tail));
+    EXPECT_TRUE(star.contains("|rule:high")) << star;
+  }
+}
+
+TEST(xcompiler, rule_on_one_instance_lands_only_on_that_instance) {
+  // covers: compiler.compiler.35~1, rqlparser.parser-rql-string.23~1
+  const std::string high = "RULE high ON ch$1 WHEN ch$1[0] > 5 AND ch$1.ch$1_0 < 9 DO DUMP 0 TO 1\n";
+  EXPECT_EQ(letPlanFingerprint(kFamily + high), letPlanFingerprint(kByHand + high));
+
+  // Osobna zmienna na kanal. Numer w tekscie rozstrzyga konflikt zapisu (D3), wiec ma byc ten sam co w zapisie recznym.
+  const std::string sums = "VAR A = 0\nVAR B = 0\nRULE s ON ch$1 WHEN 1 = 1 DO SET ?B = ?B + ch$1[0]\n" + high +
+                           "RULE s ON ch$0 WHEN 1 = 1 DO SET ?A = ?A + ch$0[0]\n";
+  const auto rulesOf = [](const std::string &rql) {
+    qTree plan;
+    EXPECT_EQ(parsePlanText(plan, rql).status, "OK");
+    EXPECT_EQ(compiler(plan).compile(), "OK");
+    std::vector<std::string> rules;
+    for (const auto &q : plan)
+      for (const auto &r : q.lRules) {
+        std::ostringstream os;
+        os << q.id << "/" << r.name << "/" << r.textOrder << "/" << r.setTarget;
+        for (const auto &t : r.setValue)
+          os << "/" << t;
+        EXPECT_FALSE(r.generatorInstance.has_value()) << os.str();
+        rules.push_back(os.str());
+      }
+    return rules;
+  };
+  EXPECT_EQ(rulesOf(kFamily + sums).size(), 3U);
+  EXPECT_EQ(rulesOf(kFamily + sums), rulesOf(kByHand + sums));
+}
+
+TEST(xcompiler, rule_that_does_not_fit_the_generator_family_is_refused) {
+  // covers: compiler.compiler.25~1, compiler.compiler.35~1, rqlparser.parser-rql-string.23~1
+  const std::string dump = " DO DUMP 0 TO 1";
+  const auto noStream    = [](const std::string &name) {
+    return "Rule 'r' refers to stream '" + name + "', but no such stream is defined";
+  };
+  const auto foreign = [](const std::string &attached, const std::string &other) {
+    return "Stream '" + attached + "': rule 'r' refers to stream '" + other +
+           "', but a rule condition reads only the record of the stream it is attached to. Refer to it by its own name, for "
+           "example '" +
+           attached + "[0]'.";
+  };
+  const std::string familyInList = "refers to 'ch[0]', but 'ch' is a stream generator family, not a stream.";
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {"RULE r ON ch$2 WHEN 1 = 1" + dump, noStream("ch$2")},
+      {"RULE r ON ch$7 WHEN ch$7[0] > 5" + dump, noStream("ch$7")},
+      {"RULE r ON ch$01 WHEN 1 = 1" + dump, noStream("ch$01")},
+      {"RULE r ON ch$ WHEN 1 = 1" + dump, noStream("ch$")},
+      {"RULE r ON ch$99999999999 WHEN 1 = 1" + dump, noStream("ch$99999999999")},
+      // Cudzy rekord: inna instancja w regule rodziny i w regule instancji.
+      {"RULE r ON ch WHEN ch$0[0] > 5" + dump, foreign("ch$1", "ch$0")},
+      {"RULE r ON ch$1 WHEN ch$0[0] > 5" + dump, foreign("ch$1", "ch$0")},
+      // Nazwa rodziny poza regula tej rodziny (#758).
+      {"RULE r ON ch$1 WHEN ch[0] > 5" + dump, familyInList},
+      {"SELECT ch[0] STREAM y FROM w", familyInList},
+      {"SELECT w[0] STREAM y FROM w\nRULE r ON y WHEN ch[0] > 5" + dump, familyInList},
+      {"SELECT w[0] STREAM y FROM w\nRULE r ON y WHEN ch.ch_0 > 5" + dump, "'ch' is a stream generator family, not a stream."},
+      {"RULE r ON ch WHEN ch[1] > 5" + dump, "reads the record of 'ch$0', which has 1 element(s), so 'ch$0[1]' is out of range"},
+      {"RULE r ON ch WHEN ch.nosuch > 5" + dump, "stream 'ch$0' has no field 'nosuch'"},
+      // Numer instancji w regule zostaje odmowa.
+      {"RULE r ON ch WHEN ch[0] > $" + dump, "rule 'r' uses '$'"},
+      {"RULE r ON ch WHEN ch[$] > 5" + dump, "malformed field reference 'ch[$]'"},
+      {"VAR V = 0\nRULE r ON ch WHEN 1 = 1 DO SET ?V = ch[0]", "Rule 'r' on stream generator 'ch' uses DO SET"},
+      // Ta sama nazwa reguly dwa razy na jednej instancji.
+      {"RULE r ON ch WHEN 1 = 1" + dump + "\nRULE r ON ch$1 WHEN 1 = 1" + dump, "Rule 'r' is already defined on stream 'ch$1'"},
+      {"RULE r ON ch$1 WHEN 1 = 1" + dump + "\nRULE r ON ch WHEN 1 = 1" + dump, "Rule 'r' is already defined on stream 'ch$1'"},
+      {"RULE r ON ch$1 WHEN 1 = 1" + dump + "\nRULE r ON ch$1 WHEN 1 = 1" + dump,
+       "Rule 'r' is already defined on stream 'ch$1'"},
+      {"RULE r ON ch WHEN 1 = 1" + dump + "\nRULE r ON ch WHEN 1 = 1" + dump, "Rule 'r' is already defined on stream 'ch'"},
+  };
+  for (const auto &[rql, refusal] : cases) {
+    SCOPED_TRACE(rql);
+    const std::string status = fileStatus(kFamily + rql);
+    EXPECT_TRUE(status.contains(refusal)) << status;
+  }
+  EXPECT_EQ(fileStatus(kFamily + "RULE r ON ch$0 WHEN 1 = 1" + dump + "\nRULE r ON ch$1 WHEN 1 = 1" + dump), "OK");
+}
+
+// Nazwa z ON znaczy to samo co w FROM: strumien, takze instancja, wygrywa z rodzina o tej samej nazwie. Do 0.1.18
+// rozstrzygala kolejnosc w tekscie.
+TEST(xcompiler, rule_prefers_a_stream_over_a_generator_family_of_the_same_name) {
+  // covers: rqlparser.parser-rql-string.23~1
+  const auto attachedTo = [](const std::string &queries, const std::string &rule) {
+    qTree plan;
+    EXPECT_EQ(compilePlan(plan, queries + rule), "OK");
+    std::set<std::string> streams;
+    for (const auto &q : plan)
+      if (!q.lRules.empty()) streams.insert(q.id);
+    return streams;
+  };
+  const std::string family = "SELECT src[$] STREAM ch[2] FROM src\n";
+  const std::string stream = "SELECT src[0], src[1] STREAM ch FROM src\n";
+  for (const std::string condition : {"ch[1] > 5", "ch.ch_1 > 5", "1 = 1"}) {
+    SCOPED_TRACE(condition);
+    const std::string rule = "RULE r ON ch WHEN " + condition + " DO DUMP 0 TO 1";
+    EXPECT_EQ(attachedTo(family + stream, rule), std::set<std::string>{"ch"});
+    EXPECT_EQ(attachedTo(stream + family, rule), std::set<std::string>{"ch"});
+  }
+  const std::string outer = "SELECT src[$] STREAM a[2] FROM src\n";
+  const std::string inner = "SELECT src[$] STREAM a$1[2] FROM src\n";
+  for (const std::string &queries : {outer + inner, inner + outer}) {
+    SCOPED_TRACE(queries);
+    EXPECT_EQ(attachedTo(queries, "RULE r ON a$1 WHEN a$1[0] > 5 DO DUMP 0 TO 1"), std::set<std::string>{"a$1"});
+    EXPECT_EQ(attachedTo(queries, "RULE r ON a$1$0 WHEN a$1$0[0] > 5 DO DUMP 0 TO 1"), std::set<std::string>{"a$1$0"});
+  }
+}
+
+// Instancja pisze plik `ch$1_<regula>`, a nazwe `ch$1_a` moze nosic zwykly strumien. Do 0.1.18 taki plan byl przyjmowany.
+TEST(xparser, dump_file_shared_with_a_generator_instance_is_refused) {
+  // covers: rqlparser.parser-rql-string.23~1
+  const auto refusal = [](const std::string &rule, const std::string &on, const std::string &other, const std::string &at) {
+    return "Rule '" + rule + "' on stream '" + on + "' would write the same dump file as rule '" + other + "' on stream '" + at +
+           "' (" + on + "_" + rule + "_dump*.tmp); rename the rule or the stream";
+  };
+  const std::string plan = kFamily + "SELECT w[0] STREAM ch$1_a FROM w\n";
+  const std::string b    = "RULE b ON ch$1_a WHEN 1 = 1 DO DUMP 0 TO 1\n";
+  for (const std::string on : {"ch", "ch$1"}) {
+    SCOPED_TRACE(on);
+    const std::string ab = "RULE a_b ON " + on + " WHEN 1 = 1 DO DUMP 0 TO 1\n";
+    EXPECT_EQ(fileStatus(plan + ab + b), refusal("b", "ch$1_a", "a_b", "ch$1"));
+    EXPECT_EQ(fileStatus(plan + b + ab), refusal("a_b", "ch$1", "b", "ch$1_a"));
+  }
+  EXPECT_EQ(fileStatus(kFamily + "RULE r ON ch WHEN 1 = 1 DO DUMP 0 TO 1\nRULE R ON ch$1 WHEN 1 = 1 DO DUMP 0 TO 1"),
+            refusal("R", "ch$1", "r", "ch$1"));
+  EXPECT_EQ(fileStatus(plan + "RULE a_b ON ch$0 WHEN 1 = 1 DO DUMP 0 TO 1\n" + b), "OK");
+  EXPECT_EQ(fileStatus(plan + "RULE a_b ON ch WHEN 1 = 1 DO SYSTEM 'true'\n" + b), "OK");
+}

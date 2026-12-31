@@ -23,7 +23,7 @@ class PersistentCounter;
 struct PlanSource {
   /// "OK" albo komunikat parsera dla pierwszej instrukcji, ktora sie nie powiodla.
   std::string status{"OK"};
-  /// Pary (nazwa strumienia z zapisu, tresc instrukcji) w kolejnosci wystapienia.
+  /// Pary (nazwa strumienia tworzonego przez instrukcje, jej tresc) w kolejnosci wystapienia.
   /// Zasila `processedLines` - diagnostyke `xqry -t` i sprzatanie artefaktow.
   std::vector<std::pair<std::string, std::string>> lines;
   /// Ostrzezenia planu przyjetego: stale LET bez zadnego odwolania (#440), w kolejnosci wierszy.
@@ -32,7 +32,7 @@ struct PlanSource {
 
 /// Funkcja parsePlanText powinna:
 /// - [plansource.parse-plan-text.1~1] dzielić tekst na instrukcje przez readLogicalLines i parsować je kolejno przez parserRQLString, z numerem pierwszego wiersza instrukcji i nazwą pliku sourceFile do logu błędów składni, dopisując węzły do plan.
-/// - [plansource.parse-plan-text.2~1] dla każdej udanej instrukcji dopisywać do lines parę (nazwa strumienia z zapisu, treść instrukcji) w kolejności wystąpienia.
+/// - [plansource.parse-plan-text.2~2] dla każdej udanej instrukcji dopisywać do lines parę (nazwa strumienia z zapisu, treść instrukcji) w kolejności wystąpienia; dla RULE, która strumienia nie tworzy, z pustą nazwą.
 /// - [plansource.parse-plan-text.3~1] przy pierwszej nieudanej instrukcji przerywać i zwracać jej komunikat jako status, z lines obejmującym tylko instrukcje sprzed niej.
 /// - [plansource.parse-plan-text.4~1] dla tekstu pustego albo złożonego wyłącznie z komentarzy i pustych wierszy zwracać status "OK" i pustą listę instrukcji.
 /// - [plansource.parse-plan-text.5~1] parsować wszystkie instrukcje tekstu z jedną tablicą stałych LET, która ginie razem z wywołaniem, i dla planu przyjętego dopisywać do warnings po jednym ostrzeżeniu `line N: constant ?X is declared but never used` na stałą bez odwołania, w kolejności wierszy deklaracji.

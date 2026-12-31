@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <list>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -43,6 +44,11 @@ struct rule {
   /// siegajacy `abs(dumpRange.first)` rekordow wstecz nie ma jak trafic sprzed tej granicy.
   /// Zrzutow skroconych nie wystawiamy: zakres znaczy to samo, co znaczyl w planie.
   size_t armAtCount{0};
+
+  /// Numer instancji z zapisu `ON rodzina$k` w pliku planu (#760). Przy parsowaniu instancji jeszcze nie ma, wiec regula
+  /// wisi na szablonie rodziny, a compiler::expandStreamGenerators() daje ja tylko instancji k i kasuje ten numer.
+  /// Pusty dla reguly calej rodziny i zwyklego strumienia.
+  std::optional<int> generatorInstance;
 
   rule(std::string name, std::list<token> condition) : name(std::move(name)), condition(std::move(condition)) {}
 };

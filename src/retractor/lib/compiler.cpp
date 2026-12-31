@@ -1192,16 +1192,10 @@ std::string compiler::expandSchemaWildcards() {
 }
 
 namespace {
-/// Nazwa fizyczna instancji rodziny - ta sama, ktora trafia na dysk i do `xqry`.
-///
-/// Stoi TUTAJ, a nie przy pozostalych pomocnikach generatora, bo siega po nia takze
-/// resolveFieldReferences(), zeby rozpoznac odwolanie do rodziny po jej wlasnej nazwie.
-std::string instanceName(const std::string &family, int ordinal) { return family + "$" + std::to_string(ordinal); }
-
 /// Odmowa odwolania `text` do strumienia `stream`, ktorego nie ma w planie. Rodzina generatora ma osobny tekst, bo jej
 /// nazwa stoi w planie uzytkownika, a strumieniami sa tylko instancje.
 std::string missingStreamRefusal(qTree &plan, const std::string &id, const std::string &text, const std::string &stream) {
-  if (const std::string instance = instanceName(stream, 0); plan.exists(instance))
+  if (const std::string instance = query::instanceName(stream, 0); plan.exists(instance))
     return std::format(
         "Stream '{}' refers to '{}', but '{}' is a stream generator family, not a stream. Use the name of one "
         "instance, for example '{}'.",
@@ -1408,12 +1402,12 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
           // takiego strumienia" o strumieniu, ktory autor przed chwila zadeklarowal, nie mowil
           // o tym nic. Nazwa fizyczna jest zwyklym ID (lekser dopuszcza `$`), wiec droga do pola
           // instancji istnieje i wystarczy ja podac.
-          if (!bFieldFound && coreInstance.exists(instanceName(name, 0)))
+          if (!bFieldFound && coreInstance.exists(query::instanceName(name, 0)))
             return std::format(
                 "Stream '{}' refers to '{}', but '{}' is a stream generator family, not a stream. "
                 "'{}[i]' names an instance only in a FROM clause. In a SELECT list use the instance's own "
                 "name, for example '{}[0]'.",
-                q.id, text, name, name, instanceName(name, 0));
+                q.id, text, name, name, query::instanceName(name, 0));
           if (!bFieldFound)
             return std::format("Stream '{}' refers to '{}', but there is no stream or field '{}'", q.id, text, name);
         } else {
@@ -3897,6 +3891,36 @@ bool mentionsOrdinal(const query &q) {
     }
   return false;
 }
+
+/// Reguly jednej instancji rodziny (#760).
+///
+/// Regula `ON ch$1` zostaje tylko w instancji 1, bez zmian w tresci. W regule `ON ch` nazwa rodziny oznacza rekord
+/// instancji, do ktorej trafia kopia: `ch[0]` staje sie `ch$1[0]`, a `ch.ch_0` - `ch$1.ch$1_0`, bo tak nazywa sie pole
+/// instancji. Pola z `SELECT *` nosza nazwy zrodel, wiec tam zmienia sie tylko nazwa strumienia. Regul SET rodziny tu nie
+/// ma - odrzuca je expandStreamGenerators() - wiec wystarczy warunek.
+void bindInstanceRules(query &instance, const std::string &family, int ordinal) {
+  std::erase_if(instance.lRules, [ordinal](const rule &r) { return r.generatorInstance.value_or(ordinal) != ordinal; });
+  const bool ownFieldNames = std::ranges::none_of(instance.lSchema, [](const field &f) {
+    return std::ranges::any_of(f.lProgram, [](const token &t) { return t.getCommandID() == PUSH_TSCAN; });
+  });
+  for (auto &r : instance.lRules) {
+    if (r.generatorInstance) {
+      r.generatorInstance.reset();
+      continue;
+    }
+    for (auto &t : r.condition) {
+      const std::string text = t.getStr_();
+      // `$` w nawiasie zostaje odmowa resolveTokenReferences(), z tekstem, ktory napisal uzytkownik.
+      if (t.getCommandID() == PUSH_ID2 && text.starts_with(family + "[") && !dependsOnOrdinal(text))
+        t = token(PUSH_ID2, instance.id + text.substr(family.size()));
+      if (t.getCommandID() == PUSH_ID1 && text.starts_with(family + ".")) {
+        std::string name = text.substr(family.size() + 1);
+        if (ownFieldNames && name.starts_with(family + "_")) name = instance.id + name.substr(family.size());
+        t = token(PUSH_ID1, instance.id + "." + name);
+      }
+    }
+  }
+}
 }  // namespace
 
 /// Podstawia numer instancji w jednej kopii szablonu generatora.
@@ -4136,14 +4160,14 @@ std::string compiler::expandStreamGenerators() {
     // numerem w tekscie, a wszystkie pisalyby jedna zmienna planu w tym samym slocie - D3 nie ma
     // miedzy nimi czego rozstrzygac. Stan per instancja (tablice zmiennych) jest poza etapem B.
     for (const auto &r : q.lRules)
-      if (r.action == rule::SET)
+      if (r.action == rule::SET && !r.generatorInstance)
         return "Rule '" + r.name + "' on stream generator '" + q.id + "' uses DO SET: its " + std::to_string(q.generatorSize) +
                " instances would write one variable in the same slot. Attach the rule to a single stream";
 
     for (int ordinal = 0; ordinal < q.generatorSize; ++ordinal) {
       query instance         = q;
       instance.generatorSize = query::notAGenerator;
-      instance.id            = instanceName(q.id, ordinal);
+      instance.id            = query::instanceName(q.id, ordinal);
 
       if (plainNames.contains(instance.id) || !generatedNames.insert(instance.id).second)
         return "Generated stream '" + instance.id + "' collides with a stream that already exists";
@@ -4155,6 +4179,7 @@ std::string compiler::expandStreamGenerators() {
         if (f.field_.rname.starts_with("_")) f.field_.rname = instance.id + f.field_.rname;
 
       if (const std::string status = substituteOrdinal(instance, ordinal); status != "OK") return status;
+      bindInstanceRules(instance, q.id, ordinal);
       plan.push_back(std::move(instance));
     }
   }
@@ -4176,7 +4201,7 @@ std::string compiler::expandStreamGenerators() {
       if (!index || *index < 0 || *index >= family->second)
         return "Stream '" + q.id + "' references '" + t.getStr_() + "' outside the range 0.." +
                std::to_string(family->second - 1);
-      t = token(PUSH_STREAM, instanceName(parts->first, *index));
+      t = token(PUSH_STREAM, query::instanceName(parts->first, *index));
     }
 
   // Slad po `$` poza generatorem. Gramatyka na taki zapis pozwala, bo `$` jest zwyklym

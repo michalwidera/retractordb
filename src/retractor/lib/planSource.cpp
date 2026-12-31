@@ -334,7 +334,9 @@ PlanSource parsePlanText(qTree &plan, const std::string &text, std::string_view 
       retVal.status = status;
       return retVal;
     }
-    retVal.lines.emplace_back(stream_name, stmt);
+    // Regula nie tworzy strumienia. Instancja rodziny nie ma w wykazie wlasnego wiersza, wiec z nazwa z `ON ch$1`
+    // `xqry -t` podawaloby tresc reguly jako zapytanie tego strumienia (#760).
+    retVal.lines.emplace_back(first_keyword == "RULE" ? std::string{} : stream_name, stmt);
   }
   // Ostrzezenie, nie blad (#440, O2): nieuzyta stala nie zmienia planu, ale zwykle znaczy literowke.
   // Zmienna VAR (#531) dostaje to samo ostrzezenie.

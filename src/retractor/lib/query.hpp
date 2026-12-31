@@ -181,6 +181,9 @@ class query {
   static constexpr int notAGenerator = -1;
   int generatorSize                  = notAGenerator;
 
+  /// Nazwa fizyczna instancji rodziny - ta sama, ktora trafia na dysk i do `xqry`.
+  static std::string instanceName(const std::string &family, int ordinal) { return family + "$" + std::to_string(ordinal); }
+
   /// @brief Ogon strumienia: liczba początkowych slotów WŁASNEGO interwału, w których wynik nie jest jeszcze zdefiniowany.
   ///
   /// Zasada brzegu strumienia: te sloty NIE są rekordami - ani zerami, ani NULL-ami. Strumień po prostu jeszcze nie

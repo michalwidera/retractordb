@@ -6,6 +6,7 @@
 #include <format>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -599,70 +600,87 @@ class ParserListener : public RQLBaseListener {
     return text;
   }
 
+  /// Strumien wskazany przez ON: wezel planu i numer instancji, gdy nazwa oznacza instancje rodziny (`ch$1`, #760).
+  ///
+  /// Nazwa strumienia, takze instancji, wygrywa z nazwa rodziny - jak w FROM i na liscie pol. Do 0.1.18 przy strumieniu
+  /// i rodzinie o jednej nazwie regula trafiala do tego z nich, ktory stal wczesniej w tekscie.
+  std::pair<query *, std::optional<int>> ruleTarget(const std::string &stream_name) {
+    query *family = nullptr;
+    std::pair<query *, std::optional<int>> found{nullptr, std::nullopt};
+    for (auto &q : coreInstance) {
+      if (q.generatorSize == query::notAGenerator) {
+        if (q.id == stream_name) return {&q, std::nullopt};
+        continue;
+      }
+      if (q.id == stream_name && family == nullptr) family = &q;
+      for (int k = 0; k < q.generatorSize && found.first == nullptr; ++k)
+        if (query::instanceName(q.id, k) == stream_name) found = {&q, k};
+    }
+    if (found.first == nullptr) found.first = family;
+    return found;
+  }
+
+  /// Nazwy strumieni, na ktorych stanie regula: jeden strumien, jedna instancja albo cala rodzina.
+  static std::vector<std::string> ruleStreams(const query &target, std::optional<int> instance) {
+    if (target.generatorSize == query::notAGenerator) return {target.id};
+    if (instance) return {query::instanceName(target.id, *instance)};
+    std::vector<std::string> streams;
+    for (int k = 0; k < target.generatorSize; ++k)
+      streams.push_back(query::instanceName(target.id, k));
+    return streams;
+  }
+
   /// Plik zrzutu to <strumien>_<regula> z przyrostkiem _dump.tmp albo _dump_K.tmp
   /// (dumpManager::createDumpFile), a przyrostki nie daja tej samej nazwy. Dwie rozne pary o rownym
   /// rdzeniu (regula b_c na a i regula c na a_b) kasowalyby sobie nawzajem pliki zrzutu. Rdzen
   /// porownujemy bez wielkosci liter: na systemie plikow nieczulym na nia (domyslnie macOS) Ab_r
-  /// i ab_R to ten sam plik, a poprawnosc planu nie moze zalezec od hosta. Rodziny generatora
-  /// pomijamy: ich instancje (rodzina$k) maja w nazwie '$', ktorego nie ma w identyfikatorach, wiec
-  /// nie zderzaja sie z niczym, a rdzen samej rodziny nie jest nazwa zadnego pliku.
-  std::string dumpFileCollision(const query &target, const std::string &rule_name) {
-    if (target.generatorSize != query::notAGenerator) return {};
+  /// i ab_R to ten sam plik, a poprawnosc planu nie moze zalezec od hosta. Rodzina generatora pisze
+  /// pliki swoich instancji (rodzina$k), a taka nazwe moze nosic takze zwykly strumien (#760).
+  std::string dumpFileCollision(const query &target, std::optional<int> instance, const std::string &rule_name) {
     const auto stem = [](const std::string &stream, const std::string &name) {
       std::string text = stream + "_" + name;
       std::ranges::transform(text, text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
       return text;
     };
-    const std::string wanted = stem(target.id, rule_name);
-    for (const auto &q : coreInstance) {
-      if (q.generatorSize != query::notAGenerator) continue;
-      for (const auto &existing : q.lRules)
-        if (existing.action == rule::DUMP && stem(q.id, existing.name) == wanted) {  //
-          std::string message = "Rule '";                                            //
-          message                                                                    //
-              .append(rule_name)                                                     //
-              .append("' on stream '")                                               //
-              .append(target.id)                                                     //
-              .append("' would write the same dump file as rule '")                  //
-              .append(existing.name)                                                 //
-              .append("' on stream '")                                               //
-              .append(q.id)                                                          //
-              .append("' (")                                                         //
-              .append(target.id)                                                     //
-              .append("_")                                                           //
-              .append(rule_name)                                                     //
-              .append("_dump*.tmp); rename the rule or the stream");                 //
-          return message;                                                            //
-        }  //
-    }
+    std::map<std::string, std::string> wanted;  // rdzen pliku -> strumien nowej reguly
+    for (const auto &stream : ruleStreams(target, instance))
+      wanted.emplace(stem(stream, rule_name), stream);
+    for (const auto &q : coreInstance)
+      for (const auto &existing : q.lRules) {
+        if (existing.action != rule::DUMP) continue;
+        for (const auto &stream : ruleStreams(q, existing.generatorInstance)) {
+          const auto same = wanted.find(stem(stream, existing.name));
+          if (same == wanted.end()) continue;
+          return fmt::format(
+              "Rule '{0}' on stream '{1}' would write the same dump file as rule '{2}' on stream '{3}' ({1}_{0}_dump*.tmp); "
+              "rename the rule or the stream",
+              rule_name, same->second, existing.name, stream);
+        }
+      }
     return {};
   }
 
   /// Dopina regule do strumienia wskazanego przez ON. Zwraca pusty napis albo powod odmowy;
   /// przy odmowie plan pozostaje nietkniety, wiec wolajacy odrzuca calosc bez sladu po regule.
   std::string buildRule(const std::string &stream_name, const std::string &rule_name) {
-    query *target = nullptr;
-    for (auto &i : coreInstance)
-      if (i.id == stream_name) {
-        target = &i;
-        break;
-      }
-
+    const auto [target, instance] = ruleTarget(stream_name);
     if (target == nullptr)
       return "Rule '" + rule_name + "' refers to stream '" + stream_name + "', but no such stream is defined";
     if (target->isDeclaration())
       return "Rule '" + rule_name + "' cannot be attached to declaration stream '" + stream_name + "'";
     for (const auto &existing : target->lRules)
-      if (existing.name == rule_name) {
+      // Regula calej rodziny stoi na kazdej instancji, a reguly dwoch roznych instancji moga miec jedna nazwe.
+      if (existing.name == rule_name && (!existing.generatorInstance || !instance || *existing.generatorInstance == *instance)) {
         std::string message = "Rule '";
         message += rule_name;
         message += "' is already defined on stream '";
-        message += stream_name;
+        message += existing.generatorInstance ? query::instanceName(target->id, *existing.generatorInstance) : stream_name;
         message += '\'';
         return message;
       }
 
     rule ruleConstruct(rule_name, ruleCondition);
+    ruleConstruct.generatorInstance = instance;
     switch (actionType) {
       case rule::DUMP:
         // Zakres pusty odrzucamy juz tutaj, bo dalej czeka na niego FatalError w
@@ -671,7 +689,7 @@ class ParserListener : public RQLBaseListener {
         if (dump_left >= dump_right)
           return "Rule '" + rule_name + "': dump range [" + std::to_string(dump_left) + ".." + std::to_string(dump_right) +
                  "] is empty, left bound must be less than right bound";
-        if (std::string collision = dumpFileCollision(*target, rule_name); !collision.empty()) return collision;
+        if (std::string collision = dumpFileCollision(*target, instance, rule_name); !collision.empty()) return collision;
         ruleConstruct.action         = rule::DUMP;
         ruleConstruct.dumpRange      = std::make_pair(dump_left, dump_right);
         ruleConstruct.dump_retention = dump_retention;
