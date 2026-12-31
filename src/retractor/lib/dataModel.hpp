@@ -36,6 +36,7 @@
 /// - [datamodel.data-model.17~1] w processRows zbierać zapisy reguł SET całego slotu w buforze i dopiero po przesunięciu źródeł deklarowanych, na samym końcu udanego slotu, przepisywać je do wartości bieżących zmiennych VAR (D1, #531); slot przerwany błędem nie zmienia zmiennych, a jego zapisy nie przechodzą do następnego slotu.
 /// - [datamodel.data-model.18~1] gdy otwarcie magazynu w create zawiedzie z EMFILE, dopisywać do błędu bieżący miękki i twardy RLIMIT_NOFILE, liczbę strumieni planu i wskazówkę podniesienia limitu, bez zmiany kodu błędu i errno.
 /// - [datamodel.data-model.19~1] w create i addQueriesToModel odmawiać strumieniowi wynikowemu, którego magazyn otworzył się z rekordami, podając jego nazwę i liczbę rekordów.
+/// - [datamodel.data-model.20~1] przy niszczeniu modelu z otwartym licznikiem sesji archiwizować wszystkie magazyny pod jednym numerem: numerem sesji, a gdy archiwum któregokolwiek z ich plików już go nosi - pierwszym wolnym zarezerwowanym w liczniku; gdy rezerwacja się nie uda, zostawiać wszystkie pliki pod nazwami roboczymi.
 class dataModel {
  private:
   qTree &coreInstance_;

@@ -46,9 +46,13 @@ bool syncDirectory(const std::filesystem::path &directory, const std::string &so
 
 bool rotateStorageFile(const std::string &source, const std::string &archive) {
   std::error_code ec;
-  const bool overwrites = std::filesystem::exists(archive, ec);
-  if (ec) {
+  const auto occupied = std::filesystem::symlink_status(archive, ec);
+  if (!std::filesystem::status_known(occupied)) {
     SPDLOG_ERROR("Rotation of '{}' to '{}': checking archive failed: {}", source, archive, ec.message());
+    return false;
+  }
+  if (std::filesystem::exists(occupied)) {
+    SPDLOG_ERROR("Rotation of '{}' refused: '{}' already exists and is kept; the data stays in '{}'", source, archive, source);
     return false;
   }
   if (::rename(source.c_str(), archive.c_str()) != 0) {
@@ -56,8 +60,6 @@ bool rotateStorageFile(const std::string &source, const std::string &archive) {
     SPDLOG_ERROR("Failed to rotate file {} to {}: {}", source, archive, std::strerror(error));
     return false;
   }
-  // Nadpisanie istniejacego archiwum musi byc widoczne takze w Release (#281).
-  if (overwrites) SPDLOG_ERROR("Rotation of {} overwrote existing archive {}; its previous content is lost", source, archive);
 
   const std::filesystem::path sourcePath(source);
   const std::filesystem::path archivePath(archive);
@@ -73,6 +75,11 @@ bool rotateStorageFile(const std::string &source, const std::string &archive) {
 }
 
 std::string archiveName(const std::string &file, const int number) { return std::format("{}.old{}", file, number); }
+
+bool archiveTaken(const std::string &file, const int number) {
+  std::error_code ignored;
+  return std::filesystem::exists(std::filesystem::symlink_status(archiveName(file, number), ignored));
+}
 
 std::string storedName(const std::string &file, const int number) { return number < 0 ? file : archiveName(file, number); }
 

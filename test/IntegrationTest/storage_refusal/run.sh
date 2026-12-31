@@ -71,7 +71,7 @@ if [ "$mode" != start ]; then
   fi
 fi
 
-for kind in missing_directory not_directory output_parent output_directory output_link output_shared output_source descriptor_syntax descriptor_schema descriptor_type descriptor_ref text_field source_kind select_syntax select_schema select_type; do
+for kind in missing_directory not_directory output_parent output_directory output_link output_shared output_source archive_output archive_source descriptor_syntax descriptor_schema descriptor_type descriptor_ref text_field source_kind select_syntax select_schema select_type; do
   decl="late_${kind}"
   out="out_${kind}"
   dir=store
@@ -85,6 +85,9 @@ for kind in missing_directory not_directory output_parent output_directory outpu
   rm -rf nosuchdir
   rm -f restart_called
   printf 'old service plan\n' > service_target.rql
+  # Nazwa archiwum wymaga w planie obu stron, a zapytanie ad hoc wnosi jedna, base.rql zas nie ma wyniku.
+  # Droge ad hoc sprawdza it_stale_records-archive_source.
+  if [[ "$mode" = adhoc && "$kind" = archive_* ]]; then continue; fi
   case "$kind" in
     missing_directory|not_directory)
       expected="storage:"
@@ -130,6 +133,22 @@ for kind in missing_directory not_directory output_parent output_directory outpu
       taken=../data.txt
       extra="FILE '$taken' STORAGE DIRECT"
       expected="is in use by stream"
+      ;;
+    archive_output)
+      # Wynik pod nazwa archiwum innego wyniku: start skasowalby albo przeniosl to archiwum, a koniec sesji
+      # nadpisalby dane wyniku (#740).
+      rotation="ROTATION 'counter.txt'"
+      second="SELECT a STREAM first_${kind} FROM $decl"
+      taken="first_${kind}.old7"
+      extra="FILE '$taken' STORAGE DIRECT"
+      expected="is named like a rotation archive of stream 'first_${kind}'"
+      ;;
+    archive_source)
+      # Zrodlo pod nazwa, ktora koniec sesji nada indeksowi wyniku (#740). Reset nie moze naruszyc biezacej sesji.
+      rotation="ROTATION 'counter.txt'"
+      source="store/$out.meta.old$(cat counter.txt 2>/dev/null || echo 0)"
+      cp data.txt "$source"
+      expected="is named like a rotation archive of stream '$out'"
       ;;
     descriptor_syntax)
       printf '{ INTEGER }' >"store/$decl.desc"
@@ -234,7 +253,8 @@ for kind in missing_directory not_directory output_parent output_directory outpu
     output_parent) mkdir -p store/missing_parent ;;
     output_directory) rmdir store/wrong_kind ;;
     output_link) rm store/linked_output ;;
-    output_shared|output_source)
+    archive_source) sed -i.bak "s#'$source'#'data.txt'#" candidate.rql ;;
+    output_shared|output_source|archive_output)
       sed -i.bak "/ STREAM $out /s#FILE '$taken'#FILE 'own_${kind}'#" candidate.rql
       adhoc="SELECT a STREAM $out FROM src FILE 'own_${kind}' STORAGE DIRECT" ;;
     descriptor_*|text_field) rm "store/$decl.desc" ;;

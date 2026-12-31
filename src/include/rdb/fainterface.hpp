@@ -29,7 +29,9 @@ namespace rdb {
 ///   systemowych; magazyn bez retencji trzyma wszystkie rekordy i zwraca 0,
 /// - [fainterface.file-interface.9~1] przez discard() usuwać pliki, które magazyn sam założył obok pliku danych (cień, segmenty
 ///   retencji); po nim akcesor nadaje się tylko do zniszczenia. Domyślnie nie robić nic, bo pozostałe magazyny nie mają takich plików,
-///   a źródło deklarowane należy do operatora.
+///   a źródło deklarowane należy do operatora,
+/// - [fainterface.file-interface.10~1] podawać przez rotatedFiles() pliki, którym zniszczenie akcesora nada nazwę archiwum, a przez
+///   setRotationNumber() pozwalać zmienić numer tego archiwum; akcesor bez rotacji nie podaje żadnego pliku i numeru nie przyjmuje.
 ///
 /// Podstawowe operacje objęte kontraktem polimorficznym:
 /// 1. `read(data, nullBitset, position)` odczytuje rekord z magazynu i wypełnia `nullBitset`, jeśli implementacja wspiera metadane null.
@@ -152,6 +154,12 @@ struct FileInterface {
 
   /// @brief Porzuca magazyn jednorazowy: usuwa pliki, których nazwy zna tylko akcesor. Wołać tuż przed zniszczeniem.
   virtual void discard() {}
+
+  /// @brief Pliki pod nazwami roboczymi, którym destruktor nada przyrostek `.old<N>`; bez rotacji lista jest pusta.
+  [[nodiscard]] virtual std::vector<std::string> rotatedFiles() const { return {}; }
+
+  /// @brief Zmienia numer archiwum, pod który trafi magazyn otwarty z rotacją; ujemny zostawia pliki pod nazwami roboczymi.
+  virtual void setRotationNumber(int /*number*/) {}
 
   virtual ~FileInterface() = default;
 };

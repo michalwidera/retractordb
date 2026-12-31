@@ -21,7 +21,7 @@ namespace rdb {
 /// - [faccposix.posix-binary-file.7~2] przez discard() zamykać deskryptor bez fsync, usuwać plik i rezygnować z rotacji - dla właściciela, który porzuca plik celowo,
 /// - [faccposix.posix-binary-file.8~1] przy tworzeniu obiektu odtwarzać spójny stan istniejącego pliku przez przycięcie niepełnego końca do wielokrotności rozmiaru rekordu,
 /// - [faccposix.posix-binary-file.9~1] przy niszczeniu obiektu zamykać deskryptor pliku i podejmować próbę utrwalenia danych przez fsync,
-/// - [faccposix.posix-binary-file.10~1] jeśli parametr percounter jest nieujemny, próbować po zamknięciu przemianować plik do postaci `<nazwa>.old<percounter>`,
+/// - [faccposix.posix-binary-file.10~2] jeśli parametr percounter jest nieujemny, próbować po zamknięciu przemianować plik do postaci `<nazwa>.old<percounter>`, a gdy ta nazwa jest zajęta - zostawić oba pliki bez zmian,
 /// - [faccposix.posix-binary-file.11~1] po nieudanym dopisaniu przywracać długość pliku sprzed zapisu i zwracać kod błędu zapisu; udany zapis nie wykonuje w tym celu żadnych wywołań systemowych,
 /// - [faccposix.posix-binary-file.12~1] gdy urwanego końca pliku nie da się usunąć (po nieudanym dopisaniu albo przy tworzeniu obiektu), odrzucać dopisania i nadpisania z EIO aż do udanego purge; odczyt działa dalej,
 /// - [faccposix.posix-binary-file.13~1] dla numeru archiwum innego niż kLiveFile otwierać plik `<nazwa>.old<archive>` wyłącznie do odczytu: nie tworzyć go, nie przycinać ani nie rotować, brak pliku zgłaszać przez initializationError(), a każdy zapis i purge odrzucać z EROFS.
@@ -67,6 +67,7 @@ class posixBinaryFile : public FileInterface {
   /// @brief Zamyka i usuwa plik bez fsync, wylacza rotacje w destruktorze (groupFile: retencja i purge).
   ///        Obiekt nie nadaje sie potem do zapisu.
   void discard() override;
-  void suppressRotation() { percounter_ = -1; }
+  [[nodiscard]] std::vector<std::string> rotatedFiles() const override;
+  void setRotationNumber(int number) override;
 };
 }  // namespace rdb

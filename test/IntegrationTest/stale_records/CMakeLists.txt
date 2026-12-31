@@ -14,7 +14,9 @@ foreach(
   adhoc_reset
   adhoc_rotation
   adhoc_type
-  adhoc_retention)
+  adhoc_retention
+  archive_source
+  archive_taken)
   # covers: executorsm.executorsm.25~1
   add_test(
     NAME ${TestID}-${scenario}

@@ -52,6 +52,7 @@ struct PlanSource {
 ///   Zakres testow: `PlanSource.cleanup_errors_leave_files_but_do_not_stop_the_start` (pominiety pod root; tresci ostrzezenia nie sprawdza, bo Release wycina SPDLOG_WARN).
 /// - [plansource.drop-stale-plan-artifacts.6~1] archiwizować pod numerem przerwanej sesji, o jeden mniejszym od zapisanego w pliku licznika, a gdy numeru 0 jeszcze nie rozdano albo archiwum któregoś z plików już go nosi - pod pierwszym wolnym numerem zarezerwowanym w liczniku; istniejącego archiwum nie nadpisywać.
 /// - [plansource.drop-stale-plan-artifacts.7~1] zwracać błąd licznika albo przemianowania, a pliki tej archiwizacji zostawiać wtedy pod dawnymi nazwami.
+/// - [plansource.drop-stale-plan-artifacts.8~1] przy dyrektywie `:ROTATION` przesuwać na końcu licznik, jednym zapisem, na pierwszy numer, którego nie nosi jeszcze archiwum żadnego węzła plikowego planu; gdy numer z licznika jest wolny, licznika nie ruszać ani nie tworzyć.
 ///
 /// @note Katalog domyslny konfiguracji dopisuje do planu wolajacy. Wolac przed otwarciem licznika sesji:
 ///       numer zarezerwowany dla zastanych plikow ma byc mniejszy od numeru nowej sesji. Do 0.1.16 przy
@@ -141,15 +142,21 @@ struct PlanSource {
 /// - [plansource.check-file-owners.4~1] porównywać ścieżki rozwiązane względem katalogu roboczego i dowiązań, bez rozróżniania wielkości liter; w ścieżce wyniku nie rozwiązywać ostatniego członu.
 /// - [plansource.check-file-owners.5~1] przyjmować źródło wspólne dla kilku deklaracji, także gdy leży w katalogu magazynu.
 /// - [plansource.check-file-owners.6~1] przy niepustej liście nazw badać tylko pliki zapisywane przez węzły z listy, porównując je ze wszystkimi węzłami planu.
-/// - [plansource.check-file-owners.7~1] nie zmieniać ani nie otwierać żadnego pliku.
+/// - [plansource.check-file-owners.7~2] nie zmieniać żadnego pliku i nie otwierać żadnego poza plikiem licznika, z którego odczytuje numer następnej sesji.
+/// - [plansource.check-file-owners.8~1] przy `:ROTATION` odrzucać z klasą Plan plan, w którym licznik albo plik zapisywany nazywa się jak archiwum `.old<N>` któregoś z węzłów plikowych, dla każdego N, a źródło deklaracji - dla N nie mniejszego od numeru najbliższego archiwum; archiwum to plik danych, cień, `.meta` z cieniem i segmenty retencji z cieniami.
+/// - [plansource.check-file-owners.9~1] za numer najbliższego archiwum brać session, a bez niego numer z pliku licznika (brak pliku to 0); gdy licznika nie da się odczytać, źródeł nie porównywać z archiwami.
 ///
 /// @note #708: magistrala porownuje pliki tylko miedzy instancjami. Do 0.1.16 dwa wyniki w jednym pliku konczyly
 ///       proces bledem krytycznym przy pierwszym zapisie, a wynik wskazujacy zrodlo - przez `FILE` albo sama
 ///       nazwe strumienia - kasowal plik uzytkownika w dropStalePlanArtifacts. Segmenty licza sie zawsze, bo
 ///       start kasuje je takze po poprzednim planie: strumienie `x` i `x_segment_0` nie moga stac obok siebie.
 ///       Ad-hoc moze zadeklarowac zrodlo, ktore dzialajacy plan wlasnie pisze - niczego to nie kasuje.
+///       #740: do 0.1.18 koniec sesji nadpisywal zrodlo o nazwie jej archiwum. Numery tylko rosna, wiec plan
+///       raz przyjety nie zostanie z tego powodu odrzucony po restarcie, chyba ze ktos cofnie licznik.
+///
+/// @param session numer biezacej sesji dla zapytania ad hoc: w pliku licznika stoi juz nastepny
 [[nodiscard]] rdb::Refusal checkFileOwners(const qTree &plan, std::string_view defaultStorageDir,
-                                           const std::vector<std::string> &streamNames = {});
+                                           const std::vector<std::string> &streamNames = {}, std::optional<int> session = {});
 
 /// Funkcja checkPlanStorage powinna:
 /// - [plansource.check-plan-storage.1~2] wykonywać kolejno checkStorageDirectory, checkFileOwners, checkKeptStores, checkDescriptorFiles, checkDeclaredSources i checkOutputFilesOpenable z tymi samymi argumentami i zwracać pierwszą niepustą odmowę.
@@ -158,7 +165,7 @@ struct PlanSource {
 /// @note Wspolny preflight czterech drog (#473), przed kasowaniem plikow, importem i rezerwacja. Pusta lista
 ///       oznacza wymiane calego planu; lista nazw - nowe strumienie ad-hoc.
 [[nodiscard]] rdb::Refusal checkPlanStorage(qTree &plan, std::string_view defaultStorageDir,
-                                            const std::vector<std::string> &streamNames = {});
+                                            const std::vector<std::string> &streamNames = {}, std::optional<int> session = {});
 
 /// Wynik checkRotationCounter(): pusty `refusal` = plan bez `:ROTATION` albo licznik uzyteczny.
 /// @requirements-exempt CounterCheck: Wynik sprawdzenia licznika rotacji; sprawdzenie realizuje funkcja modulu.

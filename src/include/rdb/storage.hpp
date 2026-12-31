@@ -98,7 +98,10 @@ enum class WriteStatus : std::uint8_t {
 ///   odrzucać z Errc::Config; brak danych archiwum kończy otwarcie błędem,
 /// - [storage.storage.16~1] podawać przez firstRetained() indeks najstarszego rekordu, który da się jeszcze odczytać: dla źródła
 ///   deklarowanego z bufora historii, dla pozostałych magazynów z FileInterface::firstRetained(); getRecordsCount() i indeksy
-///   rekordów pozostają liczone od początku strumienia.
+///   rekordów pozostają liczone od początku strumienia,
+/// - [storage.storage.17~1] przez rotatedFiles() podawać wszystkie pliki, którym zamknięcie magazynu nada nazwę archiwum: dane, cień
+///   i segmenty z akcesora oraz indeks metadanych z cieniem, a dla źródła deklarowanego, MEMORY, magazynu dysponowalnego
+///   i otwartego bez rotacji pustą listę; przez setRotationNumber() zmieniać numer archiwum wszystkich tych plików naraz.
 ///
 /// @note Klasa sama nie implementuje fizycznego formatu magazynu; deleguje operacje I/O do accessor_.
 /// @note Semantyka nullfill i gap dotyczy tylko ścieżki zapisu z włączonym mechanizmem gap detection (configureGapDetection()).
@@ -248,6 +251,12 @@ class storage {
 
   /// @brief Sciezka indeksu metadanych otwartego magazynu, takze archiwum i pliku spod REF.
   [[nodiscard]] const std::string &metaIndexFile() const { return paths_.metaIndexFile(); }
+
+  /// @brief Pliki pod nazwami roboczymi, ktorym zamkniecie nada przyrostek `.old<N>`.
+  [[nodiscard]] std::vector<std::string> rotatedFiles() const;
+
+  /// @brief Zmienia numer archiwum magazynu otwartego z rotacja; ujemny zostawia jego pliki pod nazwami roboczymi.
+  void setRotationNumber(int number);
 
   /// @brief Katalogi spoza katalogu magazynu, do których REF z wczytanego `.desc` może przenieść
   ///        zapisywalny plik danych (`storage.ref_dirs`, #278). Wołać przed attachDescriptor().

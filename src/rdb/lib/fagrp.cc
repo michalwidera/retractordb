@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <ranges>
 #include <string_view>
@@ -133,7 +134,7 @@ groupFile<T>::groupFile(const std::string_view fileName,  //
         initializationError_ = vec_.back()->initializationError();
         initializationErrno_ = vec_.back()->initializationErrno();
         for (auto &segment : vec_)
-          segment->suppressRotation();
+          segment->setRotationNumber(kLiveFile);
         break;
       }
       const auto segmentCount = vec_.back()->count();
@@ -143,7 +144,7 @@ groupFile<T>::groupFile(const std::string_view fileName,  //
         initializationError_ = segmentCount.error().message();
         initializationErrno_ = segmentCount.error().err();
         for (auto &segment : vec_)
-          segment->suppressRotation();
+          segment->setRotationNumber(kLiveFile);
         break;
       }
       writeCount_ = *segmentCount;
@@ -174,6 +175,21 @@ void groupFile<T>::discard() {
     T(filename_ + "_segment_" + std::to_string(i), descriptor_, percounter_, followFinalLink_, archive_).discard();
   }
   skippedSegments_.clear();
+}
+
+template <typename T>
+std::vector<std::string> groupFile<T>::rotatedFiles() const {
+  std::vector<std::string> files;
+  for (const auto &segment : vec_)
+    std::ranges::move(segment->rotatedFiles(), std::back_inserter(files));
+  return files;
+}
+
+template <typename T>
+void groupFile<T>::setRotationNumber(const int number) {
+  if (percounter_ >= 0) percounter_ = number;
+  for (auto &segment : vec_)
+    segment->setRotationNumber(number);
 }
 
 template <typename T>

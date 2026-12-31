@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -283,7 +284,9 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
       rotation.filename = pCounterPtr->filename();
       coreInstanceCopy.push_back(rotation);
     }
-    if (const rdb::Refusal refusal = checkPlanStorage(coreInstanceCopy, activeStorageDir, adHocStreams);
+    // Numer biezacej sesji, bo to ona zapisze archiwa nowych strumieni; w pliku licznika stoi juz nastepny (#740).
+    if (const rdb::Refusal refusal = checkPlanStorage(coreInstanceCopy, activeStorageDir, adHocStreams,
+                                                      pCounterPtr ? std::optional(pCounterPtr->getCount()) : std::nullopt);
         !refusal.message.empty()) {
       ptRetval.put("db", "Rejected: " + refusal.message);
       SPDLOG_ERROR("AdHoc rejected: {}", refusal.message);

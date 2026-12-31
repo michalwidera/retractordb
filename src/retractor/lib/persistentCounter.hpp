@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "rdb/error.hpp"
 
@@ -28,6 +29,8 @@
 /// - [persistentcounter.persistent-counter.6~1] po nieudanym zapisie lub rename usuwać plik tymczasowy, a porażkę fsync katalogu po udanym rename zgłaszać w logu bez odmowy.
 /// - [persistentcounter.persistent-counter.7~1] przez getCount zwracać numer bieżącej sesji N.
 /// - [persistentcounter.persistent-counter.8~1] przez filename zwracać ścieżkę podaną w create.
+/// - [persistentcounter.persistent-counter.9~1] przez skipTo zapisywać numer następnej sesji jednym zapisem według zasad z punktów 5 i 6, a po nieudanym zapisie zwracać Errc::IO.
+/// - [persistentcounter.persistent-counter.10~1] przez freeArchiveNumber zwracać podany numer, gdy żaden z plików nie ma archiwum pod tym numerem, a dla numeru zajętego albo ujemnego - pierwszy wolny spośród numerów rezerwowanych kolejno w liczniku; błąd rezerwacji zwracać.
 class PersistentCounter {
  public:
   /// Odczyt pliku licznika bez rezerwacji numeru. Rozdziela przyczyne: brak pliku jest stanem
@@ -44,6 +47,13 @@ class PersistentCounter {
 
   /// Wczytuje numer biezacej sesji i rezerwuje nastepny. Odmowa jak w opisie wyzej.
   [[nodiscard]] static rdb::Result<std::unique_ptr<PersistentCounter>> create(std::string initFilename);
+
+  /// Nastepna sesja dostanie numer @p number: pomija numery, ktore nosza juz istniejace archiwa (#740).
+  [[nodiscard]] static rdb::Result<> skipTo(const std::string &filename, int number);
+
+  /// Jeden numer archiwum dla wszystkich @p files (nazwy robocze): @p number, a gdy zajety - nowy, z licznika.
+  [[nodiscard]] static rdb::Result<int> freeArchiveNumber(const std::vector<std::string> &files, int number,
+                                                          const std::string &counterFile);
   [[nodiscard]] int getCount() const;
   [[nodiscard]] const std::string &filename() const;
 

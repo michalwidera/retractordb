@@ -16,6 +16,7 @@
 #include "rdb/descriptorIO.hpp"
 #include "rdb/faccbindev.hpp"
 #include "rdb/probe.hpp"  // sonda K6: objętość materializacji
+#include "rdb/storageShadow.hpp"
 
 namespace rdb {
 
@@ -190,6 +191,22 @@ storage::~storage() {
     // Bez nowego pliku roboczego: destruktor indeksu nie moze odtworzyc starego .meta.
     if (auto rotated = metaData_->rotate(percounter_, false); !rotated) SPDLOG_ERROR("{}", rotated.error().message());
   }
+}
+
+std::vector<std::string> storage::rotatedFiles() const {
+  if (percounter_ < 0 || isDisposable_ || isDeclared() || isMemoryBackedStorage() || !accessor_) return {};
+  std::vector<std::string> files = accessor_->rotatedFiles();
+  if (metaData_) {
+    files.push_back(paths_.metaIndexFile());
+    if (accessor_->hasShadow()) files.push_back(storageShadow::metaShadowFilePath(paths_.metaIndexFile()));
+  }
+  return files;
+}
+
+void storage::setRotationNumber(const int number) {
+  if (percounter_ < 0) return;
+  percounter_ = number;
+  if (accessor_) accessor_->setRotationNumber(number);
 }
 
 bool storage::isDeclared() const { return isDeclaredType(storageType_); }

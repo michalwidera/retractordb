@@ -13,6 +13,8 @@
 #   adhoc_rotation   jak adhoc_restart, ale pod ROTATION: stare pliki ida do archiwum
 #   adhoc_type       jak adhoc_restart, ale stare pliki maja inny typ pola: znikaja tak samo jak przy starcie
 #   adhoc_retention  jak adhoc_rotation, ale z inna RETENTION niz w zachowanym .desc: odmowa jak przy starcie
+#   archive_source   zrodlo pod nazwa archiwum, ktore sesja dopiero zapisze: odmowa; starsze archiwum wolno czytac (#740)
+#   archive_taken    numer sesji nosza juz inne pliki: po skasowaniu licznika i w trakcie sesji; nic nie ginie (#740)
 #
 # Kazda sesja czyta inny zakres wartosci, wiec check.py rozpoznaje sesje po samych danych.
 set -e
@@ -232,6 +234,98 @@ case "$1" in
     xqry -a "$ADHOC RETENTION 10 2" > adhoc.txt 2>&1 || fail "ta sama RETENTION odrzucona: $(cat adhoc.txt)"
     xqry -k
     server_wait_exit
+    ;;
+
+  archive_source)
+    printf '10\n20\n30\n40\n' > saved/source
+    cat > named.rql <<'RQL'
+ROTATION 'temp/counter'
+STORAGE 'temp'
+DECLARE a INTEGER STREAM src, 1 TEXTFILE 'temp/out.old0'
+SELECT a STREAM out FROM src
+RQL
+    cp saved/source temp/out.old0
+    rc=0
+    xretractor named.rql -m 3 -r -k -f > refused.txt 2>&1 || rc=$?
+    [ "$rc" -eq "$(errno_value EPROTO)" ] || fail "kod $rc zamiast EPROTO: $(cat refused.txt)"
+    grep -q "source 'temp/out.old0' is named like a rotation archive of stream 'out'" refused.txt || fail "inna odmowa: $(cat refused.txt)"
+    cmp saved/source temp/out.old0
+    [ "$(ls temp)" = "out.old0" ] || fail "odmowa zmienila katalog magazynu"
+    rm temp/out.old0
+
+    # Archiwum sesji 0 jest zrodlem sesji 1.
+    source_values 100 199
+    offline rotation.rql
+    cp temp/o.old0 saved/o.old0
+    cat > older.rql <<'RQL'
+ROTATION 'temp/counter'
+STORAGE 'temp'
+DECLARE d INTEGER STREAM old, 1/50 BINFILE 'temp/o.old0'
+SELECT old[0] STREAM o FROM old
+RQL
+    offline older.rql
+    cmp saved/o.old0 temp/o.old0
+    python3 check.py temp/o.old1 temp/o.meta.old1 100 139 30
+
+    # Ad hoc: archiwum numer 2 zapisze dopiero biezaca sesja, choc w liczniku stoi juz 3.
+    source_values 1000 1999
+    server_start rotation.rql -k
+    wait_records temp/s 10
+    cp saved/source temp/s.old2
+    if xqry -a "DECLARE a INTEGER STREAM late, 1/50 TEXTFILE 'temp/s.old2'" > refused.txt 2>&1; then
+      fail "przyjete zrodlo o nazwie archiwum biezacej sesji"
+    fi
+    grep -q "source 'temp/s.old2' is named like a rotation archive of stream 's'" refused.txt || fail "inna odmowa: $(cat refused.txt)"
+    xqry -a "DECLARE a INTEGER STREAM earlier, 1/50 BINFILE 'temp/o.old1'" > adhoc.txt 2>&1 ||
+      fail "odrzucone archiwum wczesniejszej sesji: $(cat adhoc.txt)"
+    wait_records temp/s 30
+    xqry -k
+    server_wait_exit
+    cmp saved/source temp/s.old2
+    # Plik polozony w trakcie sesji zajal jej numer, wiec cala sesja ma nastepny.
+    for file in s o; do python3 check.py "temp/$file.old3" "temp/$file.meta.old3" 1000 1999 20; done
+    only_archives
+    ;;
+
+  archive_taken)
+    # Dwie zwykle sesje: oba komplety archiwow zostaja, kazdy z danymi swojej sesji.
+    source_values 100 199
+    offline rotation.rql
+    source_values 200 299
+    offline rotation.rql
+    for file in s o; do
+      python3 check.py "temp/$file.old0" "temp/$file.meta.old0" 100 199 30
+      python3 check.py "temp/$file.old1" "temp/$file.meta.old1" 200 299 30
+    done
+    only_archives
+    for file in temp/*.old[01]; do cp "$file" saved/; done
+    kept() { for file in saved/*; do cmp "$file" "temp/$(basename "$file")" || fail "$(basename "$file") zmienione: $1"; done; }
+
+    # Skasowany licznik zaczyna od pierwszego wolnego numeru.
+    rm temp/counter
+    source_values 300 399
+    offline rotation.rql
+    kept "sesja po skasowaniu licznika"
+    for file in s o; do python3 check.py "temp/$file.old2" "temp/$file.meta.old2" 300 399 30; done
+    [ "$(cat temp/counter)" -eq 3 ] || fail "licznik $(cat temp/counter), oczekiwano 3"
+    only_archives
+
+    # Cudzy plik pod nazwa archiwum indeksu jednego strumienia powstaje w trakcie sesji 3: numer zmienia cala sesja.
+    source_values 1000 1999
+    server_start rotation.rql -k
+    wait_records temp/s 20
+    echo foreign > temp/s.meta.old3
+    xqry -k
+    server_wait_exit
+    kept "zamkniecie sesji z zajetym numerem"
+    [ "$(cat temp/s.meta.old3)" = foreign ] || fail "nadpisany plik polozony w trakcie sesji"
+    for file in s o; do python3 check.py "temp/$file.old4" "temp/$file.meta.old4" 1000 1999 20; done
+    [ "$(find temp -name '*.old3')" = temp/s.meta.old3 ] || fail "sesja podzielona miedzy numery: $(ls temp)"
+    only_archives
+
+    source_values 2000 2999
+    offline rotation.rql
+    for file in s o; do python3 check.py "temp/$file.old5" "temp/$file.meta.old5" 2000 2999 30; done
     ;;
 
   *)

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -25,6 +26,7 @@
 #include "rdb/memoryStore.hpp"
 #include "rdb/payload.hpp"
 #include "rdb/storage.hpp"
+#include "rdb/storageRotation.hpp"
 #include "rdbResult.hpp"
 
 // Tests intentionally use raw arrays and direct optional access to exercise binary storage semantics.
@@ -970,6 +972,56 @@ TEST(xrdb, startup_gap_uses_the_data_file_age_and_survives_reopen) {
     EXPECT_TRUE(segments[1].isGap);
     EXPECT_EQ(segments[1].recordCount, 2U);
   }
+  std::filesystem::remove_all(root);
+}
+
+// Lista plikow do archiwum decyduje o numerze calej sesji, wiec nie moze pominac zadnego pliku, ktory zamkniecie
+// przemianuje, ani podac cudzego. Zmiana numeru obejmuje je wszystkie, takze indeks z cieniem (#740).
+TEST(xrdb, storage_lists_every_rotated_file_and_moves_them_under_one_number) {
+  // covers: storage.storage.17~1
+  const std::filesystem::path root = "ut-rotated-files";
+  const rdb::Descriptor descriptor("v", 4, 1, rdb::INTEGER);
+  const auto filesIn = [&root] {
+    std::vector<std::string> names;
+    for (const auto &entry : std::filesystem::directory_iterator(root))
+      if (entry.path().extension() != ".desc") names.push_back(entry.path().string());
+    std::ranges::sort(names);
+    return names;
+  };
+  for (const std::string type : {"DIRECT", "DEFAULT", "POSIX", "POSIXSHD", "GENERIC", "MEMORY"}) {
+    for (const auto &[opened, changed] : std::vector<std::pair<int, int>>{{3, 3}, {3, 8}, {3, rdb::kLiveFile}, {-1, 8}}) {
+      SCOPED_TRACE(type + ": " + std::to_string(opened) + " -> " + std::to_string(changed));
+      std::filesystem::remove_all(root);
+      std::filesystem::create_directory(root);
+      const bool rotates = opened >= 0 && type != "MEMORY";
+      std::vector<std::string> live;
+      {
+        auto storage = rdbtest::ok(rdb::storage::create("result", "result", root.string(), type, false, false, opened));
+        EXPECT_TRUE(storage->rotatedFiles().empty()) << "przed attachDescriptor() nie ma plikow";
+        ASSERT_RDB_OK(storage->attachDescriptor(&descriptor));
+        storage->getPayload()->setItem(0, 1);
+        EXPECT_EQ(rdbtest::ok(storage->write()), rdb::WriteStatus::Ok);
+        EXPECT_EQ(rdbtest::ok(storage->write(0)), rdb::WriteStatus::Ok);
+        live       = filesIn();
+        auto files = storage->rotatedFiles();
+        std::ranges::sort(files);
+        EXPECT_EQ(files, rotates ? live : std::vector<std::string>{});
+        storage->setRotationNumber(changed);
+      }
+      if (rotates && changed >= 0)
+        for (auto &file : live)
+          file = rdb::archiveName(file, changed);
+      std::ranges::sort(live);
+      EXPECT_EQ(filesIn(), live);
+    }
+  }
+  // Magazyn dysponowalny znika przy zamknieciu, wiec niczego nie archiwizuje.
+  auto disposable = rdbtest::ok(rdb::storage::create("result", "result", root.string(), "DEFAULT", false, false, 3));
+  ASSERT_RDB_OK(disposable->attachDescriptor(&descriptor));
+  EXPECT_FALSE(disposable->rotatedFiles().empty());
+  disposable->setDisposable(true);
+  EXPECT_TRUE(disposable->rotatedFiles().empty());
+  disposable.reset();
   std::filesystem::remove_all(root);
 }
 

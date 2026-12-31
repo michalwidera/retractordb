@@ -11,16 +11,23 @@ namespace rdb {
 
 /// Funkcja rotateStorageFile powinna:
 /// - [storagerotation.rotate-storage-file.1~1] przemianowywać plik source na archive i utrwalać wpisy katalogu źródła i katalogu archiwum (jednego, gdy jest wspólny), próbując utrwalić drugi katalog także po błędzie pierwszego.
-/// - [storagerotation.rotate-storage-file.2~1] logować jako ERROR nadpisanie istniejącego archiwum, także w Release.
+/// - [storagerotation.rotate-storage-file.2~2] gdy nazwa archive jest zajęta, także przez dowiązanie, zostawiać oba pliki bez zmian i zwracać false z diagnostyką ERROR.
 /// - [storagerotation.rotate-storage-file.3~1] zwracać false z diagnostyką ERROR przy błędzie sprawdzenia archiwum, przemianowania albo utrwalenia katalogu, także gdy rename się udał.
 ///
-/// @note Nie jest to transakcja rodziny plikow ani utrwalenie zawartosci samego pliku. Nadpisanie archiwum
-///       widoczne w Release od #281.
+/// @note Nie jest to transakcja rodziny plikow ani utrwalenie zawartosci samego pliku. Do 0.1.18 zajeta nazwa
+///       archiwum byla nadpisywana, a slad zostawal tylko w logu (#740). Wolny numer dla calej sesji wybiera
+///       wczesniej wolajacy (PersistentCounter::freeArchiveNumber); ta kontrola lapie plik, ktory powstal potem.
 [[nodiscard]] bool rotateStorageFile(const std::string &source, const std::string &archive);
 
 /// Funkcja archiveName powinna:
 /// - [storagerotation.archive-name.1~1] zwracać `<file>.old<number>`, czyli nazwę, pod którą plik archiwizuje także koniec sesji.
 [[nodiscard]] std::string archiveName(const std::string &file, int number);
+
+/// Funkcja archiveTaken powinna:
+/// - [storagerotation.archive-taken.1~1] zwracać true, gdy pod nazwą archiveName(file, number) istnieje jakikolwiek wpis katalogu, także dowiązanie donikąd, a przy błędzie sprawdzenia false.
+///
+/// @note Blad stat() nie zajmuje numeru: szukanie wolnego nie mialoby konca, a przyczyne zglosi rename().
+[[nodiscard]] bool archiveTaken(const std::string &file, int number);
 
 /// Numer oznaczajacy zywy plik zamiast archiwum, jak -1 w percounter.
 inline constexpr int kLiveFile = -1;

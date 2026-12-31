@@ -38,6 +38,15 @@ genericBinaryFile::~genericBinaryFile() {
   }
 }
 
+std::vector<std::string> genericBinaryFile::rotatedFiles() const {
+  if (percounter_ < 0) return {};
+  return {filename_};
+}
+
+void genericBinaryFile::setRotationNumber(const int number) {
+  if (percounter_ >= 0) percounter_ = number;
+}
+
 auto genericBinaryFile::name() -> std::string & { return filename_; }
 
 Result<size_t> genericBinaryFile::count() {

@@ -24,10 +24,12 @@
 
 #include "CRSMath.hpp"
 #include "executorsmState.hpp"
+#include "persistentCounter.hpp"
 #include "rdb/convertTypes.hpp"
 #include "rdb/error.hpp"
 #include "rdb/probe.hpp"
 #include "rdb/rationalFormat.hpp"
+#include "rdb/storageRotation.hpp"
 #include "SOperations.hpp"
 
 namespace {
@@ -197,7 +199,29 @@ rdb::Result<std::unique_ptr<dataModel>> dataModel::create(qTree &coreInstance, r
   return self;
 }
 
-dataModel::~dataModel() = default;
+// Magazyny archiwizuja sie w swoich destruktorach, kazdy osobno. Start wybral numer wolny dla calego planu
+// (dropStalePlanArtifacts), ale plik o nazwie archiwum mogl powstac w trakcie sesji albo nalezec do strumienia ad hoc.
+// Decyzja zapada tu, przed pierwszym z nich: dane pod innym numerem niz ich indeks nie dalyby sie razem otworzyc (#740).
+dataModel::~dataModel() {
+  if (!pCounterPtr) return;
+  std::vector<std::string> files;
+  for (const auto &[id, runtime] : qSet)
+    std::ranges::move(runtime->outputPayload->rotatedFiles(), std::back_inserter(files));
+
+  const int session = pCounterPtr->getCount();
+  const auto number = PersistentCounter::freeArchiveNumber(files, session, pCounterPtr->filename());
+  if (number && *number == session) return;
+  if (number)
+    SPDLOG_ERROR("Rotation number {} is already used by an existing archive, which is kept; this session is archived as .old{}",
+                 session, *number);
+  else
+    SPDLOG_ERROR(
+        "Rotation number {} is already used by an existing archive and no other can be reserved: {}; the files of this "
+        "session keep their names and the next start archives them",
+        session, number.error().message());
+  for (const auto &[id, runtime] : qSet)
+    runtime->outputPayload->setRotationNumber(number ? *number : rdb::kLiveFile);
+}
 
 std::string dataModel::addQueriesToModel(const std::vector<std::string> &ids) {
   // Trzy przebiegi, zeby porazka nie zostawila modelu w polowie: sprawdzenie kazdej nazwy,

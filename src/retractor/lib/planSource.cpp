@@ -14,6 +14,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <system_error>
 #include <tuple>
@@ -87,18 +88,35 @@ std::vector<std::string> storeFiles(const std::filesystem::path &dir, const quer
   return retVal;
 }
 
+/// Nazwa pliku do porownan. Bez wielkosci liter, jak rdzen pliku DO DUMP: na systemie plikow nieczulym na nia
+/// (domyslnie macOS) to jeden plik, a poprawnosc planu nie moze zalezec od hosta.
+std::string keyOf(std::string path) {
+  std::ranges::transform(path, path.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return path;
+}
+
+/// Pliki wynikow, ktorym koniec sesji nada nazwe archiwum, bez segmentow retencji -> strumien.
+using RotatedFiles = std::map<std::string, const query *>;
+
+/// Strumien, ktorego archiwum o numerze co najmniej @p first nazywa sie jak plik @p key; nullptr, gdy takiego nie ma.
+const query *archivedStream(const RotatedFiles &rotated, const std::string &key, const int first) {
+  const auto archived = rdb::parseArchiveName(key);
+  if (!archived || archived->number < first) return nullptr;
+  if (const auto it = rotated.find(archived->file); it != rotated.end()) return it->second;
+  if (const auto data = segmentedFile(archived->file))
+    if (const auto it = rotated.find(std::string(*data)); it != rotated.end()) return it->second;
+  return nullptr;
+}
+
 /// Kolizja plikow w planie: plik, ktory napisze wezel z listy (pusta = caly plan), ma juz innego
 /// wlasciciela - wezel, zrodlo deklaracji albo licznik rotacji. Pusty napis, gdy kolizji nie ma. Wezel
 /// wynikowy odpowiada za cala rodzine z segmentami, bo cala kasuje clearStore(), takze gdy plan nie ma
 /// RETENTION. Zrodlo jest tylko czytane, wiec dwie deklaracje moga je dzielic.
+///
+/// Z licznikiem rotacji kolizja jest takze nazwa archiwum ktoregos z wynikow (#740). Zrodlo wolno czytac z archiwum
+/// sesji wczesniejszej niz @p session, czyli numer najblizszego archiwum; nullopt, gdy tego numeru nie da sie odczytac.
 std::string fileConflict(const qTree &plan, const std::filesystem::path &dir, const std::vector<std::string> &streamNames,
-                         const std::string &counterFile) {
-  // Bez wielkosci liter, jak rdzen pliku DO DUMP: na systemie plikow nieczulym na nia (domyslnie macOS)
-  // to jeden plik, a poprawnosc planu nie moze zalezec od hosta.
-  const auto keyOf = [](std::string path) {
-    std::ranges::transform(path, path.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return path;
-  };
+                         const std::string &counterFile, const std::optional<int> session) {
   std::map<std::string, std::string> owners;    // plik -> wlasciciel w postaci do komunikatu
   std::map<std::string, std::string> stores;    // plik danych -> wlasciciel, do ktorego naleza tez segmenty
   std::map<std::string, std::string> segments;  // plik danych -> wlasciciel pliku o nazwie jego segmentu
@@ -159,7 +177,53 @@ std::string fileConflict(const qTree &plan, const std::filesystem::path &dir, co
                          (dir / (q.filename.empty() ? q.id : q.filename)).string(), it->second);
     stores.emplace(data, owner);
   }
+
+  if (counterFile.empty()) return {};
+  RotatedFiles rotated;
+  for (const auto &q : plan)
+    if (!q.isCompilerDirective() && !q.isDeclaration() && !isMemoryStream(q))
+      for (const std::string &file : storeFamily(keyOf(dataFile(q))))
+        rotated.emplace(file, &q);
+  if (const query *stream = archivedStream(rotated, keyOf(absolutePathOf(counterFile)), 0); stream != nullptr && listed(*stream))
+    return std::format("the rotation counter file '{}' is named like a rotation archive of stream '{}'", counterFile,
+                       stream->id);
+  for (const auto &q : plan) {
+    if (q.isCompilerDirective()) continue;
+    // Plik zapisywany koliduje z kazdym numerem: start kasuje go albo przenosi, wiec niszczy takze stare archiwum.
+    for (const auto &[shown, key] : written(q))
+      if (const query *stream = archivedStream(rotated, key, 0); stream != nullptr && (listed(q) || listed(*stream)))
+        return std::format("stream '{}': file '{}' is named like a rotation archive of stream '{}'", q.id, shown, stream->id);
+    if (!q.isDeclaration() || !session) continue;
+    if (const query *stream = archivedStream(rotated, keyOf(absolutePathOf(q.filename)), *session);
+        stream != nullptr && (listed(q) || listed(*stream)))
+      return std::format(
+          "stream '{}': source '{}' is named like a rotation archive of stream '{}' that is still to be written (the next one "
+          "gets number {}); rename the source, or raise the number in the counter file if this is an archive of an earlier "
+          "session",
+          q.id, q.filename, stream->id, *session);
+  }
   return {};
+}
+
+/// Numery, ktore nosza juz archiwa wynikow planu, takze te bez pliku pod nazwa robocza.
+std::set<int> archivedNumbers(const qTree &plan, const std::filesystem::path &dir) {
+  std::map<std::filesystem::path, RotatedFiles> directories;
+  for (const auto &q : plan) {
+    if (q.isCompilerDirective() || q.isDeclaration() || isMemoryStream(q)) continue;
+    const std::filesystem::path data   = dir / (q.filename.empty() ? q.id : q.filename);
+    const std::filesystem::path parent = data.parent_path().empty() ? std::filesystem::path(".") : data.parent_path();
+    for (const std::string &file : storeFamily(keyOf(data.filename().string())))
+      directories[parent].emplace(file, &q);
+  }
+
+  std::set<int> numbers;
+  for (const auto &[directory, rotated] : directories) {
+    std::error_code ec;  // jak w storeFiles(): blad odczytu katalogu konczy tylko szukanie
+    for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec))
+      if (const std::string name = keyOf(it->path().filename().string()); archivedStream(rotated, name, 0) != nullptr)
+        numbers.insert(rdb::parseArchiveName(name)->number);
+  }
+  return numbers;
 }
 
 /// Numer przerwanej sesji, dopoki nie nalezy do zadnego archiwum tych plikow; inaczej numer zarezerwowany
@@ -167,17 +231,7 @@ std::string fileConflict(const qTree &plan, const std::filesystem::path &dir, co
 /// wiec zajety numer znaczy, ze pliki powstaly pozniej - w planie bez :ROTATION.
 rdb::Result<> archiveStores(const std::vector<std::string> &files, const int previousSession, const std::string &counterFile) {
   if (files.empty()) return {};
-  const auto taken = [&files](const int number) {
-    return std::ranges::any_of(files, [number](const std::string &file) {
-      std::error_code ignored;  // blad stat() nie zajmuje numeru - petla nie mialaby konca; przyczyne zglosi rename()
-      return std::filesystem::exists(rdb::archiveName(file, number), ignored);
-    });
-  };
-  int number = previousSession;
-  while (number < 0 || taken(number)) {
-    RDB_TRY_ASSIGN(const auto reserved, PersistentCounter::create(counterFile));
-    number = reserved->getCount();
-  }
+  RDB_TRY_ASSIGN(const int number, PersistentCounter::freeArchiveNumber(files, previousSession, counterFile));
   RDB_TRY(rdb::archiveStorageFiles(files, number));
   SPDLOG_INFO("Archived {} file(s) of an unfinished session as .old{}", files.size(), number);
   return {};
@@ -328,7 +382,20 @@ rdb::Result<> dropStalePlanArtifacts(const qTree &plan) {
   }
   if (!rotation) return {};
   // Pliku licznika, ktorego nie da sie odczytac, nie zgadujemy: create() ponizej zglosi przyczyne.
-  return archiveStores(toArchive, PersistentCounter::read(directive->filename).value - 1, directive->filename);
+  RDB_TRY(archiveStores(toArchive, PersistentCounter::read(directive->filename).value - 1, directive->filename));
+
+  // Nowa sesja zapisze archiwa pod numerem z licznika. Zajety jest, gdy ktos skasowal albo cofnal licznik lub polozyl w
+  // katalogu plik o takiej nazwie (#740). Wszystkie zajete numery mija jeden zapis, bo kazdy to dwa fsync.
+  const PersistentCounter::Reading counter = PersistentCounter::read(directive->filename);
+  if (counter.state != PersistentCounter::Reading::State::Missing && counter.state != PersistentCounter::Reading::State::Value)
+    return {};
+  const std::set<int> taken = archivedNumbers(plan, dir);
+  int next                  = counter.value;
+  while (taken.contains(next))
+    ++next;
+  if (next == counter.value) return {};
+  SPDLOG_INFO("Rotation numbers {}..{} are used by existing archives; the session gets {}", counter.value, next - 1, next);
+  return PersistentCounter::skipTo(directive->filename, next);
 }
 
 rdb::Result<> dropStaleAdHocArtifacts(const qTree &plan, const std::string_view storageDir,
@@ -338,7 +405,8 @@ rdb::Result<> dropStaleAdHocArtifacts(const qTree &plan, const std::string_view 
   // Magistrala porownuje pliki tylko MIEDZY instancjami, wiec `FILE` moze wskazac plik, na ktorym wlasnie
   // pracuje ten plan. Bez tej odmowy sprzatanie skasowaloby dane zywego strumienia albo jego zrodlo.
   // getAdHoc() sprawdza to juz przed importem (checkPlanStorage); tu ostatni raz przed kasowaniem.
-  if (std::string conflict = fileConflict(plan, dir, streamNames, session == nullptr ? std::string{} : session->filename());
+  if (std::string conflict = fileConflict(plan, dir, streamNames, session == nullptr ? std::string{} : session->filename(),
+                                          session == nullptr ? std::optional<int>{} : session->getCount());
       !conflict.empty())
     return rdb::fail(rdb::Errc::Config, std::move(conflict));
 
@@ -510,9 +578,8 @@ CounterCheck checkRotationCounter(const qTree &plan) {
       break;
   }
   return {.refusal = std::format(
-              "rotation counter file '{}' is unreadable ({}); a guessed rotation number could overwrite archives of previous "
-              "sessions - repair the file (an integer from 0 to INT_MAX-1), or delete it to restart rotation from 0 (existing "
-              ".old<N> archives will then be overwritten)",
+              "rotation counter file '{}' is unreadable ({}); repair the file (an integer from 0 to INT_MAX-1), or delete it - "
+              "rotation then starts from the lowest number not used by an existing .old<N> archive",
               path, reading.detail)};
 }
 
@@ -636,15 +703,22 @@ rdb::Refusal checkStorageDirectory(const qTree &plan, const std::string_view def
 }
 
 rdb::Refusal checkFileOwners(const qTree &plan, const std::string_view defaultStorageDir,
-                             const std::vector<std::string> &streamNames) {
+                             const std::vector<std::string> &streamNames, std::optional<int> session) {
+  const std::string counterFile = planCounterPath(plan);
+  if (!counterFile.empty() && !session) {
+    // Wadliwy licznik zglosi checkRotationCounter(); bez numeru nie wiadomo, ktore archiwa sa juz zapisane.
+    const PersistentCounter::Reading counter = PersistentCounter::read(counterFile);
+    if (counter.state == PersistentCounter::Reading::State::Missing || counter.state == PersistentCounter::Reading::State::Value)
+      session = counter.value;
+  }
   return {.cls     = rdb::ErrorClass::Plan,
-          .message = fileConflict(plan, planStorageDir(plan, defaultStorageDir), streamNames, planCounterPath(plan))};
+          .message = fileConflict(plan, planStorageDir(plan, defaultStorageDir), streamNames, counterFile, session)};
 }
 
-rdb::Refusal checkPlanStorage(qTree &plan, const std::string_view defaultStorageDir,
-                              const std::vector<std::string> &streamNames) {
+rdb::Refusal checkPlanStorage(qTree &plan, const std::string_view defaultStorageDir, const std::vector<std::string> &streamNames,
+                              const std::optional<int> session) {
   if (const auto error = checkStorageDirectory(plan, defaultStorageDir); !error.message.empty()) return error;
-  if (const auto error = checkFileOwners(plan, defaultStorageDir, streamNames); !error.message.empty()) return error;
+  if (const auto error = checkFileOwners(plan, defaultStorageDir, streamNames, session); !error.message.empty()) return error;
   if (const auto error = checkKeptStores(plan, defaultStorageDir, streamNames); !error.message.empty()) return error;
   if (const auto error = checkDescriptorFiles(plan, defaultStorageDir, streamNames); !error.message.empty()) return error;
   if (const auto error = checkDeclaredSources(plan, streamNames); !error.message.empty()) return error;

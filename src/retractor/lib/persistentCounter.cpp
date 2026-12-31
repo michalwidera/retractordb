@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cerrno>
@@ -19,6 +20,7 @@
 #include <fmt/format.h>
 
 #include "rdb/error.hpp"
+#include "rdb/storageRotation.hpp"
 
 // Numer N+1 jest rezerwowany przy starcie, a nie zapisywany w destruktorze (#281). Dawny
 // destruktor zapisywal go na koniec sesji i przy porazce mogl ja jedynie przemilczec: nastepna
@@ -38,10 +40,27 @@ rdb::Result<std::unique_ptr<PersistentCounter>> PersistentCounter::create(std::s
   if (!self->save(self->count_ + 1))
     return rdb::fail(rdb::Errc::IO,
                      fmt::format("Cannot reserve rotation number {} in '{}'; refusing to start - otherwise the next session "
-                                 "would reuse number {} and overwrite the archives of this one.",
+                                 "would start with number {}, already used by the archives of this one.",
                                  self->count_ + 1, self->persistentCounterFilename_, self->count_),
                      errno != 0 ? errno : EIO);
   return self;
+}
+
+rdb::Result<> PersistentCounter::skipTo(const std::string &filename, const int number) {
+  if (PersistentCounter(filename).save(number)) return {};
+  return rdb::fail(
+      rdb::Errc::IO,
+      fmt::format("Cannot skip to rotation number {} in '{}'; lower numbers belong to existing archives.", number, filename),
+      errno != 0 ? errno : EIO);
+}
+
+rdb::Result<int> PersistentCounter::freeArchiveNumber(const std::vector<std::string> &files, int number,
+                                                      const std::string &counterFile) {
+  while (number < 0 || std::ranges::any_of(files, [number](const auto &file) { return rdb::archiveTaken(file, number); })) {
+    RDB_TRY_ASSIGN(const auto reserved, create(counterFile));
+    number = reserved->getCount();
+  }
+  return number;
 }
 
 int PersistentCounter::getCount() const { return count_; }
@@ -97,7 +116,7 @@ PersistentCounter::Reading PersistentCounter::read(const std::string &filename) 
 }
 
 // Odmowa zamiast wartosci zastepczej (decyzja operacyjna, #281): wlasciwego numeru nie da sie
-// tu odtworzyc, a kazdy zgadniety moze nadpisac archiwum. Operator naprawia plik albo
+// tu odtworzyc, a zgadniety pomieszalby kolejnosc archiwow. Operator naprawia plik albo
 // swiadomie go usuwa. Klasa K4 dla obu przyczyn (#472): wadliwa tresc odrzucilo juz jako blad
 // planu checkRotationCounter() przed startem, wiec tutaj plik zmienil sie po tamtym sprawdzeniu.
 // Plan zostaje, a nastepny start rozpozna tresc ta sama droga co wtedy.
@@ -119,10 +138,8 @@ rdb::Result<> PersistentCounter::load() {
       return rdb::fail(
           rdb::Errc::IO,
           fmt::format(
-              "Rotation counter file '{}' is unreadable ({}); refusing to start. A guessed rotation number could overwrite "
-              "archives of previous sessions. Repair the file (an integer from 0 to INT_MAX-1), or delete it to restart "
-              "rotation from 0 "
-              "- existing .old<N> archives will then be overwritten.",
+              "Rotation counter file '{}' is unreadable ({}); refusing to start. Repair the file (an integer from 0 to "
+              "INT_MAX-1), or delete it - rotation then starts from the lowest number not used by an existing .old<N> archive.",
               persistentCounterFilename_, reading.detail),
           EIO);
   }

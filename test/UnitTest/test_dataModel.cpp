@@ -35,6 +35,7 @@
 #include "retractor/lib/CRSMath.hpp"
 #include "retractor/lib/dataModel.hpp"
 #include "retractor/lib/executorsmState.hpp"
+#include "retractor/lib/persistentCounter.hpp"
 #include "retractor/lib/planSource.hpp"
 #include "retractor/lib/qTree.hpp"  // coreInstance
 #include "retractor/lib/RQLParser.hpp"
@@ -1302,6 +1303,70 @@ TEST_F(DataModelSlotContract, store_with_kept_records_is_refused_instead_of_comp
 
   std::filesystem::remove(dir / "kept");
   EXPECT_EQ(live->addQueriesToModel(added), "");
+}
+
+// Plik o nazwie archiwum jednego strumienia powstal w trakcie sesji. Archiwum calej sesji idzie wtedy pod jeden, nastepny
+// numer: do 0.1.18 cudzy plik byl nadpisywany, a omijanie go osobno w kazdym magazynie rozdzieliloby dane od indeksu (#740).
+TEST_F(DataModelSlotContract, session_with_a_taken_archive_number_is_archived_whole_under_the_next_one) {
+  // covers: datamodel.data-model.20~1
+  const auto store     = dir / "rotated";
+  const auto counter   = store / "counter";
+  const auto contentOf = [](const std::filesystem::path &file) {
+    std::ifstream input(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(input), {});
+  };
+  // Sesja o numerze 4: jeden slot, a przed zamknieciem before(). Zwraca nazwy plikow po zamknieciu, bez .desc i licznika.
+  const auto session = [&](const auto &before) {
+    std::filesystem::remove_all(store);
+    std::filesystem::create_directory(store);
+    std::ofstream(counter) << "4";
+    qTree tree;
+    EXPECT_EQ(parsePlanText(tree, "STORAGE '" + store.string() + "'\nDECLARE v INTEGER STREAM src, 1 TEXTFILE '" +
+                                      (dir / "input.txt").string() +
+                                      "'\nSELECT src[0] STREAM a FROM src\nSELECT src[0] STREAM b FROM src STORAGE DIRECT\n")
+                  .status,
+              "OK");
+    EXPECT_EQ(compiler(tree).compile(), "OK");
+    pCounterPtr = rdbtest::ok(PersistentCounter::create(counter.string()));
+    auto live   = rdbtest::ok(dataModel::create(tree));
+    EXPECT_RDB_OK(live->processRows(std::vector<char>(tree.size(), 1)));
+    before();
+    live.reset();
+    pCounterPtr.reset();
+    std::vector<std::string> names;
+    for (const auto &entry : std::filesystem::directory_iterator(store))
+      if (entry.path() != counter && entry.path().extension() != ".desc") names.push_back(entry.path().filename().string());
+    std::ranges::sort(names);
+    return names;
+  };
+  const auto under = [](const std::string &suffix) {
+    std::vector<std::string> names;
+    for (const char *file : {"a", "a.meta", "a.shadow", "b", "b.meta"})
+      names.push_back(file + suffix);
+    std::ranges::sort(names);
+    return names;
+  };
+
+  EXPECT_EQ(session([] {}), under(".old4"));
+  EXPECT_EQ(contentOf(counter), "5");
+
+  auto expected = under(".old5");
+  expected.emplace_back("b.meta.old4");
+  std::ranges::sort(expected);
+  EXPECT_EQ(session([&] { std::ofstream(store / "b.meta.old4") << "foreign"; }), expected);
+  EXPECT_EQ(contentOf(store / "b.meta.old4"), "foreign");
+  EXPECT_EQ(contentOf(counter), "6") << "nastepna sesja nie moze dostac numeru 5";
+
+  // Licznika nie da sie zapisac: wszystko zostaje pod nazwami roboczymi, a archiwizuje nastepny start (#707).
+  expected = under("");
+  expected.emplace_back("a.old4");
+  std::ranges::sort(expected);
+  EXPECT_EQ(session([&] {
+              std::ofstream(store / "a.old4") << "foreign";
+              std::ofstream(counter) << "broken";
+            }),
+            expected);
+  EXPECT_EQ(contentOf(store / "a.old4"), "foreign");
 }
 
 // Slot liczy wylacznie wezly z maski. Wezly obliczane ida w porzadku planu (b czyta rekord a

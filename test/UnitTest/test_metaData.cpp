@@ -1437,18 +1437,26 @@ TEST_F(RotateFixture, rotate_preserves_data_in_renamed_file) {
   EXPECT_EQ(old.getNullBitset(1), (std::vector<bool>{true}));
 }
 
-// Rotacja pod numerem, ktory ma juz archiwum, zostawia slad w logu (#281) - jak w faccposix.
-// Pierwsza rotacja pod tym numerem jest kontrola: nie nadpisuje niczego i komunikatu nie ma.
-TEST_F(RotateFixture, rotate_overwrite_is_logged) {
+// Numer, ktory ma juz archiwum: rotacja konczy sie bledem, archiwum zostaje, a indeks niczego nie traci (#740).
+// Pierwsza rotacja pod tym numerem jest kontrola: niczego nie zastaje i komunikatu nie ma.
+TEST_F(RotateFixture, rotate_keeps_an_existing_archive) {
   rdb::metaData m(descriptor, meta);
-  for (int session = 0; session < 2; ++session) {
+  {
     LogCapture log;
     m.onRecordAppended({false});
     ASSERT_RDB_OK(m.rotate(0));
-    EXPECT_TRUE(std::filesystem::exists(metaOld0));
-    const bool logged = log.text().find("overwrote existing archive " + metaOld0) != std::string::npos;
-    EXPECT_EQ(logged, session == 1) << "session " << session << ", log: " << log.text();
+    EXPECT_EQ(log.text().find("already exists"), std::string::npos) << log.text();
   }
+  LogCapture log;
+  m.onRecordAppended({true});
+  m.onRecordAppended({true});
+  EXPECT_RDB_ERROR(m.rotate(0), rdb::Errc::IO, metaOld0);
+  EXPECT_NE(log.text().find("'" + metaOld0 + "' already exists"), std::string::npos) << log.text();
+  EXPECT_EQ(m.totalRecords(), 2U);
+
+  const rdb::metaData archive(descriptor, metaOld0);
+  EXPECT_EQ(archive.totalRecords(), 1U);
+  EXPECT_EQ(archive.getNullBitset(0), (std::vector<bool>{false}));
 }
 
 // After rotation, new records can be appended and queried correctly.
