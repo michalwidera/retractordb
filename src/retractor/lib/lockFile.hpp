@@ -57,6 +57,14 @@ void removeAndRelease(const std::string &path, int fd);
 /// @note Wlasciciel startujacy w tej samej chwili trafia co najwyzej na okno wlasciciela przejsciowego.
 [[nodiscard]] bool isHeld(const std::string &path);
 
+/// Funkcja isHeldByInstance powinna:
+/// - [lockfile.is-held-by-instance.1~1] zwracać true dopiero wtedy, gdy isHeld(path) pozostaje prawdą przez kTransientHolderGrace od wejścia, sprawdzane co 1 ms.
+/// - [lockfile.is-held-by-instance.2~1] zwracać false przy pierwszym isHeld(path) == false, bez czekania do końca terminu.
+///
+/// @note Odroznia zywa instancje od sprzatacza, ktory trzyma te sama blokade przez chwile (#767). Kosztuje caly
+///       termin przy KAZDEJ zywej instancji, dlatego isHeld zostaje dla wolajacych, ktorym wystarcza migawka.
+[[nodiscard]] bool isHeldByInstance(const std::string &path);
+
 /// Funkcja claimAbandoned powinna:
 /// - [lockfile.claim-abandoned.1~1] otwierać istniejący zwykły plik do odczytu bez tworzenia i bez podążania za dowiązaniem, zajmować LOCK_EX bez czekania i zwracać deskryptor, gdy ścieżka nadal wskazuje ten i-węzeł.
 /// - [lockfile.claim-abandoned.2~1] zwracać -1, gdy plik jest trzymany, zniknął, został podmieniony albo nie da się go otworzyć.

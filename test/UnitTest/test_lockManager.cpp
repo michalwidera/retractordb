@@ -1065,6 +1065,26 @@ TEST(LockFile, LiveHolderMeansBusyAndIsVisible) {
   EXPECT_FALSE(lockfile::isHeld(path));
 }
 
+TEST(LockFile, InstanceHoldsTheLockLongerThanATransientHolder) {
+  // covers: lockfile.is-held-by-instance.1~1, lockfile.is-held-by-instance.2~1
+  const std::string path =
+      (std::filesystem::temp_directory_path() / ("ut_lockfile_instance_" + std::to_string(getpid()) + ".lock")).string();
+  EXPECT_FALSE(lockfile::isHeldByInstance(path)) << "brakujacy plik";
+  int holder = -1;
+  ASSERT_EQ(lockfile::acquire(path, true, false, holder), lockfile::Result::Acquired);
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_TRUE(lockfile::isHeldByInstance(path));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(500));
+  // Sprzatacz tez trzyma blokade wylaczna, ale zaraz kasuje plik i ja zwalnia (#767).
+  EXPECT_TRUE(lockfile::isHeld(path));
+  std::thread releaser([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    lockfile::removeAndRelease(path, holder);
+  });
+  EXPECT_FALSE(lockfile::isHeldByInstance(path));
+  releaser.join();
+}
+
 TEST(LockFile, SharedAcquireWaitsOutTransientExclusiveHolder) {
   // covers: lockfile.acquire.2~1
   const std::string path =

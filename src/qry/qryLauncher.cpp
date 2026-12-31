@@ -89,7 +89,8 @@ static bool serverReachable(std::string_view serverName) {
   // "magistrala nieuzywana": segment kasuje ostatni wychodzacy, a po SIGKILL jedynej instancji
   // zostaja same obiekty IPC. Blokada obejmuje tez instancje, ktora wystartowala przy
   // ClaimStatus::Unavailable - nie ma slotu, ale swoja tozsamosc trzyma jak kazda inna.
-  if (!xrdbbus.attached()) return lockfile::isHeld(ipc::identityLockPath(names.queryQueue));
+  // Przez chwile trzyma ja tez kazdy serwer, ktory konczac sie sprzata po zabitym (#767).
+  if (!xrdbbus.attached()) return lockfile::isHeldByInstance(ipc::identityLockPath(names.queryQueue));
   const std::vector<bus::InstanceInfo> live = xrdbbus.instances();
   return std::ranges::any_of(live, [serverName](const bus::InstanceInfo &instance) { return instance.name == serverName; });
 }
