@@ -706,6 +706,70 @@ TEST(xcompiler, select_sharing_distinguishes_null_from_text) {
   EXPECT_FALSE(plan.exists("STREAM_SELECT_m1"));
 }
 
+#if RDB_OPT_SHARE_EQUIVALENT_SELECTS && RDB_OPT_COMMUTATIVE_ADD
+constexpr bool sharesSwappedAdd = true;
+#else
+constexpr bool sharesSwappedAdd = false;
+#endif
+
+// #766: nazwa strumienia wskazuje jego pierwsze wystąpienie w FROM, więc zamiana składników zmienia pole, które ona czyta.
+TEST(xcompiler, select_sharing_keeps_the_occurrence_of_a_repeated_source) {
+  // covers: compiler.compiler.10~1, compiler.compiler.34~1
+  const std::vector<int> input{1, 2, 3, 4, 5, 6, 7, 8};
+  const std::vector<int> shiftedByOne{2, 3, 4, 5, 6, 7}, shiftedByTwo{1, 2, 3, 4, 5, 6};
+  const std::vector<std::pair<std::string, std::string>> swapped{
+      {"(A>1)+(A>2)", "(A>2)+(A>1)"},
+      {"((A>1)+B)+(A>2)", "(A>2)+((A>1)+B)"},
+      {"((A>1)+B)+(A>2)", "((A>2)+B)+(A>1)"},
+      {"B+((A>1)+(A>2))", "((A>2)+(A>1))+B"},
+  };
+  for (const auto *fields : {"A[0]", "A.v", "A[_]"})
+    for (const auto &[first, second] : swapped)
+      checkSelectPair(std::format("SELECT {0} STREAM m1 FROM {1}\nSELECT {0} STREAM m2 FROM {2}\n", fields, first, second),
+                      input, shiftedByOne, shiftedByTwo, false);
+  checkSelectPair(
+      "SELECT A[0] STREAM m1 FROM ((A>1)+(A>2))>1\n"
+      "SELECT A[0] STREAM m2 FROM ((A>2)+(A>1))>1\n",
+      input, {2, 3, 4, 5, 6}, {1, 2, 3, 4, 5}, false);
+}
+
+// #766: `*` nad przeplotem nazywa pola według lewej składowej, więc przestawiona suma w prawej nie zmienia listy pól.
+TEST(xcompiler, select_sharing_keeps_the_order_of_a_sum_under_an_interleave) {
+  // covers: compiler.compiler.10~1, compiler.compiler.34~1
+  const std::vector<int> input{1, 2, 3, 4};
+  checkSelectPair(
+      "SELECT * STREAM m1 FROM (A+B)#(A+B)\n"
+      "SELECT * STREAM m2 FROM (A+B)#(B+A)\n",
+      input, {1, 1, 2, 2, 3, 3, 4}, {0, 1, 0, 2, 0, 3, 0}, false);
+  checkSelectPair(
+      "SELECT * STREAM m1 FROM A#((A+B)@(2,1))\n"
+      "SELECT * STREAM m2 FROM A#((B+A)@(2,1))\n",
+      input, {1, 1, 2, 2, 3, 3, 4}, {0, 1, 0, 2, 0, 3, 0}, false);
+}
+
+TEST(xcompiler, select_sharing_survives_a_swap_that_keeps_every_field) {
+  // covers: compiler.compiler.10~1, compiler.compiler.34~1
+  const std::vector<int> input{1, 2, 3, 4, 5};
+  // Składnik stojący wprost w FROM wskazuje zawsze siebie, także gdy ten sam strumień stoi pod drugim.
+  checkSelectPair(
+      "SELECT A[0] STREAM m1 FROM A+(A>1)\n"
+      "SELECT A[0] STREAM m2 FROM (A>1)+A\n",
+      input, {2, 3, 4, 5}, {2, 3, 4, 5}, sharesSwappedAdd);
+
+  // Składniki o różnej szerokości, zamienione na obu poziomach.
+  qTree plan;
+  ASSERT_EQ(parsePlanText(plan,
+                          "DECLARE v INTEGER[3] STREAM A, 1 TEXTFILE 'a.txt'\n"
+                          "DECLARE w INTEGER[2] STREAM B, 1 TEXTFILE 'b.txt'\n"
+                          "DECLARE u INTEGER STREAM C, 1 TEXTFILE 'c.txt'\n"
+                          "SELECT A[2]+B[1]+C[0] STREAM m1 FROM (A+B)+C\n"
+                          "SELECT A[2]+B[1]+C[0] STREAM m2 FROM C+(B+A)\n")
+                .status,
+            "OK");
+  ASSERT_EQ(compiler(plan).compile(), "OK");
+  EXPECT_EQ(plan.exists("STREAM_SELECT_m1"), sharesSwappedAdd);
+}
+
 TEST(xcompiler, does_not_share_order_sensitive_selects) {
   qTree instance;
   auto [parseResult, firstKeyword, streamName] = parserRQLString(instance, R"(

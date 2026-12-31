@@ -3055,6 +3055,9 @@ std::string compiler::shareEquivalentSelectComputations() {
     Kind kind;
     std::vector<tokenKey> program;
     std::vector<fromKey> inputs;
+    // Opisują zapis w tym zapytaniu, więc nie wchodzą do porównania.
+    int width    = 0;      // liczba slotów, które węzeł zajmuje w rekordzie konsumenta
+    bool swapped = false;  // składniki sumy stoją w `inputs` odwrotnie niż w zapytaniu
 
     bool operator<(const fromKey &other) const {
       return std::tie(kind, program, inputs) < std::tie(other.kind, other.program, other.inputs);
@@ -3064,7 +3067,18 @@ std::string compiler::shareEquivalentSelectComputations() {
   using fieldKey  = std::tuple<rdb::descFld, int, int, std::vector<tokenKey>>;
   using selectKey = std::tuple<boost::rational<int>, fromKey, std::vector<fieldKey>>;
 
-  auto queryKey = [&](const query &qry) -> std::optional<selectKey> {
+  // Slot rekordu FROM po zamianach składników zrobionych w kluczu. Przy równych kluczach FROM równe pozycje znaczą to samo
+  // pole, a sama nazwa strumienia nie: wskazuje jego pierwsze wystąpienie, które zależy od kolejności składników (#766).
+  auto canonicalSlot = [](auto &&self, const fromKey &node, int slot) -> int {
+    if (node.kind != fromKey::Kind::add) return node.inputs.size() == 1 ? self(self, node.inputs.front(), slot) : slot;
+    const auto &left   = node.inputs[node.swapped ? 1 : 0];
+    const auto &right  = node.inputs[node.swapped ? 0 : 1];
+    const bool inLeft  = slot < left.width;
+    const int position = inLeft ? self(self, left, slot) : self(self, right, slot - left.width);
+    return inLeft != node.swapped ? position : node.inputs.front().width + position;
+  };
+
+  auto queryKey = [&](query &qry) -> std::optional<selectKey> {
     if (qry.isDeclaration() || qry.isCompilerDirective() || qry.isSubstrat || qry.lSchema.empty()) return std::nullopt;
     if (restrictSelectSharing_ && !selectSharingScope_.contains(qry.id)) return std::nullopt;
     // Indeks WINDOW_* ma znaczenie tylko w tabeli grup danego zapytania.
@@ -3072,9 +3086,15 @@ std::string compiler::shareEquivalentSelectComputations() {
 
     bool hasAdd = false;
     std::set<std::string> visiting;
-    auto fromTree = [&](auto &&self, const query &node) -> std::optional<fromKey> {
+    // `reorderable`: nad węzłem stoją tylko operatory, które oddają sloty operandu bez zmian. Pod przeplotem, oknem
+    // i reduktorem kolejność składników sumy zostaje, bo pole konsumenta może jej nie pokazać: `*` nad `(a+b)#(c+d)`
+    // nazywa pola wyłącznie według lewej składowej (#766).
+    auto fromTree = [&](auto &&self, const query &node, bool reorderable) -> std::optional<fromKey> {
       if (!visiting.insert(node.id).second) return std::nullopt;
       fromKey key{.kind = fromKey::Kind::program, .program = {}, .inputs = {}};
+      const bool childReorderable =
+          reorderable && !synthesizesOperandSchema(node) &&
+          std::ranges::none_of(node.lProgram, [](const token &t) { return t.getCommandID() == STREAM_HASH; });
       for (const auto &item : node.lProgram) {
         if (item.getCommandID() != PUSH_STREAM) {
           key.program.emplace_back(item.getCommandID(), item.getVT());
@@ -3083,14 +3103,15 @@ std::string compiler::shareEquivalentSelectComputations() {
         // Każdemu PUSH_STREAM odpowiada kolejne wejście. Nazwę substratu
         // zastępuje jego program, a publiczne źródło rozpoznajemy po nazwie.
         key.program.emplace_back(PUSH_STREAM, std::monostate{});
-        const auto &source = coreInstance.getQuery(item.getStr_());
+        auto &source = coreInstance.getQuery(item.getStr_());
         if (source.isSubstrat) {
-          auto child = self(self, source);
+          auto child = self(self, source, childReorderable);
           if (!child) return std::nullopt;
           key.inputs.push_back(std::move(*child));
         } else {
           key.inputs.push_back({fromKey::Kind::source, {{PUSH_STREAM, item.getVT()}}, {}});
         }
+        key.inputs.back().width = source.descriptorStorage().flatElementCount();
       }
       visiting.erase(node.id);
 
@@ -3099,8 +3120,9 @@ std::string compiler::shareEquivalentSelectComputations() {
         key.kind = fromKey::Kind::add;
 #if RDB_OPT_COMMUTATIVE_ADD
         // Zamieniamy tylko dzieci tego węzła. Inne grupowanie może zmienić harmonogram.
-        if (key.inputs[1] < key.inputs[0]) {
+        if (reorderable && key.inputs[1] < key.inputs[0]) {
           std::swap(key.inputs[0], key.inputs[1]);
+          key.swapped = true;
           rdb::probe::onRewriteR2(node.id);
         }
 #endif
@@ -3108,9 +3130,10 @@ std::string compiler::shareEquivalentSelectComputations() {
       return key;
     };
 
-    auto from = fromTree(fromTree, qry);
+    auto from = fromTree(fromTree, qry, true);
     if (!from || !hasAdd) return std::nullopt;
 
+    const auto blocks = sourceBlocksInFrom(qry);
     std::vector<fieldKey> fields;
     fields.reserve(qry.lSchema.size());
     for (const auto &item : qry.lSchema) {
@@ -3126,9 +3149,14 @@ std::string compiler::shareEquivalentSelectComputations() {
           case PUSH_IDX:
           case PUSH_TSCAN:
             return std::nullopt;
-          case PUSH_ID:
-            if (std::get<std::pair<std::string, int>>(fieldToken.getVT()).first == qry.id) return std::nullopt;
+          case PUSH_ID: {
+            const auto &[stream, slot] = std::get<std::pair<std::string, int>>(fieldToken.getVT());
+            // Nazwy własnej zapytania w blokach nie ma, a obcą spoza FROM zgłasza localizeFieldOffsets().
+            const auto block = blocks.find(stream);
+            if (block == blocks.end()) return std::nullopt;
+            program.emplace_back(PUSH_ID, canonicalSlot(canonicalSlot, *from, block->second.offset + slot));
             break;
+          }
           default:
             break;
         }
@@ -3140,7 +3168,7 @@ std::string compiler::shareEquivalentSelectComputations() {
   };
 
   std::map<selectKey, std::vector<std::string>> groups;
-  for (const auto &qry : coreInstance) {
+  for (auto &qry : coreInstance) {
     if (auto key = queryKey(qry)) groups[std::move(*key)].push_back(qry.id);
   }
 
