@@ -483,3 +483,45 @@ TEST(serverRouting, describeNamespacesYamlFramesDocumentWithoutInstances) {
 }
 
 }  // namespace
+
+// ---- #761: `ch[k]` w FROM wskazuje rodzine generatora ----
+
+TEST(serverRouting, sourceStreamsKeepTheIndexOfAGeneratorInstance) {
+  // covers: serverrouting.extract-source-streams.7~1
+  using names = std::vector<std::string>;
+  EXPECT_EQ(routing::extractSourceStreams("SELECT ch[0] STREAM y FROM ch[0+1]+a"), (names{"ch[0+1]", "a"}));
+  EXPECT_EQ(routing::extractSourceStreams("SELECT 1 STREAM y FROM MIN(ch /* b[0] */ [ ( 1 ) // c\n * ?N ])#d"),
+            (names{"ch[(1)*?N]", "d"}));
+  EXPECT_EQ(routing::extractSourceStreams("SELECT 1 STREAM y[2] FROM ch[$]>1 RETENTION 4"), (names{"ch[$]"}));
+  EXPECT_EQ(routing::extractSourceStreams("RULE r ON a WHEN a[0] > 1 DO DUMP -1 TO 1"), (names{"a"}));
+  // Tekst z bledem skladni odrzuca serwer; klient ma tylko nie wyjsc poza liste nazw.
+  EXPECT_EQ(routing::extractSourceStreams("SELECT 1 STREAM y FROM MIN[1]+a"), (names{"a"}));
+  EXPECT_EQ(routing::extractSourceStreams("SELECT 1 STREAM y FROM [1]"), (names{}));
+  EXPECT_EQ(routing::extractSourceStreams("SELECT 1 STREAM y FROM ch[1"), (names{"ch[1"}));
+}
+
+TEST(serverRouting, adHocRoutesAnIndexedFamilyToItsOwner) {
+  // covers: serverrouting.for-ad-hoc.5~1
+  // Druga instancja ma zwykly strumien o nazwie rodziny pierwszej; magistrala na to pozwala, bo nazwy sa rozne.
+  std::vector<bus::InstanceInfo> instances{makeInstance("beta", 202, "beta.rql", {"ch", "z"}),
+                                           makeInstance("alfa", 101, "alfa.rql", {"w", "ch$0", "ch$1"})};
+  for (int order = 0; order < 2; ++order) {
+    // Zakres zna serwer, wiec `ch[7]` tez trafia do wlasciciela rodziny i to on odmawia.
+    for (const std::string index : {"0", "1", "0+1", "7", "4294967297", "$"}) {
+      SCOPED_TRACE(index);
+      const routing::Resolution resolved = routing::forAdHoc(instances, "SELECT * STREAM a FROM ch[" + index + "]");
+      EXPECT_EQ(resolved.status, routing::Status::Resolved);
+      EXPECT_EQ(resolved.serverName, "alfa");
+    }
+    EXPECT_EQ(routing::forAdHoc(instances, "SELECT * STREAM a FROM ch").serverName, "beta");
+    // Zwykly strumien z indeksem: odmowe formuluje jego serwer.
+    EXPECT_EQ(routing::forAdHoc(instances, "SELECT * STREAM a FROM z[1]").serverName, "beta");
+    EXPECT_EQ(routing::forAdHoc(instances, "SELECT * STREAM a FROM w[1]").serverName, "alfa");
+    std::ranges::reverse(instances);
+  }
+
+  const routing::Resolution crossed = routing::forAdHoc(instances, "SELECT * STREAM a FROM ch[1]+z+ch[1]");
+  EXPECT_EQ(crossed.status, routing::Status::CrossServer);
+  EXPECT_EQ(crossed.detail, "ad-hoc query crosses a server boundary (ch[1]@alfa, z@beta)");
+  EXPECT_EQ(routing::forAdHoc(instances, "SELECT * STREAM a FROM nowhere[1]").status, routing::Status::Ambiguous);
+}

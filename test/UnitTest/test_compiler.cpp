@@ -8286,3 +8286,92 @@ TEST(xparser, dump_file_shared_with_a_generator_instance_is_refused) {
   EXPECT_EQ(fileStatus(plan + "RULE a_b ON ch$0 WHEN 1 = 1 DO DUMP 0 TO 1\n" + b), "OK");
   EXPECT_EQ(fileStatus(plan + "RULE a_b ON ch WHEN 1 = 1 DO SYSTEM 'true'\n" + b), "OK");
 }
+
+// ---- #761: zapytanie ad hoc wskazuje instancje dzialajacej rodziny przez FROM ch[k] ----
+
+namespace {
+/// Dzialajacy plan po dolaczeniu `statement`, wypisany zapytanie po zapytaniu, i nazwy dodanych strumieni. Po odmowie
+/// zostaje sam jej tekst.
+std::string runningPlanWith(const std::string &running, const std::vector<std::string> &statements) {
+  qTree live;
+  if (const std::string parsed = parsePlanText(live, running).status; parsed != "OK") return "parse: " + parsed;
+  compiler liveCompiler(live);
+  if (const std::string compiled = liveCompiler.compile(); compiled != "OK") return "compile: " + compiled;
+  std::ostringstream os;
+  for (const auto &statement : statements) {
+    const auto outcome = attachTo(live, liveCompiler, statement);
+    if (outcome.status != "OK") return outcome.status;
+    for (const auto &name : outcome.added)
+      os << "added " << name << "\n";
+  }
+  for (auto &q : live)
+    os << q << "|lat:" << q.startupLatency << "|origin:" << q.logicalOrigin << "\n";
+  return os.str();
+}
+}  // namespace
+
+// `ch[1]` i `ch$1` to ten sam strumien, wiec dzialajacy plan ma wyjsc ten sam co do programu, pola i ogona.
+TEST(xcompiler, attached_query_reads_a_running_generator_instance_by_index) {
+  // covers: compiler.compiler.36~1
+  const std::string shifted  = "SELECT * STREAM m FROM (ch[1]>1)+w\n";
+  const std::string sameName = "SELECT * STREAM ch FROM w\n";
+  struct attachment {
+    std::string running;
+    std::string byIndex;
+    std::string byName;
+  };
+  const std::vector<attachment> cases{
+      {kFamily, "SELECT * STREAM a FROM ch[1]", "SELECT * STREAM a FROM ch$1"},
+      {kFamily, "SELECT * STREAM a FROM ch[0+1]", "SELECT * STREAM a FROM ch$1"},
+      {kFamily, "SELECT * STREAM a FROM ch [ (2 - 1) * 1 ]", "SELECT * STREAM a FROM ch$1"},
+      {kFamily, "SELECT ch$1[0], w[0] STREAM a FROM ch[1]+w", "SELECT ch$1[0], w[0] STREAM a FROM ch$1+w"},
+      {kFamily, "SELECT * STREAM a FROM ch[0]#ch[1]", "SELECT * STREAM a FROM ch$0#ch$1"},
+      {kByHand, "SELECT * STREAM a FROM ch[1]", "SELECT * STREAM a FROM ch$1"},
+      // Podwyrazenie dzialajacego strumienia posredniego jest rozpoznawane w obu zapisach (#748).
+      {kFamily + shifted, "SELECT * STREAM a FROM (ch[1]>1)+w", "SELECT * STREAM a FROM (ch$1>1)+w"},
+      // Zwykly strumien o nazwie rodziny niczego nie zaslania, tak jak w planie z pliku.
+      {kFamily + sameName, "SELECT * STREAM a FROM ch[1]", "SELECT * STREAM a FROM ch$1"},
+  };
+  for (const auto &[running, byIndex, byName] : cases) {
+    SCOPED_TRACE(running + "<- " + byIndex);
+    const std::string plan = runningPlanWith(running, {byIndex});
+    EXPECT_EQ(plan, runningPlanWith(running, {byName}));
+    EXPECT_TRUE(plan.starts_with("added a\n")) << plan;
+  }
+}
+
+// Zapytanie ad hoc samo moze byc rodzina, a rodzina dolaczona wczesniej dziala tak jak rodzina planu startowego.
+TEST(xcompiler, attached_generator_reads_and_becomes_a_running_family) {
+  // covers: compiler.compiler.36~1
+  qTree live;
+  ASSERT_EQ(parsePlanText(live, kFamily).status, "OK");
+  compiler liveCompiler(live);
+  ASSERT_EQ(liveCompiler.compile(), "OK");
+  ASSERT_EQ(attachTo(live, liveCompiler, "SELECT * STREAM d[2] FROM w+ch[1-$]").status, "OK");
+  EXPECT_EQ(sourcesOf(live, "d$0"), (std::vector<std::string>{"w", "ch$1"}));
+  EXPECT_EQ(sourcesOf(live, "d$1"), (std::vector<std::string>{"w", "ch$0"}));
+  ASSERT_EQ(attachTo(live, liveCompiler, "SELECT * STREAM e FROM d[1]").status, "OK");
+  EXPECT_EQ(sourcesOf(live, "e"), (std::vector<std::string>{"d$1"}));
+}
+
+TEST(xcompiler, attached_query_outside_the_running_family_is_refused) {
+  // covers: compiler.compiler.36~1
+  const std::string notFamily = "but 'w' is not a stream generator";
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {"SELECT * STREAM a FROM ch[7]", "Stream 'a' references 'ch[7]' outside the range 0..1"},
+      {"SELECT * STREAM a FROM ch[2]", "Stream 'a' references 'ch[2]' outside the range 0..1"},
+      {"SELECT * STREAM a FROM ch[0-1]", "Stream 'a' references 'ch[0-1]' outside the range 0..1"},
+      {"SELECT * STREAM a FROM ch[4294967297]", "Stream 'a' references 'ch[4294967297]' outside the range 0..1"},
+      {"SELECT * STREAM d[3] FROM ch[$]", "Stream 'd$2' references 'ch[2]' outside the range 0..1"},
+      {"SELECT * STREAM a FROM ch[$]", "Stream 'a' uses '$' in 'ch[$]' outside a stream generator"},
+      {"SELECT * STREAM a FROM w[1]", "Stream 'a' references 'w[1]' " + notFamily},
+      {"SELECT * STREAM a FROM w[0]", "Stream 'a' references 'w[0]' " + notFamily},
+  };
+  for (const auto &[statement, refusal] : cases) {
+    SCOPED_TRACE(statement);
+    EXPECT_EQ(runningPlanWith(kFamily, {statement}), refusal);
+  }
+  // W planie z pliku rodzina musi stac w tekscie: strumien nazwany recznie `ch$1` nia nie jest.
+  EXPECT_EQ(fileStatus(kByHand + "SELECT * STREAM a FROM ch[1]\n"),
+            "Stream 'a' references 'ch[1]' but 'ch' is not a stream generator");
+}

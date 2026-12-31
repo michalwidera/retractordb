@@ -90,6 +90,7 @@ struct fromBlock {
 /// - [compiler.compiler.33~1] odwołanie z listy SELECT do strumienia spoza FROM zapytania odrzucać z nazwami, które napisał użytkownik, niezależnie od pozostałych zapytań planu i przełączników RDB_OPT_*, także gdy to samo odwołanie stoi w kilku zapytaniach (#765).
 /// - [compiler.compiler.34~1] współdzielić obliczenie zapytań o przestawionych składnikach sumy tylko wtedy, gdy każde odwołanie z listy SELECT czyta w obu to samo pole: także gdy jeden strumień stoi pod oboma składnikami albo suma jest składową przeplotu lub operandem okna czy reduktora; zapytania o składnikach z różnych źródeł nadal mają wspólny strumień (#766).
 /// - [compiler.compiler.35~1] regułę na całej rodzinie generatora dawać każdej instancji tak, jakby ręcznie zapisano ją z nazwą tej instancji: nazwa rodziny w warunku, w zapisie `rodzina[k]` i `rodzina.pole`, oznacza rekord instancji; regułę `ON rodzina$k` dawać tylko instancji k, także z akcją SET, a SET na całej rodzinie odrzucać (#760).
+/// - [compiler.compiler.36~1] w zapytaniu dołączanym do działającego planu czytać `rodzina[k]` w klauzuli FROM jako działający strumień `rodzina$k`, a `k` spoza zakresu instancji odrzucać z tym zakresem; w planie z pliku rozwijać tylko rodziny z jego tekstu (#761).
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;

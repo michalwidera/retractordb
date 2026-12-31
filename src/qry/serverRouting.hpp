@@ -53,6 +53,7 @@ struct NamespaceGroup {
 ///   Zakres testow: `serverRouting.sourceStreamsStopAtFirstTerminatorAfterFrom`; FILE przed FROM bez przypadku (wystepuje tylko w przestarzalym DECLARE ... FILE).
 /// - [serverrouting.extract-source-streams.5~1] rozpoznawać słowa kluczowe wyłącznie w pisowni całej wielkimi albo całej małymi literami, jak w `RQL.g4`.
 /// - [serverrouting.extract-source-streams.6~1] zwracać nazwy w kolejności wystąpienia, z powtórzeniami.
+/// - [serverrouting.extract-source-streams.7~1] nazwę z FROM, za którą stoi nawias kwadratowy, zwracać razem z nim i jego treścią bez białych znaków i komentarzy (`ch[0+1]`), a identyfikatorów z nawiasu nie zwracać osobno (#761).
 ///
 /// @note Pisownia mieszana (`Min`, `From`) jest w RQL.g4 zwykla nazwa strumienia; skladanie do malych liter
 ///       gubiloby jej wlasciciela. Identyfikatory, ktore nie sa strumieniami, odsiewa dopiero wolajacy przez
@@ -75,6 +76,7 @@ struct NamespaceGroup {
 /// - [serverrouting.for-ad-hoc.3~1] zwracać Ambiguous z listą żywych instancji i podpowiedzią `--server <name>`, gdy żadna nazwa nie należy do żywej instancji.
 /// - [serverrouting.for-ad-hoc.4~1] pomijać nazwy, których nie serwuje żadna instancja, i nie odpytywać serwerów.
 ///   Zakres testow: `serverRouting.adHocSkipsUnknownNamesWhenOwnerIsUnique`; brak odpytywania serwerow wynika z sygnatury (tylko migawka, bez uchwytu IPC), nie z asercji.
+/// - [serverrouting.for-ad-hoc.5~1] odwołanie `ch[...]` przypisywać instancji, która serwuje `ch$0`, bez względu na treść nawiasu, a gdy takiej nie ma - instancji serwującej strumień `ch` (#761).
 ///
 /// @note Rozglaszanie jest wykluczone - `getAdHoc` modyfikuje PLAN serwera, wiec trafienie w niewlasciwa
 ///       instancje jest trwalym skutkiem ubocznym, a zgadywanie zmienialoby plan przypadkowego serwera.

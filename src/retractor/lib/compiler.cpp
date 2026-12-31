@@ -4113,6 +4113,7 @@ std::string compiler::checkStreamReducerFieldRefs() {
 std::string compiler::expandStreamGenerators() {
   std::map<std::string, int> families;
   std::set<std::string> plainNames;
+  std::set<std::string> runningNames;
   // Liczba strumieni planu po rozwinieciu - sprawdzana PRZED kopiowaniem zapytan, bo kazda instancja
   // to pelna kopia szablonu (A2 M11). Tylko przy generatorze: plan bez niego ma tyle zapytan, ile
   // linii tekstu, a jego rozmiar rozstrzyga - razem z wezlami posrednimi, ktore kompilator doklada
@@ -4123,6 +4124,7 @@ std::string compiler::expandStreamGenerators() {
   for (const auto &q : coreInstance) {
     if (q.generatorSize == query::notAGenerator) {
       plainNames.insert(q.id);
+      if (q.isCompiled) runningNames.insert(q.id);
       if (!q.isCompilerDirective()) ++streamCount;
       continue;
     }
@@ -4184,6 +4186,17 @@ std::string compiler::expandStreamGenerators() {
     }
   }
 
+  // Rodzina dzialajacego planu nie ma juz szablonu, tylko instancje, wiec zapytanie ad hoc poznaje jej rozmiar po
+  // kolejnych nazwach od `cell$0` (#761). W planie z pliku zaden strumien nie jest jeszcze skompilowany, wiec tam
+  // rodzina musi stac w tekscie.
+  const auto familySize = [&families, &runningNames](const std::string &name) {
+    if (const auto family = families.find(name); family != families.end()) return family->second;
+    int size = 0;
+    while (runningNames.contains(query::instanceName(name, size)))
+      ++size;
+    return size;
+  };
+
   // Odwolania do instancji rodziny: `cell[3]` w klauzuli FROM staje sie nazwa fizyczna.
   for (auto &q : plan)
     for (auto &t : q.lProgram) {
@@ -4192,15 +4205,14 @@ std::string compiler::expandStreamGenerators() {
       if (!parts) continue;
       if (parts->second.find('$') != std::string::npos)
         return "Stream '" + q.id + "' uses '$' in '" + t.getStr_() + "' outside a stream generator";
-      const auto family = families.find(parts->first);
-      if (family == families.end())
+      const int size = familySize(parts->first);
+      if (size == 0)
         return "Stream '" + q.id + "' references '" + t.getStr_() + "' but '" + parts->first + "' is not a stream generator";
       genIndexFolder folder(parts->second, 0);
       const auto index = folder.fold();
       if (!folder.internalError().empty()) return internalCompilerError(folder.internalError());
-      if (!index || *index < 0 || *index >= family->second)
-        return "Stream '" + q.id + "' references '" + t.getStr_() + "' outside the range 0.." +
-               std::to_string(family->second - 1);
+      if (!index || *index < 0 || *index >= size)
+        return "Stream '" + q.id + "' references '" + t.getStr_() + "' outside the range 0.." + std::to_string(size - 1);
       t = token(PUSH_STREAM, query::instanceName(parts->first, *index));
     }
 
