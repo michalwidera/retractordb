@@ -59,6 +59,26 @@ adhoc_rows() {
   wait_records temp/ah "$1"
 }
 
+# verdict <ok|error> <rekordy danych> <rekordy indeksu> [killed]: wyrok check.py dla sztucznej pary plikow. SIGKILL
+# rzadko trafia miedzy zapis rekordu a wpis w indeksie, wiec prawdziwa sesja nie pilnuje granicy tolerancji (#762).
+verdict() {
+  local expected="$1" records="$2" indexed="$3" got=ok
+  shift 3
+  python3 - "$records" "$indexed" <<'PY'
+import struct
+import sys
+
+records, indexed = (int(arg) for arg in sys.argv[1:])
+with open('saved/pair', 'wb') as data, open('saved/pair.meta', 'wb') as meta:
+    data.write(struct.pack(f'={records}i', *range(100, 100 + records)))
+    meta.write(bytes(8) + struct.pack('=BQQB', 0, indexed, 1, 0))
+PY
+  python3 check.py saved/pair saved/pair.meta 100 199 20 "$@" > verdict.txt 2>&1 || got=error
+  [ "$got" = "$expected" ] || fail "check.py $*: $records rekordow i $indexed w indeksie to $got: $(cat verdict.txt)"
+  [ "$got" = ok ] || grep -q "$records rekordow w danych i $indexed w indeksie" verdict.txt ||
+    fail "inny blad: $(cat verdict.txt)"
+}
+
 # Po rotacji w katalogu zostaja deskryptory, archiwa i licznik - zadnego pliku roboczego.
 only_archives() {
   local left
@@ -83,10 +103,16 @@ case "$1" in
     offline rotation.rql
     for file in s o; do
       python3 check.py "temp/$file.old1" "temp/$file.meta.old1" 1000 1999 30
-      python3 check.py "temp/$file.old0" "temp/$file.meta.old0" 100 199 20
+      python3 check.py "temp/$file.old0" "temp/$file.meta.old0" 100 199 20 killed
       cmp "temp/$file.old0" "saved/$file"
     done
     only_archives
+
+    verdict ok 21 20 killed
+    verdict error 22 20 killed
+    verdict error 20 21 killed
+    verdict error 21 20
+    verdict error 20 21
     ;;
 
   rotation_added)
@@ -193,7 +219,7 @@ case "$1" in
     xqry -k
     server_wait_exit
     python3 check.py temp/ah.old1 temp/ah.meta.old1 1000 1999 20
-    python3 check.py temp/ah.old0 temp/ah.meta.old0 100 199 20
+    python3 check.py temp/ah.old0 temp/ah.meta.old0 100 199 20 killed
     cmp temp/ah.old0 saved/ah
     only_archives
     ;;
