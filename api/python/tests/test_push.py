@@ -617,6 +617,101 @@ def test_an_iterator_is_asked_only_when_the_slots_need_it(host) -> None:
         assert values(engine, "dst") == [2 * value for value in range(8)]
 
 
+class Blocks:
+    """An iterator of blocks that counts how often it was asked, and may end with an error."""
+
+    def __init__(self, *blocks, error: Exception | None = None) -> None:
+        self.blocks = iter(blocks)
+        self.error = error
+        self.asked = 0
+
+    def __iter__(self) -> Blocks:
+        return self
+
+    def __next__(self):
+        self.asked += 1
+        for block in self.blocks:
+            return block
+        raise self.error or StopIteration
+
+
+# Oba wejscia sa potrzebne w kazdym slocie, a silnik pyta je w kolejnosci fast, slow.
+SAME_RATE = TWO_RATES.replace("3/2", "1/2")
+
+
+@pytest.mark.parametrize("error", [None, ValueError("asked after the end of the plan")], ids=["equal", "error"])
+@pytest.mark.parametrize("last", ["run", "step"])
+def test_no_iterator_is_asked_after_the_plan_ends(host, last: str, error: Exception | None) -> None:
+    fast, slow = Blocks([1]), Blocks([2], error=error)
+    with host.Engine() as engine:
+        engine.compile(SAME_RATE, inputs=["fast", "slow"])
+        if last == "run":
+            assert engine.run(feed={"fast": fast, "slow": slow}) == 1
+        else:
+            assert engine.run(slots=1, feed={"fast": fast, "slow": slow}) == 1
+            assert not engine.end_of_input, "the end of fast is not known yet"
+            assert engine.step() is None
+        for _ in range(2):
+            assert (engine.slots_done, engine.end_of_input, engine.pending_inputs) == (1, True, [])
+            assert (fast.asked, slow.asked) == (2, 1)
+            assert engine.run() == 0
+            assert engine.step() is None
+        assert values(engine, "fast_dst") == [2]
+        assert values(engine, "slow_dst") == [4]
+
+
+def test_an_empty_first_input_leaves_the_second_unasked(host) -> None:
+    fast, slow = Blocks(), Blocks([2])
+    with host.Engine() as engine:
+        engine.compile(SAME_RATE, inputs=["fast", "slow"])
+        assert engine.run(feed={"fast": fast, "slow": slow}) == 0
+        assert engine.end_of_input
+        assert (fast.asked, slow.asked) == (1, 0)
+
+
+def test_a_closed_input_does_not_stop_the_others_without_until_eof(host) -> None:
+    fast, slow = Blocks([1]), Blocks([2], [3], [4], [5])
+    with host.Engine() as engine:
+        engine.compile(SAME_RATE, until_eof=False, inputs=["fast", "slow"])
+        assert engine.run(slots=3, feed={"fast": fast, "slow": slow}) == 3
+        assert (fast.asked, slow.asked) == (2, 3)
+        assert engine.run(slots=1) == 1, "the block after the slot limit is still there"
+        assert not engine.end_of_input
+        assert values(engine, "fast_dst") == [2, None, None, None]
+        assert values(engine, "slow_dst") == [4, 6, 8, 10]
+
+
+def test_an_error_before_the_end_of_the_plan_reaches_the_caller(host) -> None:
+    fast, slow = Blocks([1], [3]), Blocks([2], error=ValueError("sensor unplugged"))
+    with host.Engine() as engine:
+        engine.compile(SAME_RATE, inputs=["fast", "slow"])
+        with pytest.raises(ValueError, match="sensor unplugged"):
+            engine.run(feed={"fast": fast, "slow": slow})
+        assert (engine.slots_done, engine.end_of_input, engine.pending_inputs) == (1, False, ["slow"])
+        # Rekord fast podany przed wyjatkiem nie przepada.
+        engine.push("slow", [4])
+        assert engine.run() == 1
+        assert values(engine, "fast_dst") == [2, 6]
+        assert values(engine, "slow_dst") == [4, 8]
+
+
+@pytest.mark.parametrize("until_eof", [True, False])
+def test_an_iterator_may_close_another_input(host, until_eof: bool) -> None:
+    def closing():
+        yield [1]
+        engine.close_input("slow")
+        yield [2]
+        yield [3]
+
+    slow = Blocks([10], [20])
+    with host.Engine() as engine:
+        engine.compile(SAME_RATE, until_eof=until_eof, inputs=["fast", "slow"])
+        assert engine.run(slots=3, feed={"fast": closing(), "slow": slow}) == (1 if until_eof else 3)
+        assert engine.end_of_input == until_eof
+        assert slow.asked == 1
+        assert values(engine, "slow_dst") == ([20] if until_eof else [20, None, None])
+
+
 @pytest.mark.parametrize("ending", ["compile", "close", "with"])
 def test_a_new_plan_does_not_inherit_the_feed(host, ending: str) -> None:
     released = []
