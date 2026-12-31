@@ -7271,7 +7271,7 @@ TEST(xcompiler, window_over_a_stream_outside_from_is_refused) {
   EXPECT_EQ(planStatus("SELECT aux[0] STREAM y FROM src"), refusal("aux"));
 
   for (const std::string list : {"AVG(aux[0]:2)", "MIN(aux.u:2)", "MAX(aux[0]*2+1:2)", "SUMC(aux[0]+aux[0]:2)", "AVG(aux[0]:1)",
-                                 "src[0]+AVG(aux[0]:2)", "AVG(src[0]:2), AVG(aux[0]:2)"}) {
+                                 "src[0]+AVG(aux[0]:2)", "AVG(src[0]:2), AVG(aux[0]:2)", "AVG(src[0]+aux[0]:2)"}) {
     SCOPED_TRACE(list);
     EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM src"), refusal("aux"));
     // Okno w `q` powieksza historie `aux`, ale `y` nie ma z nim nic wspolnego.
@@ -7328,8 +7328,12 @@ TEST(xcompiler, window_over_the_stream_in_from_keeps_its_source_and_slot) {
     EXPECT_EQ(groups.front().width, 2);
     EXPECT_GE(plan.maxCapacity.at(source), 2);
   }
-  // Argument mieszajacy strumienie zachowuje wlasny komunikat.
-  EXPECT_EQ(planStatus("SELECT AVG(src[0]+aux[0]:2) STREAM y FROM src"),
+  // Oba strumienie argumentu widac w FROM tylko przez strumien posredni dzialajacego planu.
+  qTree live;
+  ASSERT_EQ(compilePlan(live, "SELECT * STREAM q FROM (src+aux)>1"), "OK");
+  const auto [status, keyword, attached] = parserRQLString(live, "SELECT AVG(src[0]+aux[0]:2) STREAM y FROM STREAM_ADD_src_aux");
+  ASSERT_EQ(status, "OK");
+  EXPECT_EQ(compiler(live).compile(),
             "Stream 'y' aggregates a window over an expression mixing streams 'src' and 'aux'; a window reads the history of "
             "ONE stream");
 }
@@ -7984,4 +7988,58 @@ TEST(xcompiler, mixed_fields_are_refused_next_to_a_running_plan) {
     EXPECT_EQ(programsOf(live), before);
     EXPECT_EQ(attachTo(live, liveCompiler, "SELECT y[0] STREAM y FROM SUMC(src+aux)").status, "OK");
   }
+}
+
+// ---- #765: odmowa odwolania do strumienia spoza FROM nie zalezy od pozostalych zapytan ----
+
+namespace {
+std::string outsideFrom(const std::string &query, const std::string &stream) {
+  return "Stream '" + query + "' refers to '" + stream +
+         "', which is not in its FROM clause. A field list reads only the streams named in FROM: refer to the field by its "
+         "position in the record of a stream in FROM, or move the reference to a query whose FROM names '" +
+         stream + "'.";
+}
+}  // namespace
+
+// Rowne listy pol trafiaja do wspolnego strumienia razem z pomylka. Do #765 konczylo sie to bledem wewnetrznym kompilatora.
+TEST(xcompiler, reference_outside_from_repeated_in_two_queries_is_refused) {
+  // covers: compiler.compiler.33~1
+  for (const std::string list : {"m[0]", "m[1]*2+1", "src[0], m[1]", "src2[0]", "src2.x"})
+    for (const std::string from : {"src+aux", "aux+src", "(src>2)+aux"}) {
+      SCOPED_TRACE(list + " FROM " + from);
+      const std::string stream = list.starts_with("src2") ? "src2" : "m";
+      const std::string y      = kCopyOfShift + "SELECT " + list + " STREAM y FROM src+aux\n";
+      EXPECT_EQ(planStatus(y), outsideFrom("y", stream));
+      EXPECT_EQ(planStatus(y + "SELECT " + list + " STREAM z FROM " + from), outsideFrom("y", stream));
+    }
+}
+
+// `(src+aux)+src` i `(aux+src)+src` licza to samo, ale kazde ma w FROM inny strumien posredni. Do #765 wspolny strumien
+// czytal nazwe za pierwsze zapytanie, wiec pomylka w drugim przechodzila przy wlaczonych przelacznikach.
+TEST(xcompiler, reference_outside_from_is_not_excused_by_an_equivalent_query) {
+  // covers: compiler.compiler.33~1
+  const std::string y = "SELECT STREAM_ADD_src_aux[0] STREAM y FROM (src+aux)+src\n";
+  EXPECT_EQ(planStatus(y + "SELECT STREAM_ADD_src_aux[0] STREAM z FROM (src+aux)+src"), "OK");
+  EXPECT_EQ(planStatus(y + "SELECT STREAM_ADD_src_aux[0] STREAM z FROM (aux+src)+src"), outsideFrom("z", "STREAM_ADD_src_aux"));
+}
+
+// Deduplikacja zamienia `src>1` na `m`, a odmowa ma podac nazwe z zapytania.
+TEST(xcompiler, refusal_outside_from_names_the_stream_the_user_wrote) {
+  // covers: compiler.compiler.33~1
+  EXPECT_EQ(planStatus(kCopyOfShift + "SELECT * STREAM q FROM (src>1)+aux\nSELECT STREAM_TIMEMOVE_1_src[0] STREAM y FROM src"),
+            outsideFrom("y", "STREAM_TIMEMOVE_1_src"));
+}
+
+TEST(xcompiler, equal_references_inside_from_still_share_one_computation) {
+  // covers: compiler.compiler.10~1, compiler.compiler.33~1
+  qTree plan;
+  ASSERT_EQ(compilePlan(plan, kCopyOfShift + "SELECT m[0] STREAM y FROM m+aux\nSELECT m[0] STREAM z FROM m+aux"), "OK");
+#if RDB_OPT_SHARE_EQUIVALENT_SELECTS
+  EXPECT_EQ(sourcesOf(plan, "y"), std::vector<std::string>{"STREAM_SELECT_y"});
+  EXPECT_EQ(sourcesOf(plan, "z"), std::vector<std::string>{"STREAM_SELECT_y"});
+#else
+  const std::vector<std::string> own{"m", "aux"};
+  EXPECT_EQ(sourcesOf(plan, "y"), own);
+  EXPECT_EQ(sourcesOf(plan, "z"), own);
+#endif
 }

@@ -1468,6 +1468,17 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
   return {"OK"};
 }
 
+namespace {
+/// Odmowa odwolania do strumienia spoza FROM: gola pozycja listy pol i argument okna (#757) maja jeden tekst.
+std::string outsideFromRefusal(const std::string &id, const std::string &stream) {
+  return std::format(
+      "Stream '{}' refers to '{}', which is not in its FROM clause. A field list reads only the streams "
+      "named in FROM: refer to the field by its position in the record of a stream in FROM, or move the "
+      "reference to a query whose FROM names '{}'.",
+      id, stream, stream);
+}
+}  // namespace
+
 /// Czy odwolanie `text` z listy pol zapytania `q`, rozwiazane do slotu `slot` strumienia `stream`, czyta w rekordzie FROM
 /// pole tego strumienia.
 ///
@@ -1479,6 +1490,10 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
 ///
 /// Do #764 granice mial tylko zapis `X[k]`, a pola zmieszane oknem albo reduktorem nie mialy jej wcale: odwolanie czytalo
 /// cudze pole albo konczylo proces przy pierwszym rekordzie, takze serwer po `xqry -a`.
+///
+/// Strumien spoza FROM dostaje odmowe tutaj, PRZED przebiegami za RDB_OPT_*. shareEquivalentSelectComputations() przenosi
+/// rowne listy pol do wspolnego strumienia, wiec pomylka z dwoch zapytan wracala jako blad wewnetrzny, a w drugim z nich
+/// znikala, gdy pierwsze mialo te nazwe w FROM (#765).
 std::string compiler::checkInputSlot(query &q, const std::string &stream, int slot, const std::string &text) {
   if (stream == q.id) {
     auto memo = fromWidthMemo_.find(q.id);
@@ -1491,7 +1506,12 @@ std::string compiler::checkInputSlot(query &q, const std::string &stream, int sl
   auto memo = fromBlocksMemo_.find(q.id);
   if (memo == fromBlocksMemo_.end()) memo = fromBlocksMemo_.emplace(q.id, sourceBlocksInFrom(q)).first;
   const auto block = memo->second.find(stream);
-  if (block == memo->second.end()) return {"OK"};  // strumien spoza FROM odrzuca localizeFieldOffsets()
+  if (block == memo->second.end()) {
+    // Nazwa, ktorej uzytkownik nie napisal, to blad kompilatora: zglasza go localizeFieldOffsets().
+    const auto refs = namedSourceRefs_.find(q.id);
+    if (refs == namedSourceRefs_.end() || !refs->second.contains(stream)) return {"OK"};
+    return outsideFromRefusal(q.id, stream);
+  }
   const auto &[offset, width, viaInterleave] = block->second;
   if (!width) {
     if (viaInterleave) return {"OK"};  // odmawia checkInterleaveReferences()
@@ -1653,7 +1673,6 @@ std::string compiler::checkFieldNameReferences() {
 /// (rozwinięcie `SELECT *` i schematy substratów), więc typ tokenu przestaje odróżniać
 /// użytkownika od kompilatora. Nazwy w migawce są stabilne: przemianowania planu
 /// (retargetSchemaReferences) dotykają wyłącznie nazw substratów, nigdy strumieni z DECLARE.
-/// Nazwę substratu, którą dopisze tu resolveTokenReferences(), przenosi replaceStreamReferences().
 void compiler::snapshotNamedSourceRefs() {
   namedSourceRefs_.clear();
   auto record = [this](const std::list<token> &program, const std::string &id) {
@@ -1796,17 +1815,6 @@ std::string compiler::checkInterleaveReferences() {
   return {"OK"};
 }
 
-namespace {
-/// Odmowa odwolania do strumienia spoza FROM: gola pozycja listy pol i argument okna (#757) maja jeden tekst.
-std::string outsideFromRefusal(const std::string &id, const std::string &stream) {
-  return std::format(
-      "Stream '{}' refers to '{}', which is not in its FROM clause. A field list reads only the streams "
-      "named in FROM: refer to the field by its position in the record of a stream in FROM, or move the "
-      "reference to a query whose FROM names '{}'.",
-      id, stream, stream);
-}
-}  // namespace
-
 /// `SELECT X.*`: z rekordu FROM rozwinietego jak `*` zostaja pola strumienia `X` (#756). Do 0.1.18 nazwy nikt nie czytal,
 /// wiec `aux.*` nad `src` oddawalo dane `src`.
 ///
@@ -1870,17 +1878,14 @@ std::string compiler::localizeFieldOffsets() {
           // 2026-09-14 brakujacy klucz operator[] wstawial z zerem: `core1[0]` przy `FROM merged`
           // (merged = core0 + core1) czytalo po cichu `core0.a`. Zapytanie uzytkownika ma wlasny
           // takt i bufor, wiec pozycji jego zrodel w buforze wejsciowym nie ma czym wyznaczyc.
+          // Pomylke uzytkownika odrzuca wczesniej checkInputSlot() (#765), wiec tu zostaje blad kompilatora.
           const auto &blocks = blockMap[q.id];
           const auto block   = blocks.find(schema);
-          if (block == blocks.end()) {
-            const auto refs = namedSourceRefs_.find(q.id);
-            if (refs == namedSourceRefs_.end() || !refs->second.contains(schema))
-              return internalCompilerError(
-                  fmt::format("compiler: stream '{}' holds a compiler-generated reference to '{}' outside its "
-                              "FROM clause",
-                              q.id, schema));
-            return outsideFromRefusal(q.id, schema);
-          }
+          if (block == blocks.end())
+            return internalCompilerError(
+                fmt::format("compiler: stream '{}' holds a compiler-generated reference to '{}' outside its "
+                            "FROM clause",
+                            q.id, schema));
           t = token(PUSH_ID, std::make_pair(q.id, block->second.offset + offset));
         }
       }
@@ -2314,10 +2319,6 @@ void compiler::replaceStreamReferences(const std::string &oldName, const std::st
 
   for (auto &q : coreInstance)
     retargetSchemaReferences(q, oldName, newName);
-
-  // localizeFieldOffsets() po tym zbiorze odroznia odwolanie uzytkownika od wlasnego, wiec idzie on za odwolaniami.
-  for (auto &names : namedSourceRefs_ | std::views::values)
-    if (names.erase(oldName) > 0) names.insert(newName);
 }
 
 std::map<std::string, std::vector<std::string>> compiler::snapshotUserFieldNames() const {

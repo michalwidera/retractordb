@@ -87,6 +87,7 @@ struct fromBlock {
 /// - [compiler.compiler.30~1] z listy `X.*` oddawać tylko pola strumienia `X`, o nazwach `X_0`, `X_1`, ..., a cały rekord FROM pod nazwami z `*`, gdy `X` wypełnia go samo albo jest nazwą zapytania; `X` spoza FROM, spoza planu i bez spójnego bloku pól w FROM odrzucać, niezależnie od przełączników RDB_OPT_* (#756).
 /// - [compiler.compiler.31~1] zapytanie dołączane do działającego planu, które powtarza podwyrażenie jego strumienia pośredniego, przyjmować także wtedy, gdy optymalizacja przepisała program tego strumienia: czytać z niego bez zmiany jego programu i bez dodatkowych strumieni pośrednich, a nazwy w zapytaniu rozwiązywać według pierwotnego podwyrażenia (#748).
 /// - [compiler.compiler.32~1] odwołanie z listy SELECT w każdym zapisie (`X[k]`, `X.pole`, `pole`, `pole[k]`, `X[_]`, `X.*`) odrzucać, gdy wskazuje slot spoza bloku pól strumienia w rekordzie FROM albo gdy okno lub reduktor nad sumą zmieszały te pola z innymi, także przy oknie o tylu pozycjach, ile pól ma suma; pozycję i szerokość bloku brać z tego samego, pierwszego wystąpienia strumienia, niezależnie od przełączników RDB_OPT_* i także przy dołączaniu zapytania do działającego planu (#764).
+/// - [compiler.compiler.33~1] odwołanie z listy SELECT do strumienia spoza FROM zapytania odrzucać z nazwami, które napisał użytkownik, niezależnie od pozostałych zapytań planu i przełączników RDB_OPT_*, także gdy to samo odwołanie stoi w kilku zapytaniach (#765).
 struct compiler {
   explicit compiler(qTree &coreInstance) : coreInstance(coreInstance) {};
   compiler() = delete;
