@@ -35,15 +35,16 @@ grep -Eq '^220 1 ?$' before.txt || {
 } > data.txt
 xqry --reset plan.rql
 
-# Czekamy na pierwszy rekord nowej epoki; okno 50 rekordow w pasmie to 5 s przy 1/10 s. Proba,
-# ktora trafi w wymiane epoki, konczy sie bledem klienta - wtedy probujemy dalej.
-i=0
-until xqry -s st -m 1 2>/dev/null | grep -Eq '^(231|280) '; do
-  i=$((i + 1))
-  if [ "$i" -ge 50 ]; then
+# Podczas wymiany planu xqry moze od razu zglosic brak planu, wiec liczba prob nie
+# wyznacza czasu oczekiwania (#759). Okno 50 rekordow w pasmie rusza dopiero z nowym planem.
+deadline=$((SECONDS + 20))
+while :; do
+  if ! kill -0 "$_server_pid" 2>/dev/null || [ "$SECONDS" -ge "$deadline" ]; then
     echo "nowa epoka planu nie oddala rekordu"
     exit 1
   fi
+  xqry -s st -m 1 2>/dev/null | grep -Eq '^(231|280) ' && break
+  sleep 0.1
 done
 xqry -s st -m 70 | tr -d '\r' > after.txt
 
