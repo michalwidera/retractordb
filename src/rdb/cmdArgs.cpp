@@ -32,9 +32,8 @@ std::optional<T> parseInteger(std::string_view word, const int base) {
   if (base == kHexBase && (word.starts_with("0x") || word.starts_with("0X"))) word.remove_prefix(2);
   // Typ bez znaku: from_chars nie przyjmie wtedy drugiego znaku (`+-5`).
   std::uint64_t magnitude = 0;
-  const char *last        = word.data() + word.size();
-  const auto [end, error] = std::from_chars(word.data(), last, magnitude, base);
-  if (error != std::errc{} || end != last || !std::in_range<std::int64_t>(magnitude)) return std::nullopt;
+  const auto [end, error] = std::from_chars(word.data(), word.data() + word.size(), magnitude, base);
+  if (error != std::errc{} || end != word.data() + word.size() || !std::in_range<std::int64_t>(magnitude)) return std::nullopt;
   const auto value = negative ? -static_cast<std::int64_t>(magnitude) : static_cast<std::int64_t>(magnitude);
   if (!std::in_range<T>(value)) return std::nullopt;
   return static_cast<T>(value);

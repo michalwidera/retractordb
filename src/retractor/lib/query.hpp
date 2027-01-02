@@ -120,7 +120,7 @@ enum class sourceKind : std::uint8_t { none, binFile, textFile, device, host };
 
 /// Funkcja readAtSlotStart powinna:
 /// - [query.read-at-slot-start.1~2] zwracać prawdę dla źródła, którego rekord jest czytany na początku slotu, który go zużywa (`device` i `host`), a dla pozostałych rodzajów (`none`, `binFile`, `textFile`), czytanych slot wcześniej, zwracać fałsz.
-constexpr inline bool readAtSlotStart(sourceKind kind) { return kind >= sourceKind::device; }
+constexpr bool readAtSlotStart(sourceKind kind) { return kind >= sourceKind::device; }
 
 /// Funkcja sourceKindKeyword powinna:
 /// - [query.source-kind-keyword.1~2] zwracać słowo kluczowe RQL rodzaju źródła: "BINFILE", "TEXTFILE" albo "DEVICE", dla sourceKind::host nazwę typu magazynu "HOST", a dla sourceKind::none pusty napis.

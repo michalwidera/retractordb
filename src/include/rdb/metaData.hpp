@@ -100,7 +100,7 @@ class metaData {
   explicit metaData(const Descriptor &descriptor, std::string metaFilePath, bool readOnly = false);
 
   /// @brief Indeks bez pliku, dla strumieni, ktorych dane tez nie trafiaja na dysk (#711).
-  metaData(const Descriptor &descriptor, InMemoryIndex);
+  metaData(const Descriptor &descriptor, InMemoryIndex /*inMemory*/);
 
   /// @brief Destructor – flushes the pending entry to file.
   virtual ~metaData();

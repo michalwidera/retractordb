@@ -1253,12 +1253,13 @@ std::string compiler::expandIndexWildcards(query &q) {
     if (blocks.empty()) blocks = sourceBlocksInFrom(q);
     int minSizeFlat{std::numeric_limits<int>::max()};
     for (const auto &schema : usedSchemaX) {
-      const auto block = blocks.find(schema);
-      if (block == blocks.end() || !block->second.width) {
+      const auto block               = blocks.find(schema);
+      const std::optional<int> width = block != blocks.end() ? block->second.width : std::nullopt;
+      if (!width) {
         SPDLOG_ERROR("Wildcard index '{}[_]' in stream '{}' does not resolve against its FROM clause", schema, q.id);
         return noContiguousBlockRefusal(q.id, schema + "[_]", schema);
       }
-      minSizeFlat = std::min(minSizeFlat, *block->second.width);
+      minSizeFlat = std::min(minSizeFlat, *width);
     }
 
     if (minSizeFlat == std::numeric_limits<int>::max()) {

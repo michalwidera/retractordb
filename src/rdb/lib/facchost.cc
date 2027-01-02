@@ -6,6 +6,7 @@
 #include <format>
 #include <utility>
 
+#include "rdb/bitsetCodec.hpp"
 #include "rdb/storage.hpp"
 
 namespace rdb {
@@ -22,7 +23,7 @@ hostQueueRO::hostQueueRO(const std::string_view fileName, const Descriptor &desc
                        .offset = static_cast<std::size_t>(descriptor.byteOffsetAtFlatIndex(flat)),
                        .size   = static_cast<std::size_t>(descriptor.fieldSize(descriptor[index]))});
   }
-  slotSize_ = recordSize_ + ((fields_.size() + 7) / 8);
+  slotSize_ = recordSize_ + packedByteCount(fields_.size());
 }
 
 void hostQueueRO::reserve(const std::size_t records) {
@@ -61,7 +62,7 @@ Result<> hostQueueRO::append(const std::span<const uint8_t> records, const std::
     if (nulls.empty()) continue;
     for (std::size_t field = 0; field < fields_.size(); ++field) {
       if (nulls[(i * fields_.size()) + field] == 0) continue;
-      bits[field / 8] |= static_cast<uint8_t>(1U << (field % 8));
+      bits[field / kBitsPerByte] |= static_cast<uint8_t>(1U << (field % kBitsPerByte));
       std::memset(target + fields_[field].offset, 0, fields_[field].size);
     }
   }
@@ -82,7 +83,7 @@ ssize_t hostQueueRO::read(uint8_t *ptrData, std::vector<bool> &nullBitset, const
   std::memcpy(ptrData, source, recordSize_);
   nullBitset.assign(descriptorSize_, false);
   for (std::size_t field = 0; field < fields_.size(); ++field)
-    if ((bits[field / 8] >> (field % 8) & 1U) != 0) nullBitset[fields_[field].index] = true;
+    if ((bits[field / kBitsPerByte] >> (field % kBitsPerByte) & 1U) != 0) nullBitset[fields_[field].index] = true;
   head_ = (head_ + 1) % slots_;
   --pending_;
   return EXIT_SUCCESS;

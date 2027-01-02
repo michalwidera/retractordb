@@ -198,7 +198,7 @@ ptree IpcClient::netClient(const std::string &netCommand, const std::string &net
         locked              = false;
         return accepted;
       } catch (const IPC::interprocess_exception &ex) {
-        if (!lockTimedOut(ex) && !(locked && ex.get_error_code() == IPC::not_found_error)) throw;
+        if (!lockTimedOut(ex) && (!locked || ex.get_error_code() != IPC::not_found_error)) throw;
         locked = true;
         mq.reset();
         return false;

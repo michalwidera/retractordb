@@ -64,7 +64,7 @@ inline constexpr InMemoryIndex kInMemoryIndex{};
 class MetaIndexStore {
  public:
   MetaIndexStore(std::string metaFilePath, size_t entrySize);
-  MetaIndexStore(InMemoryIndex, size_t entrySize);
+  MetaIndexStore(InMemoryIndex /*inMemory*/, size_t entrySize);
 
   [[nodiscard]] const std::optional<Error> &initializationError() const { return initializationError_; }
 

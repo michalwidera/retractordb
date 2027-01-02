@@ -96,7 +96,7 @@ metaData::metaData(const Descriptor &descriptor, std::string metaFilePath, const
   if (!store_.empty() && !store_.fileExists()) store_.saveHeader();
 }
 
-metaData::metaData(const Descriptor &descriptor, InMemoryIndex)
+metaData::metaData(const Descriptor &descriptor, InMemoryIndex /*inMemory*/)
     : store_(kInMemoryIndex, entrySizeOf(descriptor)),
       descriptorRef_(std::make_shared<Descriptor>(descriptor)) {
   createNullBitsetTemplate();
