@@ -31,11 +31,11 @@ rdb::Descriptor testDescriptor() { return {rdb::Descriptor("a", sizeof(int), 1, 
 }  // namespace
 
 TEST(AccessorFactoryTest, declared_types) {
-  // covers: accessorfactory.fabryki.2~1, accessorfactory.is-declared-type.1~1, accessorfactory.is-declared-type.2~1
+  // covers: accessorfactory.fabryki.2~1, accessorfactory.is-declared-type.1~1, accessorfactory.is-declared-type.2~2
   EXPECT_TRUE(rdb::isDeclaredType("BINFILE"));
   EXPECT_TRUE(rdb::isDeclaredType("DEVICE"));
   EXPECT_TRUE(rdb::isDeclaredType("TEXTSOURCE"));
-  EXPECT_EQ(rdb::isDeclaredType("HOST"), static_cast<bool>(RDB_HOST_INPUT));
+  EXPECT_TRUE(rdb::isDeclaredType("HOST"));
   EXPECT_FALSE(rdb::isDeclaredType("DEFAULT"));
   EXPECT_FALSE(rdb::isDeclaredType("POSIX"));
 }
@@ -121,15 +121,11 @@ TEST(AccessorFactoryTest, maps_declared_sources) {
   EXPECT_FALSE(text->hasShadow());
 }
 
-// Kolejka hosta (#718) jest typem magazynu tylko w buildzie z opcja; bez niej nazwa jest nieznana jak kazda inna.
-TEST(AccessorFactoryTest, host_queue_exists_only_with_the_build_option) {
-  // covers: accessorfactory.make-accessor.6~1
+// Kolejka hosta (#718): HOST tworzy pusta, otwarta kolejke hostQueueRO bez cienia danych.
+TEST(AccessorFactoryTest, host_creates_empty_open_queue) {
+  // covers: accessorfactory.make-accessor.6~2
   auto desc     = testDescriptor();
   auto accessor = rdb::makeAccessor("HOST", "af_missing.host", desc, true, -1);
-  if (!RDB_HOST_INPUT) {
-    EXPECT_RDB_ERROR(accessor, rdb::Errc::Config, "unsupported storage type 'HOST'");
-    return;
-  }
   ASSERT_RDB_OK(accessor);
   const auto *queue = dynamic_cast<rdb::hostQueueRO *>(accessor->get());
   ASSERT_NE(queue, nullptr);

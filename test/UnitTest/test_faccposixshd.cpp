@@ -919,22 +919,36 @@ TEST_F(ShadowFileTest, test_faccposixshd_count_stat_failure_is_fatal) {
   EXPECT_THAT(counted.error().message(), ::testing::HasSubstr("posixBinaryFileWithShadow::count: ::stat"));
 }
 
-// Rotacja pod numerem, ktory ma juz archiwum, zostawia slad w logu (#281) - jak w faccposix.
-// Pierwsza rotacja pod tym numerem jest kontrola: nie nadpisuje niczego i komunikatu nie ma.
-TEST_F(ShadowFileTest, test_faccposixshd_rotation_overwrite_is_logged) {
-  const std::string path    = sandboxPath("shd_rotate");
-  const std::string archive = path + ".old7";
-  BYTE record               = 0xAA;
-  for (int session = 0; session < 2; ++session) {
+// Numer, ktory ma juz archiwum: archiwum zostaje, a nowe dane i cien pod nazwami roboczymi (#740) - jak w
+// faccposix. Pierwsza rotacja pod tym numerem jest kontrola: niczego nie zastaje i komunikatu nie ma.
+TEST_F(ShadowFileTest, test_faccposixshd_rotation_keeps_an_existing_archive) {
+  // covers: faccposixshd.posix-binary-file-with-shadow.19~1, fainterface.file-interface.10~1
+  const std::string path   = sandboxPath("shd_rotate");
+  const std::string shadow = path + ".shadow";
+  for (const BYTE record : {BYTE{1}, BYTE{2}}) {
     LogCapture log;
     {
       rdb::posixBinaryFileWithShadow shd(path, desc, 7);
       GTEST_ASSERT_EQ(shd.write(&record), EXIT_SUCCESS);
+      EXPECT_EQ(shd.rotatedFiles(), (std::vector<std::string>{path, shadow}));
     }
-    EXPECT_TRUE(std::filesystem::exists(archive));
-    const bool logged = log.text().find("overwrote existing archive " + archive) != std::string::npos;
-    EXPECT_EQ(logged, session == 1) << "session " << session << ", log: " << log.text();
+    EXPECT_EQ(readFile(path + ".old7"), std::vector<BYTE>{1});
+    for (const auto &file : {path, shadow}) {
+      EXPECT_TRUE(std::filesystem::exists(file + ".old7")) << file;
+      EXPECT_EQ(std::filesystem::exists(file), record == 2) << file;
+      const bool logged = log.text().find("'" + file + ".old7' already exists") != std::string::npos;
+      EXPECT_EQ(logged, record == 2) << log.text();
+    }
   }
+  EXPECT_EQ(readFile(path), std::vector<BYTE>{2});
+
+  {
+    rdb::posixBinaryFileWithShadow shd(path, desc, 7);
+    shd.setRotationNumber(8);
+  }
+  EXPECT_EQ(readFile(path + ".old8"), std::vector<BYTE>{2});
+  EXPECT_TRUE(std::filesystem::exists(shadow + ".old8"));
+  EXPECT_FALSE(std::filesystem::exists(path));
 }
 
 // ============================================================

@@ -225,6 +225,38 @@ TEST_F(PersistentCounterTest, filename_returns_the_path_given_to_create) {
 }
 
 // ============================================================
+// Numer zajety przez istniejace archiwum (#740)
+// ============================================================
+
+TEST_F(PersistentCounterTest, skipTo_sets_the_number_of_the_next_session_with_one_write) {
+  // covers: persistentcounter.persistent-counter.9~1
+  ASSERT_RDB_OK(PersistentCounter::skipTo(counterPath(), 12));
+  EXPECT_EQ(rdbtest::ok(PersistentCounter::create(counterPath()))->getCount(), 12);
+
+  const std::string missing = (sandBoxFolder / "missing" / counterFile).string();
+  EXPECT_RDB_ERROR(PersistentCounter::skipTo(missing, 3), rdb::Errc::IO, "Cannot skip to rotation number 3");
+}
+
+// Numer jest wspolny dla calej listy, wiec zajmuje go archiwum dowolnego z plikow. Wolny zostaje bez zmian
+// i nie zuzywa licznika.
+TEST_F(PersistentCounterTest, freeArchiveNumber_reserves_only_when_the_number_is_taken) {
+  // covers: persistentcounter.persistent-counter.10~1
+  const std::vector<std::string> files{(sandBoxFolder / "s").string(), (sandBoxFolder / "s.meta").string()};
+  std::ofstream(counterPath()) << "5";
+  for (const char *archive : {"s.meta.old4", "s.old5", "other.old6"})
+    std::ofstream(sandBoxFolder / archive) << "kept";
+
+  EXPECT_EQ(rdbtest::ok(PersistentCounter::freeArchiveNumber(files, 3, counterPath())), 3);
+  EXPECT_EQ(counterBytes(counterPath()), "5");
+  EXPECT_EQ(rdbtest::ok(PersistentCounter::freeArchiveNumber(files, 4, counterPath())), 6);
+  EXPECT_EQ(counterBytes(counterPath()), "7");
+  EXPECT_EQ(rdbtest::ok(PersistentCounter::freeArchiveNumber(files, -1, counterPath())), 7);
+
+  std::ofstream(counterPath()) << "broken";
+  EXPECT_RDB_ERROR(PersistentCounter::freeArchiveNumber(files, 4, counterPath()), rdb::Errc::IO, "is unreadable");
+}
+
+// ============================================================
 // Kolejne instancje akumulują licznik
 // ============================================================
 

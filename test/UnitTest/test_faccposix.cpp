@@ -546,24 +546,34 @@ TEST_F(PosixFileTest, test_faccposix_count_stat_failure_is_fatal) {
   EXPECT_THAT(counted.error().message(), ::testing::HasSubstr("posixBinaryFile::count: ::stat"));
 }
 
-// Rotacja pod numerem, ktory ma juz archiwum: rename() nadpisuje je bez pytania, wiec jedynym
-// sladem jest log (#281). Pierwsza rotacja pod tym numerem jest kontrola - nie nadpisuje
-// niczego i komunikatu nie ma.
-TEST_F(PosixFileTest, test_faccposix_rotation_overwrite_is_logged) {
-  // covers: faccposix.posix-binary-file.10~1
+// Numer, ktory ma juz archiwum: rename() nadpisalby je bez pytania i do 0.1.18 tak bylo, a slad zostawal
+// tylko w logu (#281, #740). Archiwum zostaje, nowe dane zostaja pod nazwa robocza. Pierwsza rotacja pod tym
+// numerem jest kontrola - niczego nie zastaje i komunikatu nie ma.
+TEST_F(PosixFileTest, test_faccposix_rotation_keeps_an_existing_archive) {
+  // covers: faccposix.posix-binary-file.10~2, fainterface.file-interface.10~1
   const std::string path    = sandboxPath("posix_rotate");
   const std::string archive = path + ".old7";
-  BYTE record               = 0xAA;
-  for (int session = 0; session < 2; ++session) {
+  for (const BYTE record : {BYTE{1}, BYTE{2}}) {
     LogCapture log;
     {
       rdb::posixBinaryFile pfa(path, desc, 7);
       GTEST_ASSERT_EQ(pfa.write(&record), EXIT_SUCCESS);
+      EXPECT_EQ(pfa.rotatedFiles(), std::vector<std::string>{path});
     }
-    EXPECT_TRUE(std::filesystem::exists(archive));
-    const bool logged = log.text().find("overwrote existing archive " + archive) != std::string::npos;
-    EXPECT_EQ(logged, session == 1) << "session " << session << ", log: " << log.text();
+    EXPECT_EQ(readFile(archive), std::vector<BYTE>{1});
+    EXPECT_EQ(std::filesystem::exists(path), record == 2);
+    const bool logged = log.text().find("'" + archive + "' already exists") != std::string::npos;
+    EXPECT_EQ(logged, record == 2) << log.text();
   }
+  EXPECT_EQ(readFile(path), std::vector<BYTE>{2});
+
+  // Plik, ktory zostal, trafia do archiwum pod innym numerem.
+  {
+    rdb::posixBinaryFile pfa(path, desc, 7);
+    pfa.setRotationNumber(8);
+  }
+  EXPECT_EQ(readFile(path + ".old8"), std::vector<BYTE>{2});
+  EXPECT_FALSE(std::filesystem::exists(path));
 }
 
 // ============================================================

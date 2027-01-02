@@ -1,5 +1,6 @@
 """Wlasnosc IPC: normalny cykl zycia i osobny scenariusz z rzeczywistym drugim UID."""
 
+import fcntl
 import os
 from pathlib import Path
 import signal
@@ -28,6 +29,7 @@ CREATED = set()
 SERVERS = []
 SUBSCRIPTIONS = set()
 CRASH_QUEUES = {}
+KILL_ATTEMPTS = 10
 
 
 def objects(name=NAME):
@@ -126,25 +128,50 @@ def diagnostic(work, path):
     assert path.name in text and f"owner UID {FOREIGN_UID}" in text and "untrusted owner" in text, text
 
 
+def swept_by_another_server():
+    """Czy pozostalosci zabitego serwera sprzatnal inny serwer (sweepAbandonedResources).
+
+    Sprzatacz trzyma flock na pliku blokady, kasuje obiekty, a na koncu ten plik. Bez czekania na flock
+    trafienie miedzy te dwa kroki wygladaloby jak serwer, ktory nie zostawil obiektow.
+    """
+    try:
+        with open(f"/tmp/xretractor_ipc.RetractorQueryQueue.{NAME}.lock", "rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            return os.fstat(lock.fileno()).st_nlink == 0
+    except FileNotFoundError:
+        return True
+
+
+def killed_leaving_objects(work):
+    """Zabija serwer SIGKILL i zwraca i-wezly obiektow, ktore po nim zostaly.
+
+    Obiekty sa zalozeniem scenariusza, nie jego teza. Kazdy konczacy sie serwer na maszynie sprzata je po
+    zabitych, a RUN_SERIAL nie obejmuje drugiego drzewa budowy, wiec taka proba jest powtarzana (#755).
+    """
+    for _ in range(KILL_ATTEMPTS):
+        proc = server(work)
+        for path in [*objects(), SHM / f"xrdbbus_v7_{NAME}"]:
+            info = path.stat()
+            assert info.st_uid == UID and stat.S_IMODE(info.st_mode) == 0o600, path
+        client(work, "-s", "dst", "-m", "2")
+        inodes = [path.stat().st_ino for path in objects()]
+        stop(proc, signal.SIGKILL)
+        # SIGKILL omija destruktor serwera. Zachowujemy do sprzatania wylacznie
+        # kolejki naszych odebranych klientow; nowe instancje nie znaja ich PID.
+        for path in SUBSCRIPTIONS:
+            if path.exists():
+                before = snapshot(path)
+                assert before[1] == UID
+                CRASH_QUEUES[path] = before
+        if all(path.exists() for path in objects()):
+            return inodes
+        assert swept_by_another_server(), "brak pozostalosci po awarii"
+    raise AssertionError(f"inny serwer sprzatnal pozostalosci po awarii {KILL_ATTEMPTS} razy z rzedu")
+
+
 def lifecycle(base):
     first = new_work(base, "first")
-    proc = server(first)
-    bus_path = SHM / f"xrdbbus_v7_{NAME}"
-    for path in [*objects(), bus_path]:
-        info = path.stat()
-        assert info.st_uid == UID and stat.S_IMODE(info.st_mode) == 0o600, path
-    client(first, "-s", "dst", "-m", "2")
-    old_inodes = [path.stat().st_ino for path in objects()]
-    stop(proc, signal.SIGKILL)
-    # SIGKILL omija destruktor serwera. Zachowujemy do sprzatania wylacznie
-    # kolejki naszych odebranych klientow; nowe instancje nie znaja ich PID.
-    for path in SUBSCRIPTIONS:
-        if path.exists():
-            before = snapshot(path)
-            assert before[1] == UID
-            CRASH_QUEUES[path] = before
-    assert all(path.exists() for path in objects()), "brak pozostalosci po awarii"
-
+    old_inodes = killed_leaving_objects(first)
     restarted = server(first)
     assert [path.stat().st_ino for path in objects()] != old_inodes, "restart przyjal stare obiekty"
     client(first, "-s", "dst", "-m", "2")

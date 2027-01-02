@@ -13,10 +13,10 @@
 
 // Remis interwalu rozstrzyga nazwa, bo kolejnosc wezlow planu jest nosna, a rowne interwaly sa regula:
 // przed resolveStreamIntervals() kazdy SELECT ma interwal 0. Kolejnosc wezlow to kolejnosc przetwarzania
-// w takcie; zasiewa tez przeglad w qTree::topologicalSort(), a przez niego numeracje pol rozwijanych
-// z `*` i wybor substratu, ktory zostaje po deduplikacji. Porzadek po samym interwale zostawial ja
-// algorytmowi sortowania, innemu w libstdc++ i w libc++, wiec ten sam plan ukladal sie inaczej na
-// Linuksie i na macOS (#280; zmierzone 2026-12-24: 21 z 255 planow repozytorium, wszystkie od 17 wezlow).
+// w takcie; zasiewa tez przeglad w qTree::topologicalSort(), a przez niego wybor substratu, ktory
+// zostaje po deduplikacji. Porzadek po samym interwale zostawial ja algorytmowi sortowania, innemu
+// w libstdc++ i w libc++, wiec ten sam plan ukladal sie inaczej na Linuksie i na macOS (#280; zmierzone
+// 2026-12-24: 21 z 255 planow repozytorium, wszystkie od 17 wezlow).
 // Nazwy porownuja sie bajt po bajcie, bez ustawien regionalnych.
 bool operator<(const query &lhs, const query &rhs) {
   if (lhs.rInterval != rhs.rInterval) return lhs.rInterval < rhs.rInterval;

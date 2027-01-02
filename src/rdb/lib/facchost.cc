@@ -89,7 +89,7 @@ ssize_t hostQueueRO::read(uint8_t *ptrData, std::vector<bool> &nullBitset, const
 }
 
 // Tutaj, nie w storage.cc: druga klasa FileInterface widoczna w tamtej jednostce zmienia dewirtualizacje
-// accessor_->write() i read(), czyli kod zapisu w kazdym slocie, takze przy RDB_HOST_INPUT=OFF.
+// accessor_->write() i read(), czyli kod zapisu w kazdym slocie.
 hostQueueRO *storage::hostSource() const {
   return storageType_ == "HOST" ? dynamic_cast<hostQueueRO *>(accessor_.get()) : nullptr;
 }

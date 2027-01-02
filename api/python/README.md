@@ -43,7 +43,7 @@ Installing `pip install ./api/python` from the repository installs only the moni
 - A slot whose record has not arrived does not run: `step()` raises `InputPending`, and `run()` returns with `pending_inputs` naming the streams.
 - `push()` copies a block into a bounded queue (`input_limit_bytes`, 64 MiB by default), the whole block or nothing. A block that does not fit raises `InputFull`.
 - NULL is explicit: a masked value (`numpy.ma`) or `nulls=`. NaN stays NaN unless `nan_as_null=True`.
-- The module must be built with `RDB_HOST_INPUT=ON`; `retractordb._core.HOST_INPUT` reports it, and without it `compile(inputs=...)` raises `ConfigError` naming the option. Releases up to 0.1.17 do not have it; wheels have it starting with the release after 0.1.17. A local build has it only with `-DRDB_HOST_INPUT=ON`, which `scripts/check-python.sh` sets. Wheels are built for Linux only, so macOS needs that local build.
+- Releases up to 0.1.17 do not have push ingest. Wheels have it from 0.1.18 onwards; local builds always include it after 0.1.18 (the `RDB_HOST_INPUT` build option existed only in 0.1.18). `retractordb._core.HOST_INPUT` stays `True` for compatibility. Wheels are built for Linux only, so macOS uses a local build.
 
 The [contract](https://github.com/michalwidera/retractordb/issues/452#issuecomment-8034004647) defines the details, and [j6_push.ipynb](notebooks/j6_push.ipynb) walks through them.
 

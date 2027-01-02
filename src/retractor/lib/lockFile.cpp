@@ -151,6 +151,15 @@ bool isHeld(const std::string &path) {
   return held;
 }
 
+bool isHeldByInstance(const std::string &path) {
+  const auto deadline = std::chrono::steady_clock::now() + kTransientHolderGrace;
+  while (isHeld(path)) {
+    if (std::chrono::steady_clock::now() >= deadline) return true;
+    std::this_thread::sleep_for(kRetryInterval);
+  }
+  return false;
+}
+
 int claimAbandoned(const std::string &path) {
   bool refused = false;
   const int fd = checkedOpen(path, O_RDONLY, refused);

@@ -8,7 +8,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "logCapture.hpp"
@@ -304,23 +306,50 @@ TEST_F(FaccfsTest, destructor_rotates_file_percounter_zero) {
   EXPECT_TRUE(std::filesystem::exists(path + ".old0"));
 }
 
-// Rotacja pod numerem, ktory ma juz archiwum, zostawia slad w logu (#281) - jak w faccposix.
-// Pierwsza rotacja pod tym numerem jest kontrola: nie nadpisuje niczego i komunikatu nie ma.
-TEST_F(FaccfsTest, destructor_rotation_overwrite_is_logged) {
+// Numer, ktory ma juz archiwum: archiwum zostaje, a nowe dane pod nazwa robocza (#740) - jak w faccposix.
+// Pierwsza rotacja pod tym numerem jest kontrola: niczego nie zastaje i komunikatu nie ma.
+TEST_F(FaccfsTest, destructor_keeps_an_existing_archive) {
+  // covers: faccfs.generic-binary-file.11~1
   auto desc                 = makeDesc(AREA_SIZE);
   auto path                 = sandboxPath("rotate_twice");
   const std::string archive = path + ".old3";
-  for (int session = 0; session < 2; ++session) {
+  const auto contentOf      = [](const std::string &file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  for (const std::string record : {"session 01", "session 02"}) {
     LogCapture log;
     {
       rdb::genericBinaryFile gf(path, desc, 3);
-      uint8_t data[10];
-      std::memcpy(data, "rotate dat", AREA_SIZE);
-      gf.write(data);
+      EXPECT_EQ(gf.write(reinterpret_cast<const uint8_t *>(record.data())), EXIT_SUCCESS);
     }
-    EXPECT_TRUE(std::filesystem::exists(archive));
-    const bool logged = log.text().find("overwrote existing archive " + archive) != std::string::npos;
-    EXPECT_EQ(logged, session == 1) << "session " << session << ", log: " << log.text();
+    const bool second = record == "session 02";
+    EXPECT_EQ(contentOf(archive), "session 01");
+    EXPECT_EQ(contentOf(path), second ? record : "");
+    const bool logged = log.text().find("'" + archive + "' already exists") != std::string::npos;
+    EXPECT_EQ(logged, second) << log.text();
+  }
+}
+
+// Numer archiwum mozna zmienic do konca zycia akcesora, a ujemny zostawia plik na miejscu. Akcesor otwarty
+// bez rotacji numeru nie przyjmuje.
+TEST_F(FaccfsTest, rotation_number_can_be_changed_before_closing) {
+  // covers: fainterface.file-interface.10~1
+  auto desc = makeDesc(AREA_SIZE);
+  auto path = sandboxPath("renumber");
+  for (const auto &[opened, changed, expected] :
+       std::vector<std::tuple<int, int, std::string>>{{3, 5, ".old5"}, {3, -1, ""}, {-1, 5, ""}}) {
+    SCOPED_TRACE(std::to_string(opened) + " -> " + std::to_string(changed));
+    {
+      rdb::genericBinaryFile gf(path, desc, opened);
+      EXPECT_EQ(gf.write(reinterpret_cast<const uint8_t *>("rotate dat")), EXIT_SUCCESS);
+      EXPECT_EQ(gf.rotatedFiles(), opened < 0 ? std::vector<std::string>{} : std::vector<std::string>{path});
+      gf.setRotationNumber(changed);
+      EXPECT_EQ(gf.rotatedFiles().empty(), opened < 0 || changed < 0);
+    }
+    for (const std::string suffix : {"", ".old3", ".old5"})
+      EXPECT_EQ(std::filesystem::exists(path + suffix), suffix == expected) << suffix;
+    std::filesystem::remove(path + expected);
   }
 }
 

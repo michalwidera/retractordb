@@ -18,6 +18,20 @@ bool serves(const bus::InstanceInfo &instance, std::string_view stream) {
   return std::ranges::find(instance.streams, stream) != instance.streams.end();
 }
 
+/// Nazwa, po ktorej szukamy wlasciciela odwolania z FROM.
+///
+/// `ch[1]` wskazuje instancje rodziny `ch`, a wlascicielem rodziny jest serwer, ktory ma `ch$0`. Indeksu nie liczymy:
+/// zakres zna serwer i to on odmawia `ch[7]`, a w `ch[$]` indeks nie ma jednej wartosci (#761). Bez takiej rodziny
+/// zostaje zwykly strumien `ch`, zeby odmowe tez sformulowal serwer.
+std::string ownedName(const std::vector<bus::InstanceInfo> &instances, const std::string &reference) {
+  const auto open = reference.find('[');
+  if (open == std::string::npos) return reference;
+  const std::string name          = reference.substr(0, open);
+  const std::string firstInstance = name + "$0";  // jak query::instanceName(name, 0)
+  const bool isFamily = std::ranges::any_of(instances, [&](const auto &instance) { return serves(instance, firstInstance); });
+  return isFamily ? firstInstance : name;
+}
+
 /// Lista etykiet wszystkich instancji, po przecinku - do komunikatu o dwuznaczności.
 std::string labelList(const std::vector<bus::InstanceInfo> &instances) {
   std::string retVal;
@@ -173,7 +187,8 @@ std::vector<std::string> extractSourceStreams(std::string_view query) {
   bool inLineComment{false};
   std::size_t blockCommentDepth{0};
   bool inFrom{false};
-  char previousSignificant{'\0'};
+  bool inIndex{false};             // tresc nawiasu za zrodlem z FROM: `ch[0+1]`
+  char previousSignificant{'\0'};  // 'S' - zrodlo z FROM, 'I' - kazdy inny identyfikator
 
   for (std::size_t i = 0; i < query.size();) {
     const char c    = query[i];
@@ -222,6 +237,13 @@ std::vector<std::string> extractSourceStreams(std::string_view query) {
     }
 
     const auto uc = static_cast<unsigned char>(c);
+    if (inIndex || (c == '[' && previousSignificant == 'S')) {
+      if (std::isspace(uc) == 0) retVal.back() += c;
+      inIndex             = c != ']';
+      previousSignificant = c;
+      ++i;
+      continue;
+    }
     if (std::isalpha(uc) != 0) {
       const std::size_t begin = i++;
       while (i < query.size()) {
@@ -232,6 +254,7 @@ std::vector<std::string> extractSourceStreams(std::string_view query) {
       }
 
       const std::string token(query.substr(begin, i - begin));
+      char kind{'I'};
 
       if (afterOn) {
         retVal.push_back(token);
@@ -246,8 +269,9 @@ std::vector<std::string> extractSourceStreams(std::string_view query) {
       } else if (inFrom && previousSignificant != '.' && !isKeyword(token, "MIN", "min") && !isKeyword(token, "MAX", "max") &&
                  !isKeyword(token, "AVG", "avg") && !isKeyword(token, "SUMC", "sumc")) {
         retVal.push_back(token);
+        kind = 'S';
       }
-      previousSignificant = 'I';
+      previousSignificant = kind;
       continue;
     }
 
@@ -278,9 +302,10 @@ Resolution forAdHoc(const std::vector<bus::InstanceInfo> &instances, std::string
   bool crossed{false};
   std::vector<std::string> reached;
 
-  for (const auto &token : extractSourceStreams(query))
+  for (const auto &token : extractSourceStreams(query)) {
+    const std::string name = ownedName(instances, token);
     for (const auto &instance : instances) {
-      if (!serves(instance, token)) continue;
+      if (!serves(instance, name)) continue;
       // Ta sama nazwa pada w zapytaniu wielokrotnie (`dsta[0]` i `FROM dsta`), a komunikat
       // ma wymieniac strumienie, nie ich wystapienia.
       const std::string entry = token + "@" + instanceLabel(instance.name);
@@ -290,6 +315,7 @@ Resolution forAdHoc(const std::vector<bus::InstanceInfo> &instances, std::string
       else if (owner != &instance)
         crossed = true;
     }
+  }
 
   if (crossed) {
     std::string list;

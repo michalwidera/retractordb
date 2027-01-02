@@ -18,7 +18,8 @@ namespace rdb {
 /// - [faccfs.generic-binary-file.7~1] udostępniać niepolimorficzne przeciążenia bez parametru `nullBitset` przez `using FileInterface::write; using FileInterface::read;`,
 /// - [faccfs.generic-binary-file.8~1] przy tworzeniu obiektu przycinać niepełny koniec istniejącego pliku do wielokrotności rozmiaru rekordu,
 /// - [faccfs.generic-binary-file.9~1] po nieudanym dopisaniu przycinać plik do pełnych rekordów; rozmiar pliku odczytywać dopiero po błędzie,
-/// - [faccfs.generic-binary-file.10~1] gdy urwanego końca pliku nie da się usunąć (po nieudanym dopisaniu albo przy tworzeniu obiektu), odrzucać dopisania i nadpisania z EIO aż do udanego purge; odczyt działa dalej.
+/// - [faccfs.generic-binary-file.10~1] gdy urwanego końca pliku nie da się usunąć (po nieudanym dopisaniu albo przy tworzeniu obiektu), odrzucać dopisania i nadpisania z EIO aż do udanego purge; odczyt działa dalej,
+/// - [faccfs.generic-binary-file.11~1] jeśli parametr `percounter` jest nieujemny, przy niszczeniu obiektu próbować przemianować plik do postaci `<nazwa>.old<percounter>`, a gdy ta nazwa jest zajęta - zostawić oba pliki bez zmian.
 ///
 /// @note Klasa nie utrzymuje osobnych metadanych null ani dodatkowego mechanizmu trwałości poza samym zapisem do pliku.
 /// @note Purge przez `write(nullptr, ..., 0)` opróżnia plik (plik pozostaje, ma 0 bajtów).
@@ -44,6 +45,8 @@ struct genericBinaryFile : public FileInterface {
 
   auto name() -> std::string & override;
   [[nodiscard]] Result<size_t> count() override;
+  [[nodiscard]] std::vector<std::string> rotatedFiles() const override;
+  void setRotationNumber(int number) override;
 
   genericBinaryFile()                                           = delete;
   genericBinaryFile(const genericBinaryFile &)                  = delete;

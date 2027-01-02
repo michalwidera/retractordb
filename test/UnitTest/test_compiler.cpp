@@ -1,6 +1,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <filesystem>
 #include <format>
@@ -703,6 +704,70 @@ TEST(xcompiler, select_sharing_distinguishes_null_from_text) {
   *literal = token(PUSH_VAL, std::monostate{});
   ASSERT_EQ(compiler(plan).compile(), "OK");
   EXPECT_FALSE(plan.exists("STREAM_SELECT_m1"));
+}
+
+#if RDB_OPT_SHARE_EQUIVALENT_SELECTS && RDB_OPT_COMMUTATIVE_ADD
+constexpr bool sharesSwappedAdd = true;
+#else
+constexpr bool sharesSwappedAdd = false;
+#endif
+
+// #766: nazwa strumienia wskazuje jego pierwsze wystąpienie w FROM, więc zamiana składników zmienia pole, które ona czyta.
+TEST(xcompiler, select_sharing_keeps_the_occurrence_of_a_repeated_source) {
+  // covers: compiler.compiler.10~1, compiler.compiler.34~1
+  const std::vector<int> input{1, 2, 3, 4, 5, 6, 7, 8};
+  const std::vector<int> shiftedByOne{2, 3, 4, 5, 6, 7}, shiftedByTwo{1, 2, 3, 4, 5, 6};
+  const std::vector<std::pair<std::string, std::string>> swapped{
+      {"(A>1)+(A>2)", "(A>2)+(A>1)"},
+      {"((A>1)+B)+(A>2)", "(A>2)+((A>1)+B)"},
+      {"((A>1)+B)+(A>2)", "((A>2)+B)+(A>1)"},
+      {"B+((A>1)+(A>2))", "((A>2)+(A>1))+B"},
+  };
+  for (const auto *fields : {"A[0]", "A.v", "A[_]"})
+    for (const auto &[first, second] : swapped)
+      checkSelectPair(std::format("SELECT {0} STREAM m1 FROM {1}\nSELECT {0} STREAM m2 FROM {2}\n", fields, first, second),
+                      input, shiftedByOne, shiftedByTwo, false);
+  checkSelectPair(
+      "SELECT A[0] STREAM m1 FROM ((A>1)+(A>2))>1\n"
+      "SELECT A[0] STREAM m2 FROM ((A>2)+(A>1))>1\n",
+      input, {2, 3, 4, 5, 6}, {1, 2, 3, 4, 5}, false);
+}
+
+// #766: `*` nad przeplotem nazywa pola według lewej składowej, więc przestawiona suma w prawej nie zmienia listy pól.
+TEST(xcompiler, select_sharing_keeps_the_order_of_a_sum_under_an_interleave) {
+  // covers: compiler.compiler.10~1, compiler.compiler.34~1
+  const std::vector<int> input{1, 2, 3, 4};
+  checkSelectPair(
+      "SELECT * STREAM m1 FROM (A+B)#(A+B)\n"
+      "SELECT * STREAM m2 FROM (A+B)#(B+A)\n",
+      input, {1, 1, 2, 2, 3, 3, 4}, {0, 1, 0, 2, 0, 3, 0}, false);
+  checkSelectPair(
+      "SELECT * STREAM m1 FROM A#((A+B)@(2,1))\n"
+      "SELECT * STREAM m2 FROM A#((B+A)@(2,1))\n",
+      input, {1, 1, 2, 2, 3, 3, 4}, {0, 1, 0, 2, 0, 3, 0}, false);
+}
+
+TEST(xcompiler, select_sharing_survives_a_swap_that_keeps_every_field) {
+  // covers: compiler.compiler.10~1, compiler.compiler.34~1
+  const std::vector<int> input{1, 2, 3, 4, 5};
+  // Składnik stojący wprost w FROM wskazuje zawsze siebie, także gdy ten sam strumień stoi pod drugim.
+  checkSelectPair(
+      "SELECT A[0] STREAM m1 FROM A+(A>1)\n"
+      "SELECT A[0] STREAM m2 FROM (A>1)+A\n",
+      input, {2, 3, 4, 5}, {2, 3, 4, 5}, sharesSwappedAdd);
+
+  // Składniki o różnej szerokości, zamienione na obu poziomach.
+  qTree plan;
+  ASSERT_EQ(parsePlanText(plan,
+                          "DECLARE v INTEGER[3] STREAM A, 1 TEXTFILE 'a.txt'\n"
+                          "DECLARE w INTEGER[2] STREAM B, 1 TEXTFILE 'b.txt'\n"
+                          "DECLARE u INTEGER STREAM C, 1 TEXTFILE 'c.txt'\n"
+                          "SELECT A[2]+B[1]+C[0] STREAM m1 FROM (A+B)+C\n"
+                          "SELECT A[2]+B[1]+C[0] STREAM m2 FROM C+(B+A)\n")
+                .status,
+            "OK");
+  ASSERT_EQ(compiler(plan).compile(), "OK");
+  EXPECT_EQ(plan.exists("STREAM_SELECT_m1"), sharesSwappedAdd);
 }
 
 TEST(xcompiler, does_not_share_order_sensitive_selects) {
@@ -6594,4 +6659,1719 @@ TEST(xparser, let_type_annotation_in_expressions_set_and_structural_contexts) {
     EXPECT_NE(status.find(expected), std::string::npos) << status;
     EXPECT_FALSE(isInternalCompilerError(status)) << status;
   }
+}
+
+// ---- #738: nazwy pol z `SELECT *` i odwolania po nazwie ----
+
+namespace {
+constexpr const char *kStarSources =
+    "DECLARE v INTEGER, w INTEGER STREAM src, 1 TEXTFILE 'd.txt'\n"
+    "DECLARE u INTEGER STREAM aux, 1 TEXTFILE 's.txt'\n";
+
+std::vector<std::string> fieldNames(qTree &plan, const std::string &stream) {
+  std::vector<std::string> names;
+  for (const auto &f : plan.getQuery(stream).lSchema)
+    names.push_back(f.field_.rname);
+  return names;
+}
+
+/// Slot rekordu wejsciowego, ktory czyta jednotokenowy program: pole albo pierwszy token warunku reguly.
+int slotOf(const std::list<token> &program) { return std::get<std::pair<std::string, int>>(program.front().getVT()).second; }
+}  // namespace
+
+// Niezalezne zapytanie, jego nazwa ani miejsce w pliku nie zmieniaja nazw pol `z` ani tego, co czyta `src_1`.
+TEST(xcompiler, star_field_names_depend_only_on_their_own_query) {
+  // covers: compiler.compiler.18~1
+  const std::string z    = "SELECT * STREAM z FROM src\n";
+  const std::string a    = "SELECT * STREAM a FROM aux\n";
+  const std::string zz   = "SELECT * STREAM zz FROM aux\n";
+  const std::string tail = "SELECT src_1 STREAM y FROM z\nRULE big ON z WHEN z.src_1 > 35 DO DUMP 0 TO 1\n";
+  for (const std::string &queries : {z + a, a + z, zz + z, z + zz, z}) {
+    SCOPED_TRACE(queries);
+    qTree plan;
+    ASSERT_EQ(parsePlanText(plan, kStarSources + queries + tail).status, "OK");
+    ASSERT_EQ(compiler(plan).compile(), "OK");
+    EXPECT_EQ(fieldNames(plan, "z"), (std::vector<std::string>{"src_0", "src_1"}));
+    EXPECT_EQ(slotOf(plan.getQuery("y").lSchema.front().lProgram), 1);
+    EXPECT_EQ(slotOf(plan.getQuery("z").lRules.front().condition), 1);
+  }
+
+  // Pozycja liczy sloty plaskie rekordu, wiec pole za tablica dostaje numer 3; napis to jeden slot.
+  qTree arrays;
+  ASSERT_EQ(parsePlanText(arrays,
+                          "DECLARE t INTEGER[3], s STRING[8], n INTEGER STREAM wide, 1 TEXTFILE 'w.txt'\n"
+                          "DECLARE u INTEGER STREAM aux, 1 TEXTFILE 's.txt'\n"
+                          "SELECT * STREAM a FROM aux\n"
+                          "SELECT * STREAM z FROM wide\n")
+                .status,
+            "OK");
+  ASSERT_EQ(compiler(arrays).compile(), "OK");
+  EXPECT_EQ(fieldNames(arrays, "z"), (std::vector<std::string>{"wide_0", "wide_1", "wide_2", "wide_3", "wide_4"}));
+}
+
+// Dwie kopie jednego zrodla maja te same nazwy pol, wiec gola nazwa nad ich suma nie wskazuje jednego pola.
+TEST(xcompiler, bare_field_name_present_in_both_sources_of_a_sum_is_refused) {
+  // covers: compiler.compiler.19~1
+  const auto status = [](const std::string &queries) {
+    qTree plan;
+    const std::string parsed = parsePlanText(plan, kStarSources + queries).status;
+    return parsed == "OK" ? compiler(plan).compile() : "parse: " + parsed;
+  };
+  const std::string copies = "SELECT * STREAM z FROM src\nSELECT * STREAM b FROM src\n";
+
+  EXPECT_EQ(status(copies + "SELECT src_1 STREAM y FROM b+z"),
+            "Stream 'y': field 'src_1' exists in both 'b' and 'z'; use 'b[1]' or 'z[1]'");
+  EXPECT_EQ(status(copies + "SELECT u+src_1 STREAM y FROM aux+(b+z)"),
+            "Stream 'y' has no field 'src_1' in the schema of its FROM clause");
+  // Nazwa z DECLARE podlega tej samej regule; zapis z nazwa strumienia zostaje poprawny.
+  const std::string twin = "DECLARE v INTEGER STREAM other, 1 TEXTFILE 'o.txt'\n";
+  EXPECT_EQ(status(twin + "SELECT v STREAM y FROM src+other"),
+            "Stream 'y': field 'v' exists in both 'src' and 'other'; use 'src[0]' or 'other[0]'");
+  EXPECT_EQ(status(twin + "SELECT src.v, other.v, w STREAM y FROM src+other"), "OK");
+  // Element tablicy: nazwa jest ta sama takze w zapisie `t[1]`.
+  EXPECT_EQ(status("DECLARE n INTEGER, t INTEGER[2] STREAM p, 1 TEXTFILE 'p.txt'\n"
+                   "DECLARE t INTEGER[2] STREAM q, 1 TEXTFILE 'q.txt'\n"
+                   "SELECT t[1] STREAM y FROM p+q"),
+            "Stream 'y': field 't' exists in both 'p' and 'q'; use 'p[2]' or 'q[1]'");
+  // Substratu uzytkownik nie nazwal, wiec podpowiedz wskazuje pozycje w rekordzie FROM pod nazwa zapytania.
+  EXPECT_EQ(status("SELECT w STREAM y FROM src+(src>1)"),
+            "Stream 'y': field 'w' exists in both 'src' and 'STREAM_TIMEMOVE_1_src'; use 'src[1]' or 'y[3]'");
+  EXPECT_EQ(status("SELECT src[1], y[3] STREAM y FROM src+(src>1)"), "OK");
+  // Strumien dodany do siebie to jedno zrodlo: obie polowy rekordu sa rowne.
+  EXPECT_EQ(status("SELECT v STREAM y FROM src+src"), "OK");
+  // Odmowa nie zalezy od deduplikacji, ktora zastepuje substrat strumieniem `m` o tym samym programie.
+  EXPECT_EQ(status("SELECT * STREAM m FROM src>1\nSELECT v STREAM y FROM m+(src>1)"),
+            "Stream 'y': field 'v' exists in both 'm' and 'STREAM_TIMEMOVE_1_src'; use 'm[0]' or 'y[2]'");
+  // Nad przeplotem gole nazwy odrzuca dotychczasowa bramka.
+  EXPECT_NE(status(copies + "SELECT src_1 STREAM y FROM b#z").find("constituent of an interleave (#)"), std::string::npos);
+}
+
+// Ostrzezenie dostaje wylacznie odwolanie, ktore w 0.1.18 wskazywalo inne pole.
+TEST(xcompiler, field_name_warnings_name_references_that_changed_since_0_1_18) {
+  // covers: compiler.compiler.20~1
+  const auto warnings = [](const std::string &queries) {
+    qTree plan;
+    const std::string parsed = parsePlanText(plan, kStarSources + queries).status;
+    if (parsed != "OK") return std::vector<std::string>{"parse: " + parsed};
+    compiler cm(plan);
+    if (const std::string status = cm.compile(); status != "OK") return std::vector<std::string>{status};
+    return cm.fieldNameWarnings();
+  };
+  const std::vector<std::string> none;
+  const std::string az     = "SELECT * STREAM a FROM aux\nSELECT * STREAM z FROM src\n";
+  const std::string advice = "; write the index to state which field is meant";
+
+  EXPECT_EQ(warnings(az + "SELECT src_1 STREAM y FROM z"),
+            (std::vector<std::string>{"stream 'y': 'src_1' reads z[1]; release 0.1.18 read z[0]" + advice}));
+  // Powtorzone odwolanie daje jedno ostrzezenie, takze w oknie; zapis `z.src_1` jest osobny.
+  EXPECT_EQ(warnings(az + "SELECT src_1+src_1, MAX(src_1:3), z.src_1 STREAM y FROM z"),
+            (std::vector<std::string>{"stream 'y': 'src_1' reads z[1]; release 0.1.18 read z[0]" + advice,
+                                      "stream 'y': 'z.src_1' reads z[1]; release 0.1.18 read z[0]" + advice}));
+  EXPECT_EQ(warnings(az + "RULE big ON z WHEN z.src_1 > 35 DO DUMP 0 TO 1"),
+            (std::vector<std::string>{"stream 'z', rule 'big': 'z.src_1' reads z[1]; release 0.1.18 read z[0]" + advice}));
+  // Nazwe pola dziedziczy przesuniecie, a za nim substrat - ten wskazuje sie pozycja w rekordzie FROM.
+  EXPECT_EQ(warnings(az + "SELECT src_1 STREAM y FROM aux+(z>1)"),
+            (std::vector<std::string>{"stream 'y': 'src_1' reads y[2]; release 0.1.18 read y[1]" + advice}));
+
+  // Bez zmiany znaczenia nie ma ostrzezenia: indeks, plan o tych samych numerach, nazwa z innego operatora.
+  EXPECT_EQ(warnings(az + "SELECT z[1] STREAM y FROM z"), none);
+  EXPECT_EQ(warnings("SELECT * STREAM zz FROM aux\nSELECT * STREAM z FROM src\nSELECT src_1 STREAM y FROM z"), none);
+  EXPECT_EQ(warnings(az + "SELECT * STREAM s FROM z+a\nSELECT z_1 STREAM y FROM s"), none);
+  EXPECT_EQ(warnings(az), none);
+
+  // Nazwa, ktorej juz nie ma, jest odmowa z zapisem dawnego pola przez indeks.
+  EXPECT_EQ(warnings(az + "SELECT src_2 STREAM y FROM z"),
+            (std::vector<std::string>{
+                "Stream 'y' refers to 'src_2', which names no field; release 0.1.18 read z[1] under this name"}));
+
+  // 0.1.18 urywalo nazwe na pierwszym `$`: `p$q` czytalo pole `p` (#758). Zapisu `p$q[0]` to nie dotyczylo.
+  const std::string d = "DECLARE p INTEGER, p$q INTEGER STREAM d, 1 TEXTFILE 'p.txt'\n";
+  EXPECT_EQ(warnings(d + "SELECT p$q, d.p$q, p$q[0], p STREAM y FROM d"),
+            (std::vector<std::string>{"stream 'y': 'p$q' reads d[1]; release 0.1.18 read d[0]" + advice,
+                                      "stream 'y': 'd.p$q' reads d[1]; release 0.1.18 read d[0]" + advice}));
+  EXPECT_EQ(
+      warnings(d + "SELECT p$r STREAM y FROM d"),
+      (std::vector<std::string>{"Stream 'y' refers to 'p$r', which names no field; release 0.1.18 read d[0] under this name"}));
+  // Pola instancji generatora 0.1.18 nie czytalo po nazwie wcale, takze gdy dawna numeracja dawala mu inny numer.
+  EXPECT_EQ(
+      warnings("SELECT * STREAM a FROM aux\nSELECT src[$], src[0] STREAM cell[2] FROM src\nSELECT * STREAM z FROM cell[1]\n"
+               "SELECT z.cell$1_1, cell$1_1 STREAM y FROM z\nSELECT cell$1.cell$1_1 STREAM t FROM cell[1]"),
+      none);
+}
+
+// Plan dzialajacy oddaje dawne nazwy kopii, w ktorej kompiluje sie zapytanie ad hoc.
+TEST(xcompiler, field_name_warnings_survive_into_a_recompiled_plan) {
+  // covers: compiler.compiler.20~1
+  qTree plan;
+  ASSERT_EQ(parsePlanText(plan, std::string(kStarSources) + "SELECT * STREAM a FROM aux\nSELECT * STREAM z FROM src\n").status,
+            "OK");
+  ASSERT_EQ(compiler(plan).compile(), "OK");
+
+  qTree copy(plan);
+  const auto [status, keyword, stream] = parserRQLString(copy, "SELECT src_1 STREAM y FROM z");
+  ASSERT_EQ(status, "OK");
+  compiler cm(copy);
+  ASSERT_EQ(cm.compile(), "OK");
+  EXPECT_EQ(slotOf(copy.getQuery("y").lSchema.front().lProgram), 1);
+  ASSERT_EQ(cm.fieldNameWarnings().size(), 1U);
+  EXPECT_TRUE(cm.fieldNameWarnings().front().starts_with("stream 'y': 'src_1' reads z[1]; release 0.1.18 read z[0]"));
+}
+
+// ---- #745: substrat zastepowany strumieniem uzytkownika ----
+
+namespace {
+constexpr const char *kPairSource = "DECLARE x INTEGER, z INTEGER STREAM src2, 1 TEXTFILE 'e.txt'\n";
+
+std::string compilePlan(qTree &plan, const std::string &queries) {
+  const std::string parsed = parsePlanText(plan, std::string(kStarSources) + kPairSource + queries).status;
+  return parsed == "OK" ? compiler(plan).compile() : "parse: " + parsed;
+}
+
+/// Strumienie, ktore zapytanie czyta wprost w swoim FROM.
+std::vector<std::string> sourcesOf(qTree &plan, const std::string &stream) {
+  std::vector<std::string> sources;
+  for (const auto &t : plan.getQuery(stream).lProgram)
+    if (t.getCommandID() == PUSH_STREAM) sources.push_back(t.getStr_());
+  return sources;
+}
+
+/// Sloty rekordu wejsciowego, ktore czytaja kolejne pola zapytania.
+std::vector<int> slotsOf(qTree &plan, const std::string &stream) {
+  std::vector<int> slots;
+  for (const auto &f : plan.getQuery(stream).lSchema)
+    slots.push_back(slotOf(f.lProgram));
+  return slots;
+}
+}  // namespace
+
+// Substrat `src>1` oddaje rekord bez zmian, wiec jego miejsce moze zajac tylko strumien, ktory robi to samo.
+TEST(xcompiler, substrate_is_replaced_only_by_an_exact_copy_of_its_record) {
+  // covers: compiler.compiler.21~1
+  using names            = std::vector<std::string>;
+  const std::string tail = " STREAM m FROM src>1\nSELECT * STREAM y FROM (src>1)+aux\n";
+
+  for (const std::string list :
+       {"src[1], src[0]", "src[0], src[0]", "m[1], m[0]", "w, v", "src[0]+1, src[1]", "src[0]*1.5, src[1]"}) {
+    SCOPED_TRACE(list);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, "SELECT " + list + tail), "OK");
+    EXPECT_EQ(sourcesOf(plan, "y"), (names{"STREAM_TIMEMOVE_1_src", "aux"}));
+  }
+
+#if RDB_OPT_DEDUP_SUBSTRATES
+  const names replaced{"m", "aux"};
+#else
+  const names replaced{"STREAM_TIMEMOVE_1_src", "aux"};
+#endif
+  for (const std::string list : {"*", "src[0], src[1]", "m[0], m[1]", "v, w"}) {
+    SCOPED_TRACE(list);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, "SELECT " + list + tail), "OK");
+    EXPECT_EQ(sourcesOf(plan, "y"), replaced);
+  }
+
+  // Tablica zajmuje tyle slotow, ile ma elementow, a napis jeden.
+  qTree wide;
+  ASSERT_EQ(compilePlan(wide,
+                        "DECLARE t INTEGER[3], s STRING[8], n INTEGER STREAM wide, 1 TEXTFILE 'w.txt'\n"
+                        "SELECT * STREAM m FROM wide>1\nSELECT * STREAM y FROM (wide>1)+aux\n"),
+            "OK");
+#if RDB_OPT_DEDUP_SUBSTRATES
+  EXPECT_EQ(sourcesOf(wide, "y"), (names{"m", "aux"}));
+#else
+  EXPECT_EQ(sourcesOf(wide, "y"), (names{"STREAM_TIMEMOVE_1_wide", "aux"}));
+#endif
+}
+
+// Obok kopii `m` kazde odwolanie znaczy to samo co bez niej. Przez substrat widac jego zrodla, a przez `m` nie,
+// wiec samo zastapienie kopia przesuwaloby `src[0]` na drugi skladnik sumy, a `m[0]` - na pierwszy.
+TEST(xcompiler, references_keep_their_slot_next_to_a_copy_of_the_substrate) {
+  // covers: compiler.compiler.10~1, compiler.compiler.21~1
+  const std::vector<std::pair<std::string, std::vector<int>>> cases{
+      {"SELECT v, w STREAM y FROM (src>1)+aux", {0, 1}},
+      {"SELECT src[1], aux[0] STREAM y FROM (src>1)+aux", {1, 2}},
+      {"SELECT src[1] STREAM y FROM ((src>1)>1)+aux", {1}},
+      {"SELECT src[0] STREAM y FROM (src>1)+(src>2)", {0}},
+      {"SELECT m[0] STREAM y FROM (src>1)+(m>2)", {2}},
+      {"SELECT m[1] STREAM y FROM ((src>1)+aux)+(m>3)", {4}},
+      {"SELECT m[0], src[0] STREAM y FROM ((m>2)+(src>1))+aux", {0, 2}},
+  };
+  for (const std::string copy : {"SELECT * STREAM m FROM src>1\n", "SELECT src[0], src[1] STREAM m FROM src>1\n"})
+    for (const auto &[query, slots] : cases) {
+      SCOPED_TRACE(copy + query);
+      qTree plan;
+      ASSERT_EQ(compilePlan(plan, copy + query), "OK");
+      EXPECT_EQ(slotsOf(plan, "y"), slots);
+    }
+
+  // Odmowa tez nie zalezy od `m`: nazwa spoza FROM nie staje sie dostepna, a skladnik przeplotu - rozroznialny.
+  const auto refusal = [](const std::string &queries) {
+    qTree plan;
+    return compilePlan(plan, queries);
+  };
+  const std::string copy = "SELECT * STREAM m FROM src>1\n";
+  EXPECT_NE(refusal(copy + "SELECT m[1] STREAM y FROM (src>1)+aux").find("refers to 'm', which is not in its FROM clause"),
+            std::string::npos);
+  EXPECT_NE(refusal(copy + "SELECT v STREAM y FROM (src>1)#(src2>2)").find("is a constituent of an interleave (#)"),
+            std::string::npos);
+  EXPECT_NE(refusal("SELECT * STREAM m FROM src#src2\nSELECT src[0] STREAM y FROM (src#src2)+aux")
+                .find("refers to 'src', which is a constituent of an interleave (#)"),
+            std::string::npos);
+}
+
+// Konsument substratu nie wie o RETENTION obcego strumienia, wiec nie moze przez nie dostac odmowy.
+TEST(xcompiler, stream_with_shorter_retention_does_not_replace_a_substrate) {
+  // covers: compiler.compiler.21~1
+  using names = std::vector<std::string>;
+  qTree declared;
+  ASSERT_EQ(compilePlan(declared, "SELECT * STREAM m FROM src>1 RETENTION 2 2\nSELECT * STREAM y FROM (src>1)>6"), "OK");
+  EXPECT_EQ(sourcesOf(declared, "y"), (names{"STREAM_TIMEMOVE_1_src"}));
+
+  // Retencja z konfiguracji dotyczy `m` na dysku, a substratu w pamieci nie.
+  const rdb::retention_t configured{.segments = 2, .capacity = 2};
+  qTree memory;
+  ASSERT_EQ(parsePlanText(memory, std::string("SUBSTRAT 'memory'\n") + kStarSources +
+                                      "SELECT * STREAM m FROM src>1\nSELECT * STREAM y FROM (src>1)>6")
+                .status,
+            "OK");
+  compiler memoryCompiler(memory);
+  memoryCompiler.setDefaultRetention(configured);
+  EXPECT_EQ(memoryCompiler.compile(), "OK");
+  EXPECT_EQ(sourcesOf(memory, "y"), (names{"STREAM_TIMEMOVE_1_src"}));
+
+#if RDB_OPT_DEDUP_SUBSTRATES
+  // Gdy obejmuje oba tak samo, kopia nadal zastepuje substrat.
+  qTree disk;
+  ASSERT_EQ(
+      parsePlanText(disk, std::string(kStarSources) + "SELECT * STREAM m FROM src>1\nSELECT * STREAM y FROM (src>1)+aux").status,
+      "OK");
+  compiler diskCompiler(disk);
+  diskCompiler.setDefaultRetention(configured);
+  ASSERT_EQ(diskCompiler.compile(), "OK");
+  EXPECT_EQ(sourcesOf(disk, "y"), (names{"m", "aux"}));
+#endif
+}
+
+// Zapytanie dolaczone droga executorsm::getAdHoc(): kompilacja kopii planu, import i kompilacja planu dzialajacego.
+TEST(xcompiler, attaching_a_query_does_not_merge_it_with_the_running_plan) {
+  // covers: compiler.compiler.22~1
+  struct attachment {
+    std::string running;
+    std::string statement;
+    std::string reader;
+    std::string source;
+  };
+  const std::string products = "SELECT src[0]*src2[0], src[1]*src2[1], src[0]*src2[1], src[1]*src2[0] STREAM ";
+  const std::vector<attachment> cases{
+      // `m` nie ma historii, po ktora `y` siega w substracie.
+      {"SELECT * STREAM y FROM (src>1)>5", "SELECT * STREAM m FROM src>1", "y", "STREAM_TIMEMOVE_1_src"},
+      // Pierscien `m` powstal, zanim ktokolwiek czytal z niego glebiej.
+      {"SELECT * STREAM m FROM src>1 VOLATILE", "SELECT * STREAM y FROM (src>1)>5", "y", "STREAM_TIMEMOVE_1_src"},
+      // Po pierwszej kompilacji odwolania `y` sa numerami slotow, wiec porownanie nazw nie chroni go w drugiej.
+      {"SELECT * STREAM m FROM src>1 VOLATILE\nSELECT src[0], src[1] STREAM y FROM (src>1)>5", "SELECT * STREAM q FROM aux>1",
+       "y", "STREAM_TIMEMOVE_1_src"},
+      // Nowy substrat STREAM_ADD_m_aux ma ten sam program co dzialajacy, lecz inna nazwe i zadnej historii.
+      {"SELECT * STREAM m FROM src>1\nSELECT * STREAM y FROM ((src>1)+aux)>5", "SELECT * STREAM q FROM (m+aux)>5", "y",
+       "STREAM_ADD_STREAM_TIMEMOVE_1_src_aux"},
+      // Wspolny wezel `p` i `r` ma FROM `src+src2`, ale niesie iloczyny.
+      {products + "p FROM src+src2\n" + products + "r FROM src2+src", "SELECT * STREAM q FROM (src+src2)>1", "q",
+       "STREAM_ADD_src_src2"},
+  };
+  for (const auto &[running, statement, reader, source] : cases) {
+    SCOPED_TRACE(running + " <- " + statement);
+    qTree live;
+    ASSERT_EQ(parsePlanText(live, std::string(kStarSources) + kPairSource + running).status, "OK");
+    compiler liveCompiler(live);
+    ASSERT_EQ(liveCompiler.compile(), "OK");
+    std::map<std::string, std::vector<std::string>> before;
+    for (const auto &q : live)
+      before[q.id] = sourcesOf(live, q.id);
+
+    qTree copy                             = live;
+    const auto [status, keyword, attached] = parserRQLString(copy, statement);
+    ASSERT_EQ(status, "OK");
+    ASSERT_EQ(compiler(copy).compile(), "OK");
+    ASSERT_FALSE(liveCompiler.importFrom(copy).empty());
+    ASSERT_EQ(liveCompiler.compile(), "OK");
+
+    for (const auto &[id, sources] : before) {
+      ASSERT_TRUE(live.exists(id)) << id;
+      EXPECT_EQ(sourcesOf(live, id), sources) << id;
+    }
+    EXPECT_EQ(sourcesOf(live, reader), (std::vector<std::string>{source}));
+  }
+}
+
+// ---- #749: przyjecie planu nie zalezy od faktoryzacji przesuniec przez przeplot (R1) ----
+
+namespace {
+std::string planStatus(const std::string &queries) {
+  qTree plan;
+  return compilePlan(plan, queries);
+}
+}  // namespace
+
+// R1 zamienia `(src>1)#(src2>1)` na `(src#src2)>2`, wiec skladowa znika z FROM. Odmowa musi zapasc wczesniej.
+TEST(xcompiler, interleave_constituent_is_refused_before_the_factorization_hides_it) {
+  // covers: compiler.compiler.10~1, compiler.compiler.23~1
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {"SELECT v STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT v+1 STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT v STREAM y FROM (src>2)#(src2>2)", "STREAM_TIMEMOVE_2_src"},
+      {"SELECT v STREAM y FROM (src>0)#(src2>0)", "STREAM_TIMEMOVE_0_src"},
+      {"SELECT x STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src2"},
+      {"SELECT v[0] STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT src[0] STREAM y FROM (src>1)#(src2>1)", "src"},
+      {"SELECT src[0] STREAM y FROM ((src>1)#(src2>1))+aux", "src"},
+      // Nazwa substratu, ktory R1 usuwa.
+      {"SELECT STREAM_TIMEMOVE_1_src[0] STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT STREAM_TIMEMOVE_1_src[_] STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT STREAM_TIMEMOVE_1_src.* STREAM y FROM (src>1)#(src2>1)", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT STREAM_TIMEMOVE_1_src[0] STREAM y FROM ((src>1)#(src2>1))+aux", "STREAM_TIMEMOVE_1_src"},
+      // Drugi konsument `src>1` niczego nie zmienia.
+      {"SELECT v STREAM y FROM (src>1)#(src2>1)\nSELECT * STREAM q FROM (src>1)+aux", "STREAM_TIMEMOVE_1_src"},
+      {"SELECT v STREAM y FROM (src>1)#(src2>1)\nSELECT * STREAM m FROM src>1", "STREAM_TIMEMOVE_1_src"},
+  };
+  for (const auto &[queries, constituent] : cases) {
+    SCOPED_TRACE(queries);
+    const std::string status = planStatus(queries);
+    EXPECT_TRUE(status.starts_with("Stream 'y' refers to '" + constituent + "', which is a constituent of an interleave (#)."))
+        << status;
+  }
+}
+
+// Wezel `src#src2` jest w planie dzieki `q`, ale nie w FROM strumienia `y`. R1 nie moze go tam wstawic.
+TEST(xcompiler, factorization_does_not_bring_a_named_node_into_from) {
+  // covers: compiler.compiler.10~1, compiler.compiler.23~1
+  const std::string node = "STREAM_HASH_src_src2";
+  const std::string q    = "\nSELECT * STREAM q FROM (src#src2)>3";
+  for (const std::string query : {
+           "SELECT " + node + "[0] STREAM y FROM (src>1)#(src2>1)",
+           "SELECT " + node + ".v STREAM y FROM (src>1)#(src2>1)",
+           "SELECT " + node + "[0] STREAM y FROM ((src>1)#(src2>1))+aux",
+       }) {
+    SCOPED_TRACE(query);
+    const std::string status = planStatus(query + q);
+    EXPECT_TRUE(status.starts_with("Stream 'y' refers to '" + node + "', which is not in its FROM clause.")) << status;
+  }
+  // Bez `q` takiego wezla nie ma wcale.
+  EXPECT_EQ(planStatus("SELECT " + node + "[0] STREAM y FROM (src>1)#(src2>1)"),
+            "Stream 'y' refers to '" + node + "[0]', but there is no stream or field '" + node + "'");
+  EXPECT_EQ(planStatus("SELECT " + node + "[0] STREAM y FROM (src#src2)>2"), "OK");
+}
+
+// Zapisy jednoznaczne zostaja przyjete, a R1 nadal je przepisuje.
+TEST(xcompiler, factorization_still_applies_to_unambiguous_references) {
+  // covers: compiler.compiler.10~1, compiler.compiler.23~1
+  using names = std::vector<std::string>;
+#if RDB_OPT_FACTOR_MATCHED_HASH_TIMEMOVES
+  const names interleave{"STREAM_HASH_src_src2"};
+#else
+  const names interleave{"STREAM_TIMEMOVE_1_src", "STREAM_TIMEMOVE_1_src2"};
+#endif
+  const std::vector<std::pair<std::string, std::vector<int>>> cases{{"*", {0, 1}}, {"y[0]", {0}}, {"y[1], y[0]", {1, 0}}};
+  for (const auto &[list, slots] : cases) {
+    SCOPED_TRACE(list);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, "SELECT " + list + " STREAM y FROM (src>1)#(src2>1)"), "OK");
+    EXPECT_EQ(sourcesOf(plan, "y"), interleave);
+    EXPECT_EQ(slotsOf(plan, "y"), slots);
+  }
+
+  // Przeplot pod innym operatorem jest calym rekordem o jednym schemacie, wiec sama nazwa pola wystarcza.
+  for (const std::string from : {"(src#src2)>2", "(src#src2)+aux", "((src>1)#(src2>1))+aux", "((src>1)#(src2>1))>1"}) {
+    SCOPED_TRACE(from);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, "SELECT v STREAM y FROM " + from), "OK");
+    EXPECT_EQ(slotsOf(plan, "y"), (std::vector<int>{0}));
+  }
+}
+
+// ---- #754: przeplot skladowych o roznej liczbie pol ----
+
+namespace {
+std::string widthRefusal(const std::string &query, const std::string &lhs, int lhsFields, const std::string &rhs,
+                         int rhsFields) {
+  return "Stream '" + query + "' interleaves (#) '" + lhs + "' with " + std::to_string(lhsFields) + " field(s) and '" + rhs +
+         "' with " + std::to_string(rhsFields) +
+         "; both sides of # must have the same number of fields (every array element counts as one).";
+}
+}  // namespace
+
+// Do #754 odmowe dawalo tylko `SELECT *` i sama nazwa pola skladowej. Kazda inna lista pol dochodzila do
+// Descriptor::composeHashDescriptorFrom(), ktore konczy proces.
+TEST(xcompiler, interleave_of_streams_with_different_field_counts_is_refused) {
+  // covers: compiler.compiler.24~1
+  const std::string srcAux = widthRefusal("y", "src", 2, "aux", 1);
+  for (const std::string list : {"*", "src[0]", "aux[0]", "y[0]", "1", "v", "u", "src[_]", "aux[_]", "src.*", "MAX(y[0]:2)"}) {
+    SCOPED_TRACE(list);
+    EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM src#aux"), srcAux);
+  }
+
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {"aux#src", widthRefusal("y", "aux", 1, "src", 2)},
+      {"(src>1)#(aux>1)", widthRefusal("y", "STREAM_TIMEMOVE_1_src", 2, "STREAM_TIMEMOVE_1_aux", 1)},
+      {"(src+aux)#src", widthRefusal("y", "STREAM_ADD_src_aux", 3, "src", 2)},
+      // Przeplot w podwyrazeniu jest osobnym wezlem, a odmowa wskazuje zapytanie uzytkownika.
+      {"(src#aux)>1", srcAux},
+      {"(src#aux)+aux", srcAux},
+      {"((src#aux)>1)+aux", srcAux},
+  };
+  for (const auto &[from, refusal] : cases)
+    for (const std::string list : {"*", "1"}) {
+      SCOPED_TRACE(list + " / " + from);
+      EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM " + from), refusal);
+    }
+
+  // Liczy sie kazdy element tablicy, a nie wpis deklaracji. Jeden wpis po obu stronach to jeszcze nie zgodnosc.
+  const std::string arrays =
+      "DECLARE t INTEGER[3] STREAM arr, 1 TEXTFILE 'a.txt'\nDECLARE t STRING[3] STREAM txt, 1 TEXTFILE 't.txt'\n";
+  EXPECT_EQ(planStatus(arrays + "SELECT 1 STREAM y FROM arr#aux"), widthRefusal("y", "arr", 3, "aux", 1));
+  EXPECT_EQ(planStatus(arrays + "SELECT 1 STREAM y FROM arr#(src+aux)"), "OK");
+  EXPECT_EQ(planStatus(arrays + "SELECT 1 STREAM y FROM txt#aux"), "OK");
+}
+
+// Wezel `src#aux` maja oba zapytania: odmowa wskazuje jedno z nich, nigdy nazwe nadana przez kompilator.
+TEST(xcompiler, width_refusal_names_a_query_written_by_the_user) {
+  // covers: compiler.compiler.24~1
+  const std::string status = planStatus("SELECT 1 STREAM y FROM (src#aux)>1\nSELECT 1 STREAM z FROM (src#aux)>2");
+  EXPECT_TRUE(status == widthRefusal("y", "src", 2, "aux", 1) || status == widthRefusal("z", "src", 2, "aux", 1)) << status;
+}
+
+// W petli liczba pol skladowej nie jest ustalona, wiec odmowa o niej wprowadzalaby w blad.
+TEST(xcompiler, circular_plan_is_not_reported_as_a_field_count_difference) {
+  // covers: compiler.compiler.1~1, compiler.compiler.24~1
+  for (const std::string queries : {
+           "SELECT 1 STREAM a FROM a#src",
+           "SELECT * STREAM a FROM a#src",
+           "SELECT a[0] STREAM a FROM b#src\nSELECT b[0] STREAM b FROM a>1",
+           "SELECT a[0] STREAM a FROM b#src\nSELECT * STREAM b FROM a>1",
+           "SELECT * STREAM a FROM b#src\nSELECT * STREAM b FROM a>1",
+           "SELECT b[_] STREAM a FROM b#src\nSELECT 1 STREAM b FROM a>1",
+           // Petla lezy za skladowa, a nie w samym przeplocie.
+           "SELECT 1 STREAM y FROM a#src\nSELECT * STREAM a FROM b>1\nSELECT * STREAM b FROM a>1",
+           "SELECT 1 STREAM y FROM (a#src)>1\nSELECT * STREAM a FROM b>1\nSELECT * STREAM b FROM a>1",
+       }) {
+    SCOPED_TRACE(queries);
+    EXPECT_EQ(planStatus(queries), "Circular dependency in stream definitions");
+  }
+}
+
+TEST(xcompiler, interleave_of_equally_wide_records_is_still_accepted) {
+  // covers: compiler.compiler.24~1
+  for (const std::string from : {"src#src2", "(src+aux)#(aux+src)", "(src#src2)+aux", "(src@(1,1))#aux", "(src>1)#(src2>1)"}) {
+    for (const std::string list : {"*", "1", "y[0]"}) {
+      SCOPED_TRACE(list + " / " + from);
+      EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM " + from), "OK");
+    }
+  }
+}
+
+// ---- #758: odwolanie, ktorego kompilator nie rozwiazal, konczylo proces przy pierwszym rekordzie ----
+
+namespace {
+/// Czy w programie zostal token, ktory zyje tylko w czasie kompilacji. Ewaluator konczy na nim proces.
+bool hasUnresolvedReference(const std::list<token> &program) {
+  return std::ranges::any_of(program, [](const token &t) {
+    switch (t.getCommandID()) {
+      case PUSH_ID1:
+      case PUSH_ID2:
+      case PUSH_ID3:
+      case PUSH_ID4:
+      case PUSH_ID5:
+      case PUSH_IDX:
+      case PUSH_TSCAN:
+      case PUSH_GENIDX:
+        return true;
+      default:
+        return false;
+    }
+  });
+}
+
+bool hasUnresolvedReference(const query &q) {
+  return std::ranges::any_of(q.lSchema, [](const field &f) { return hasUnresolvedReference(f.lProgram); }) ||
+         std::ranges::any_of(q.windowGroups, [](const auto &g) { return hasUnresolvedReference(g.program); }) ||
+         std::ranges::any_of(
+             q.lRules, [](const rule &r) { return hasUnresolvedReference(r.condition) || hasUnresolvedReference(r.setValue); });
+}
+}  // namespace
+
+// `nosuch[0]` dostawalo odmowe zawsze, a `nosuch.v` przechodzilo kompilacje.
+TEST(xcompiler, dotted_reference_to_a_stream_outside_the_plan_is_refused) {
+  // covers: compiler.compiler.25~1
+  const std::string refusal = "Stream 'y' refers to 'nosuch.v', but there is no stream 'nosuch'";
+  for (const std::string from : {"src", "src+aux", "src#src2", "src@(1,3)", "SUMC(src)"})
+    for (const std::string list :
+         {"nosuch.v", "nosuch.v+1", "-nosuch.v", "Sqrt(nosuch.v)", "to_string(nosuch.v:8)", "1, nosuch.v"}) {
+      SCOPED_TRACE(list + " / " + from);
+      EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM " + from), refusal);
+    }
+  EXPECT_EQ(planStatus("SELECT src[_]+nosuch.v STREAM y FROM src"), refusal);
+  EXPECT_EQ(planStatus("SELECT MIN(nosuch.v:3) STREAM y FROM src"), refusal);
+
+  // Warunek reguly i prawa strona SET ida ta sama droga; w SET odmowa mowila dotad o nieznanym typie.
+  for (const std::string rule :
+       {"nosuch.v > 1 DO DUMP -1 TO 1", "y[0] > 1 AND NOT nosuch.v = 1 DO DUMP 0 TO 1", "nosuch.v > 1 DO SYSTEM 'true'",
+        "y[0] > 1 DO SET ?G = nosuch.v", "y[0] > 1 DO SET ?G = to_integer(nosuch.v)+1"}) {
+    SCOPED_TRACE(rule);
+    EXPECT_EQ(planStatus("VAR G = 0\nSELECT v STREAM y FROM src\nRULE r ON y WHEN " + rule), refusal);
+  }
+
+  // Rodzina generatora stoi w tekscie planu, ale strumieniami sa tylko jej instancje.
+  const std::string family = "SELECT src[$] STREAM cell[2] FROM src\n";
+  EXPECT_EQ(planStatus(family + "SELECT cell.v STREAM y FROM cell[1]"),
+            "Stream 'y' refers to 'cell.v', but 'cell' is a stream generator family, not a stream. Use the name of one "
+            "instance, for example 'cell$0'.");
+  EXPECT_EQ(planStatus(family + "SELECT cell$2.v STREAM y FROM cell[1]"),
+            "Stream 'y' refers to 'cell$2.v', but there is no stream 'cell$2'");
+}
+
+// `$` jest zwyklym znakiem nazwy i ma go kazda instancja generatora. `cell$1.x` znaczylo pole `1` strumienia `cell`,
+// a `p$q` czytalo po cichu pole `p`.
+TEST(xcompiler, reference_by_name_uses_the_whole_name_with_a_dollar) {
+  // covers: compiler.compiler.26~1
+  const std::string dollar = "DECLARE p INTEGER, p$q INTEGER, q INTEGER STREAM d$1, 1 TEXTFILE 'p.txt'\n";
+  {
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, dollar + "SELECT p$q, d$1.p$q, p, d$1.p, q, d$1.q, p$q[0] STREAM y FROM d$1"), "OK");
+    EXPECT_EQ(slotsOf(plan, "y"), (std::vector<int>{1, 1, 0, 0, 2, 2, 1}));
+  }
+  EXPECT_EQ(planStatus(dollar + "SELECT d$1.p$r STREAM y FROM d$1"),
+            "Stream 'y' refers to 'd$1.p$r', but stream 'd$1' has no field 'p$r'");
+  EXPECT_EQ(planStatus(dollar + "SELECT r$p STREAM y FROM d$1"),
+            "Stream 'y' has no field 'r$p' in the schema of its FROM clause");
+
+  const std::string family = "SELECT src[$], src[0] STREAM cell[2] FROM src\n";
+  {
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, family + "SELECT cell$1.cell$1_1, cell$0.cell$0_0, cell$1_0 STREAM y FROM cell[0]+cell[1]\n"
+                                         "SELECT * STREAM z FROM cell[1]\n"
+                                         "SELECT z.cell$1_1, cell$1_0 STREAM t FROM z\n"
+                                         "SELECT v, w STREAM s$1 FROM src\n"
+                                         "RULE r ON s$1 WHEN s$1.s$1_1 > 1 DO DUMP 0 TO 1"),
+              "OK");
+    EXPECT_EQ(slotsOf(plan, "y"), (std::vector<int>{3, 0, 2}));
+    EXPECT_EQ(slotsOf(plan, "t"), (std::vector<int>{1, 0}));
+    EXPECT_EQ(slotOf(plan.getQuery("s$1").lRules.front().condition), 1);
+  }
+  // Skladowa przeplotu wskazana przez pole dostaje te sama odmowe co `cell$1[0]`.
+  for (const std::string list : {"cell$1.cell$1_0", "cell$1_0"}) {
+    SCOPED_TRACE(list);
+    const std::string status = planStatus(family + "SELECT " + list + " STREAM y FROM cell[0]#cell[1]");
+    EXPECT_TRUE(status.starts_with("Stream 'y' refers to 'cell$1', which is a constituent of an interleave (#).")) << status;
+  }
+}
+
+// `x[_]` powiela pozycje listy SELECT, a `$` to numer instancji w szablonie generatora. Regula nie ma ani jednego, ani
+// drugiego, wiec oba tokeny dochodzily do ewaluatora.
+TEST(xcompiler, rule_with_a_wildcard_index_or_an_instance_number_is_refused) {
+  // covers: compiler.compiler.25~1
+  const std::string y        = "VAR G = 0\nSELECT v, w STREAM y FROM src\nRULE r ON y WHEN ";
+  const std::string cell     = "SELECT src[$] STREAM cell[2] FROM src\nRULE r ON cell WHEN ";
+  const auto wildcardRefusal = [](const std::string &stream, const std::string &text) {
+    return "Stream '" + stream + "': rule 'r' uses '" + text +
+           "', but '[_]' expands only in a SELECT list. Refer to one element, for example '" + stream + "[0]'.";
+  };
+  const auto ordinalRefusal = [](const std::string &stream) {
+    return "Stream '" + stream +
+           "': rule 'r' uses '$', but '$' has a value only in the SELECT list and FROM clause of a stream generator.";
+  };
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {y + "y[_] > 1 DO DUMP 0 TO 1", wildcardRefusal("y", "y[_]")},
+      {y + "nosuch[_] > 1 DO DUMP 0 TO 1", wildcardRefusal("y", "nosuch[_]")},
+      {y + "y[0] > 1 DO SET ?G = y[_]", wildcardRefusal("y", "y[_]")},
+      {cell + "cell[_] > 1 DO DUMP 0 TO 1", wildcardRefusal("cell$0", "cell[_]")},
+      {y + "$ > 1 DO DUMP 0 TO 1", ordinalRefusal("y")},
+      {y + "y[0] > 1 DO SET ?G = $", ordinalRefusal("y")},
+      {cell + "$ > 0 DO DUMP 0 TO 1", ordinalRefusal("cell$0")},
+  };
+  for (const auto &[rql, refusal] : cases) {
+    SCOPED_TRACE(rql);
+    EXPECT_EQ(planStatus(rql), refusal);
+  }
+}
+
+// Kazdy zapis odwolania w kazdym miejscu konczy sie odmowa albo planem bez nierozwiazanych tokenow. Trzeciego wyjscia nie
+// ma: na takim tokenie silnik konczy proces.
+TEST(xcompiler, accepted_plan_has_no_unresolved_reference) {
+  // covers: compiler.compiler.25~1, compiler.compiler.26~1
+  std::vector<std::string> references{"v", "u", "nosuch", "cell$1_0", "$", "1"};
+  for (const std::string stream : {"src", "aux", "y", "nosuch", "cell", "cell$1", "cell$7"})
+    for (const std::string suffix : {".v", ".y_0", ".cell$1_0", "[0]", "[_]", "[$]"})
+      references.push_back(stream + suffix);
+
+  const std::string sources = "VAR G = 0\nSELECT src[$] STREAM cell[2] FROM src\n";
+  const std::string y       = "SELECT src[0] STREAM y FROM src\nRULE r ON y WHEN ";
+  int accepted              = 0;
+  for (const std::string &reference : references)
+    for (const std::string &queries :
+         {"SELECT " + reference + " STREAM y FROM src+cell[1]", "SELECT MIN(" + reference + ":2) STREAM y FROM src",
+          y + reference + " > 1 DO DUMP 0 TO 1", y + "y[0] > 1 DO SET ?G = " + reference}) {
+      SCOPED_TRACE(queries);
+      qTree plan;
+      if (compilePlan(plan, sources + queries) != "OK") continue;
+      ++accepted;
+      for (const auto &q : plan)
+        EXPECT_FALSE(hasUnresolvedReference(q)) << q.id;
+    }
+  // Bez tej granicy zielona bylaby takze naprawa "odmawiaj zawsze".
+  EXPECT_GE(accepted, 20);
+}
+
+// ---- #757: okno rekordowe czyta historie strumienia z FROM, a nie dowolnego strumienia planu ----
+
+// Do #757 okno nad strumieniem spoza FROM przechodzilo kompilacje, choc jego historii nikt nie powiekszal. O tym, czy
+// zapytanie konczylo proces, decydowala szerokosc okna albo inne zapytanie planu.
+TEST(xcompiler, window_over_a_stream_outside_from_is_refused) {
+  // covers: compiler.compiler.27~1
+  const auto refusal = [](const std::string &stream) {
+    return "Stream 'y' refers to '" + stream +
+           "', which is not in its FROM clause. A field list reads only the streams named in FROM: refer to the field by its "
+           "position in the record of a stream in FROM, or move the reference to a query whose FROM names '" +
+           stream + "'.";
+  };
+  // Ten sam tekst dostaje odwolanie bez okna.
+  EXPECT_EQ(planStatus("SELECT aux[0] STREAM y FROM src"), refusal("aux"));
+
+  for (const std::string list : {"AVG(aux[0]:2)", "MIN(aux.u:2)", "MAX(aux[0]*2+1:2)", "SUMC(aux[0]+aux[0]:2)", "AVG(aux[0]:1)",
+                                 "src[0]+AVG(aux[0]:2)", "AVG(src[0]:2), AVG(aux[0]:2)", "AVG(src[0]+aux[0]:2)"}) {
+    SCOPED_TRACE(list);
+    EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM src"), refusal("aux"));
+    // Okno w `q` powieksza historie `aux`, ale `y` nie ma z nim nic wspolnego.
+    EXPECT_EQ(planStatus("SELECT " + list + " STREAM y FROM src\nSELECT AVG(aux[0]:2) STREAM q FROM aux"), refusal("aux"));
+  }
+
+  // Druga instancja tej samej rodziny jest osobnym strumieniem.
+  const std::string family = "SELECT src[$] STREAM cell[2] FROM src\n";
+  EXPECT_EQ(planStatus(family + "SELECT AVG(cell$0[0]:2) STREAM y FROM cell[1]"), refusal("cell$0"));
+
+  // Zrodlo strumienia z FROM tez jest poza FROM. `m` ma ten sam program co substrat `src>1`, ale deduplikacja nie moze
+  // przez to zamienic odmowy na zgode.
+  const std::string copy = "SELECT * STREAM m FROM src>1\n";
+  EXPECT_EQ(planStatus(copy + "SELECT AVG(src[0]:2) STREAM y FROM m"), refusal("src"));
+  EXPECT_EQ(planStatus(copy + "SELECT AVG(STREAM_TIMEMOVE_1_src[0]:2) STREAM y FROM m\nSELECT * STREAM q FROM (src>1)+aux"),
+            refusal("STREAM_TIMEMOVE_1_src"));
+}
+
+// Zapytanie ad hoc kompiluje zywy plan jeszcze raz. Do #757 serwer przyjmowal takie okno i oddawal same NULL.
+TEST(xcompiler, window_over_a_stream_outside_from_is_refused_next_to_a_compiled_plan) {
+  // covers: compiler.compiler.27~1
+  qTree live;
+  ASSERT_EQ(compilePlan(live, "SELECT AVG(aux[0]:2) STREAM q FROM aux"), "OK");
+  const auto attach = [&live](const std::string &statement) {
+    qTree copy                             = live;
+    const auto [status, keyword, attached] = parserRQLString(copy, statement);
+    return status == "OK" ? compiler(copy).compile() : status;
+  };
+  EXPECT_TRUE(attach("SELECT AVG(aux[0]:2) STREAM y FROM src")
+                  .starts_with("Stream 'y' refers to 'aux', which is not in its FROM clause."));
+  EXPECT_EQ(attach("SELECT AVG(aux[0]:2) STREAM y FROM aux"), "OK");
+  EXPECT_EQ(attach("SELECT AVG(src[0]:2) STREAM y FROM src"), "OK");
+}
+
+TEST(xcompiler, window_over_the_stream_in_from_keeps_its_source_and_slot) {
+  // covers: compiler.compiler.27~1
+  const std::string family = "SELECT src[$] STREAM cell[2] FROM src\n";
+  const std::vector<std::tuple<std::string, std::string, int>> cases{
+      {"SELECT AVG(src[0]:2) STREAM y FROM src", "src", 0},
+      {"SELECT AVG(v:2) STREAM y FROM src", "src", 0},
+      {"SELECT AVG(y[0]:2) STREAM y FROM src", "src", 0},
+      {"SELECT AVG(src.w:2) STREAM y FROM src", "src", 1},
+      {family + "SELECT AVG(cell$1[0]:2) STREAM y FROM cell[1]", "cell$1", 0},
+      {"SELECT * STREAM m FROM src>1\nSELECT AVG(m[1]:2) STREAM y FROM m\nSELECT * STREAM q FROM (src>1)+aux", "m", 1},
+  };
+  for (const auto &[queries, source, slot] : cases) {
+    SCOPED_TRACE(queries);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, queries), "OK");
+    const auto &groups = plan.getQuery("y").windowGroups;
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.front().source, source);
+    EXPECT_EQ(groups.front().slot, slot);
+    EXPECT_EQ(groups.front().width, 2);
+    EXPECT_GE(plan.maxCapacity.at(source), 2);
+  }
+  // Oba strumienie argumentu widac w FROM tylko przez strumien posredni dzialajacego planu.
+  qTree live;
+  ASSERT_EQ(compilePlan(live, "SELECT * STREAM q FROM (src+aux)>1"), "OK");
+  const auto [status, keyword, attached] = parserRQLString(live, "SELECT AVG(src[0]+aux[0]:2) STREAM y FROM STREAM_ADD_src_aux");
+  ASSERT_EQ(status, "OK");
+  EXPECT_EQ(compiler(live).compile(),
+            "Stream 'y' aggregates a window over an expression mixing streams 'src' and 'aux'; a window reads the history of "
+            "ONE stream");
+}
+
+// ---- #747: strumien uzytkownika i strumien posredni kompilatora nie moga miec jednej nazwy ----
+
+namespace {
+std::string intermediateNameRefusal(const std::string &name) {
+  return "Stream name '" + name + "' is also the name of an intermediate stream of this plan; rename the stream";
+}
+}  // namespace
+
+// Do #747 `y` czytalo po cichu strumien uzytkownika zamiast `src>1`, wiec o jego wartosciach decydowalo inne zapytanie.
+TEST(xcompiler, stream_named_like_an_intermediate_stream_is_refused) {
+  // covers: compiler.compiler.28~1
+  const std::string y = "SELECT * STREAM y FROM (src>1)+aux\n";
+  for (const std::string user : {"SELECT src[1], src[0] STREAM STREAM_TIMEMOVE_1_src FROM src\n",         //
+                                 "SELECT * STREAM STREAM_TIMEMOVE_1_src FROM aux\n",                      //
+                                 "DECLARE a INTEGER STREAM STREAM_TIMEMOVE_1_src, 1 TEXTFILE 'x.txt'\n",  //
+                                 // Kopia podwyrazenia dawala poprawne wartosci, ale regula nie ma dla niej wyjatku.
+                                 "SELECT * STREAM STREAM_TIMEMOVE_1_src FROM src>1\n"}) {
+    SCOPED_TRACE(user);
+    EXPECT_EQ(planStatus(user + y), intermediateNameRefusal("STREAM_TIMEMOVE_1_src"));
+    EXPECT_EQ(planStatus(y + user), intermediateNameRefusal("STREAM_TIMEMOVE_1_src"));
+  }
+
+  // Strumien zderza sie z podwyrazeniem wlasnego FROM. Do #747 powodem odmowy byla petla, ktorej w planie nie ma.
+  EXPECT_EQ(planStatus("SELECT * STREAM STREAM_TIMEMOVE_1_src FROM (src>1)+aux"),
+            intermediateNameRefusal("STREAM_TIMEMOVE_1_src"));
+
+  // Nazwa powstaje dopiero z rozwiniecia rodziny generatora.
+  EXPECT_EQ(planStatus("SELECT src[$] STREAM cell[2] FROM src\n"
+                       "SELECT aux[0]+$ STREAM STREAM_TIMEMOVE_1_cell[2] FROM aux\n"
+                       "SELECT * STREAM y FROM (cell[1]>1)+aux"),
+            intermediateNameRefusal("STREAM_TIMEMOVE_1_cell$1"));
+}
+
+// Zapytanie ad hoc kompiluje sie razem z dzialajacym planem, ktorego strumienie posrednie sa juz skompilowane.
+TEST(xcompiler, stream_named_like_an_intermediate_stream_is_refused_next_to_a_compiled_plan) {
+  // covers: compiler.compiler.28~1
+  const auto attach = [](const std::string &running, const std::string &statement) {
+    qTree live;
+    if (const std::string status = compilePlan(live, running); status != "OK") return "running plan: " + status;
+    const auto [status, keyword, attached] = parserRQLString(live, statement);
+    return status == "OK" ? compiler(live).compile() : status;
+  };
+  const std::string user = "SELECT src[1], src[0] STREAM STREAM_TIMEMOVE_1_src FROM src";
+  const std::string y    = "SELECT * STREAM y FROM (src>1)+aux";
+  EXPECT_EQ(attach(user, y), intermediateNameRefusal("STREAM_TIMEMOVE_1_src"));
+  // Import pomija nazwe, ktora plan juz ma, wiec bez odmowy klient dostawal sukces, a strumien nie powstawal.
+  EXPECT_EQ(attach(y, user), intermediateNameRefusal("STREAM_TIMEMOVE_1_src"));
+
+  // Nazwa bez strumienia posredniego jest wolna, a powtorzone podwyrazenie dalej trafia na dzialajacy strumien posredni.
+  EXPECT_EQ(attach("SELECT * STREAM y FROM src>1", user), "OK");
+  EXPECT_EQ(attach(y, "SELECT * STREAM q FROM (src>1)+src"), "OK");
+
+#if RDB_OPT_SHARE_EQUIVALENT_SELECTS
+  // Wspolny wezel rownowaznych SELECT tez jest strumieniem posrednim dzialajacego planu.
+  EXPECT_EQ(attach("SELECT src[0]*aux[0] STREAM p FROM src+aux\nSELECT src[0]*aux[0] STREAM r FROM src+aux",
+                   "SELECT * STREAM STREAM_SELECT_p FROM src"),
+            intermediateNameRefusal("STREAM_SELECT_p"));
+#endif
+}
+
+TEST(xcompiler, stream_named_by_the_compiler_convention_is_accepted_without_a_collision) {
+  // covers: compiler.compiler.28~1
+  const std::string user = "SELECT src[1], src[0] STREAM STREAM_TIMEMOVE_1_src FROM src\n";
+  for (const std::string &queries :
+       {// Zaden strumien posredni nie powstaje.
+        user, user + "SELECT * STREAM y FROM STREAM_TIMEMOVE_1_src", user + "SELECT * STREAM y FROM src>1",
+        // Powstaje inny.
+        user + "SELECT * STREAM y FROM (src>2)+aux", user + "SELECT * STREAM y FROM (STREAM_TIMEMOVE_1_src>1)+aux",
+        // Faktoryzacja nie sklada wezla o zajetej nazwie (`collide_user` w it_optimizer_ablation).
+        std::string("SELECT * STREAM STREAM_HASH_src_src2 FROM src#src2\nSELECT * STREAM y FROM (src>1)#(src2>1)")}) {
+    SCOPED_TRACE(queries);
+    EXPECT_EQ(planStatus(queries), "OK");
+  }
+}
+
+// ---- #763: dwie definicje uzytkownika nie moga miec jednej nazwy ----
+
+namespace {
+std::string repeatedNameRefusal(const std::string &name) {
+  return "Stream '" + name + "' is defined more than once in this plan; rename one of the definitions";
+}
+}  // namespace
+
+// Do #763 plan przechodzil, a dzialala tylko jedna z dwoch definicji.
+TEST(xcompiler, stream_defined_twice_is_refused) {
+  // covers: compiler.compiler.29~1
+  const std::string aux = "DECLARE k INTEGER STREAM aux, 1 TEXTFILE 'x.txt'\n";
+  for (const auto &[name, first, second] : std::vector<std::array<std::string, 3>>{
+           {"y", "SELECT src[0] STREAM y FROM src\n", "SELECT src[1] STREAM y FROM src\n"},
+           {"y", "SELECT src[0] STREAM y FROM src\n", "SELECT * STREAM y FROM (src>1)+aux\n"},
+           // Rowne definicje tez sa bledem: regula nie zalezy od ich tresci.
+           {"y", "SELECT src[0] STREAM y FROM src\n", "SELECT src[0] STREAM y FROM src\n"},
+           // Druga definicja `aux` i `src` stoi w zrodlach dopisywanych przez compilePlan().
+           {"aux", aux, "SELECT src[0] STREAM z FROM src\n"},
+           {"aux", "SELECT src[0] STREAM aux FROM src\n", "SELECT * STREAM z FROM src+aux\n"},
+           // Do #763 powodem odmowy byla petla, ktorej w planie nie ma.
+           {"src", "SELECT src[0] STREAM src FROM src\n", "SELECT src[0] STREAM z FROM src\n"},
+       }) {
+    SCOPED_TRACE(first + second);
+    EXPECT_EQ(planStatus(first + second), repeatedNameRefusal(name));
+    EXPECT_EQ(planStatus(second + first), repeatedNameRefusal(name));
+  }
+}
+
+TEST(xcompiler, repeated_directive_and_family_next_to_its_namesake_are_accepted) {
+  // covers: compiler.compiler.29~1
+  for (const std::string queries : {
+           // Dyrektywa stoi w planie jako wezel, ale nie jest strumieniem.
+           "SUBSTRAT 'memory'\nSUBSTRAT 'memory'\nSELECT src[0] STREAM y FROM src",
+           // Rodzina daje `cell$0` i `cell$1`, wiec nazwa `cell` jest wolna.
+           "SELECT src[$] STREAM cell[2] FROM src\nSELECT src[0] STREAM cell FROM src",
+           // Dwa rowne podwyrazenia to dwa substraty o jednej nazwie, a nie dwie definicje uzytkownika.
+           "SELECT * STREAM y FROM (src>1)+aux\nSELECT * STREAM z FROM (src>1)+src2",
+       }) {
+    SCOPED_TRACE(queries);
+    EXPECT_EQ(planStatus(queries), "OK");
+  }
+}
+
+// ---- #756: `X.*` znaczy pola strumienia X, a nie caly rekord FROM ----
+
+// Do #756 nazwy przed `.*` nikt nie czytal, wiec kazdy z tych zapisow oddawal wszystkie pola FROM.
+TEST(xcompiler, qualified_star_keeps_only_the_fields_of_the_named_stream) {
+  // covers: compiler.compiler.30~1
+  using names              = std::vector<std::string>;
+  using slots              = std::vector<int>;
+  const std::string family = "SELECT src[$], src[0] STREAM cell[2] FROM src\n";
+  const std::vector<std::tuple<std::string, std::string, names, slots>> cases{
+      {"src", "src+aux", {"src_0", "src_1"}, {0, 1}},
+      {"aux", "src+aux", {"aux_0"}, {2}},
+      {"src", "aux+src", {"src_0", "src_1"}, {1, 2}},
+      {"src2", "src+src2+aux", {"src2_0", "src2_1"}, {2, 3}},
+      {"aux", "(src+aux)>1", {"aux_0"}, {2}},
+      {"src", "(src>1)+aux", {"src_0", "src_1"}, {0, 1}},
+      {"STREAM_TIMEMOVE_1_src", "aux+(src>1)", {"STREAM_TIMEMOVE_1_src_0", "STREAM_TIMEMOVE_1_src_1"}, {1, 2}},
+      {"src", "aux+(src@(1,3))", {"src_0", "src_1", "src_2"}, {1, 2, 3}},
+      {"cell$1", "cell[0]+cell[1]", {"cell$1_0", "cell$1_1"}, {2, 3}},
+      // Powtorzona nazwa wskazuje pierwsze wystapienie, tak jak `src[0]`.
+      {"src", "src+src", {"src_0", "src_1"}, {0, 1}},
+      {"src", "src+(src#src2)", {"src_0", "src_1"}, {0, 1}},
+      {"aux", "(src#src2)+aux", {"aux_0"}, {2}},
+  };
+  for (const auto &[stream, from, expectedNames, expectedSlots] : cases) {
+    SCOPED_TRACE(stream + ".* FROM " + from);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, family + "SELECT " + stream + ".* STREAM y FROM " + from), "OK");
+    EXPECT_EQ(fieldNames(plan, "y"), expectedNames);
+    EXPECT_EQ(slotsOf(plan, "y"), expectedSlots);
+
+    qTree byIndex;
+    ASSERT_EQ(compilePlan(byIndex, family + "SELECT " + stream + "[_] STREAM y FROM " + from), "OK");
+    EXPECT_EQ(slotsOf(byIndex, "y"), expectedSlots);
+  }
+}
+
+// Pole zachowuje typ i dlugosc, a tablica rozwija sie na elementy.
+TEST(xcompiler, qualified_star_keeps_the_shape_of_the_fields) {
+  // covers: compiler.compiler.30~1
+  qTree plan;
+  ASSERT_EQ(compilePlan(plan,
+                        "DECLARE d DOUBLE, t INTEGER[2], s STRING[5] STREAM mix, 1 TEXTFILE 'm.txt'\n"
+                        "SELECT mix.* STREAM y FROM src+mix"),
+            "OK");
+  EXPECT_EQ(fieldNames(plan, "y"), (std::vector<std::string>{"mix_0", "mix_1", "mix_2", "mix_3"}));
+  EXPECT_EQ(slotsOf(plan, "y"), (std::vector<int>{2, 3, 4, 5}));
+  std::vector<rdb::descFld> types;
+  for (const auto &f : plan.getQuery("y").lSchema)
+    types.push_back(f.field_.rtype);
+  EXPECT_EQ(types, (std::vector<rdb::descFld>{rdb::DOUBLE, rdb::INTEGER, rdb::INTEGER, rdb::STRING}));
+  EXPECT_EQ(plan.getQuery("y").descriptorStorage().getSizeInBytes(), 8U + 4U + 4U + 5U);
+}
+
+// Nazwa wlasna zapytania i strumien, ktory sam wypelnia rekord FROM, daja to samo co `*` - razem z nazwami pol.
+TEST(xcompiler, qualified_star_over_the_whole_record_equals_the_bare_star) {
+  // covers: compiler.compiler.30~1
+  const std::string m = "SELECT * STREAM m FROM src+aux\n";
+  for (const auto &[stream, from] : std::vector<std::pair<std::string, std::string>>{
+           {"src", "src"},
+           {"src", "src>1"},
+           {"src", "src-2"},
+           {"src", "src&2"},
+           {"src", "src@(1,3)"},
+           {"src", "SUMC(src)"},
+           {"m", "m"},
+           {"y", "src"},
+           {"y", "src+aux"},
+           {"y", "(src+aux)@(1,4)"},
+           {"y", "src#src2"},
+       }) {
+    SCOPED_TRACE(stream + ".* FROM " + from);
+    qTree qualified;
+    qTree bare;
+    ASSERT_EQ(compilePlan(qualified, m + "SELECT " + stream + ".* STREAM y FROM " + from), "OK");
+    ASSERT_EQ(compilePlan(bare, m + "SELECT * STREAM y FROM " + from), "OK");
+    EXPECT_EQ(fieldNames(qualified, "y"), fieldNames(bare, "y"));
+    EXPECT_EQ(slotsOf(qualified, "y"), slotsOf(bare, "y"));
+  }
+}
+
+TEST(xcompiler, qualified_star_over_a_stream_without_own_fields_in_from_is_refused) {
+  // covers: compiler.compiler.30~1
+  // Te same odmowy dostaje zapis przez indeks albo przez pole.
+  for (const std::string from : {"src", "src>1", "src#src2", "src@(1,3)", "src+src2"}) {
+    SCOPED_TRACE(from);
+    const std::string outside = planStatus("SELECT aux.* STREAM y FROM " + from);
+    EXPECT_TRUE(outside.starts_with("Stream 'y' refers to 'aux', which is not in its FROM clause.")) << outside;
+    EXPECT_EQ(outside, planStatus("SELECT aux[0] STREAM y FROM " + from));
+    EXPECT_EQ(planStatus("SELECT nosuch.* STREAM y FROM " + from),
+              "Stream 'y' refers to 'nosuch.*', but there is no stream 'nosuch'");
+  }
+  // Zrodla strumienia `m` nie sa w FROM zapytania, ktore czyta `m`. Kopia `src>1` nie zmienia tego przez deduplikacje.
+  EXPECT_TRUE(planStatus("SELECT * STREAM m FROM src+aux\nSELECT src.* STREAM y FROM m")
+                  .starts_with("Stream 'y' refers to 'src', which is not in its FROM clause."));
+  EXPECT_TRUE(planStatus("SELECT * STREAM m FROM src>1\nSELECT m.* STREAM y FROM (src>1)+aux")
+                  .starts_with("Stream 'y' refers to 'm', which is not in its FROM clause."));
+
+  const std::string family = "SELECT src[$] STREAM cell[2] FROM src\n";
+  EXPECT_EQ(planStatus(family + "SELECT cell.* STREAM y FROM cell[1]"),
+            "Stream 'y' refers to 'cell.*', but 'cell' is a stream generator family, not a stream. Use the name of one "
+            "instance, for example 'cell$0'.");
+  EXPECT_TRUE(planStatus(family + "SELECT cell$0.* STREAM y FROM cell[1]")
+                  .starts_with("Stream 'y' refers to 'cell$0', which is not in its FROM clause."));
+
+  // Okno i reduktor nad suma mieszaja pola obu skladnikow.
+  for (const std::string from : {"(src+aux)@(1,4)", "SUMC(src+aux)"}) {
+    SCOPED_TRACE(from);
+    EXPECT_EQ(planStatus("SELECT aux.* STREAM y FROM " + from),
+              "Stream 'y' uses 'aux.*', but 'aux' contributes no contiguous block of fields to its FROM clause. Refer to a "
+              "stream that stands in FROM, or give the sub-expression a query of its own.");
+  }
+}
+
+// Wlasny komunikat tych planow ma pierwszenstwo przed nowymi odmowami.
+TEST(xcompiler, qualified_star_leaves_interleave_and_cycle_refusals_unchanged) {
+  // covers: compiler.compiler.23~1, compiler.compiler.30~1
+  for (const std::string from : {"src#src2", "(src#src2)+aux", "(src#src2)>2", "(src#src2)@(1,4)", "(src>1)#(src2>1)"}) {
+    SCOPED_TRACE(from);
+    const std::string status = planStatus("SELECT src.* STREAM y FROM " + from);
+    EXPECT_TRUE(status.starts_with("Stream 'y' refers to 'src', which is a constituent of an interleave (#).")) << status;
+    EXPECT_EQ(status, planStatus("SELECT src[0] STREAM y FROM " + from));
+  }
+  for (const std::string from : {"z+aux", "(z+aux)>1", "(z+aux)@(1,5)"}) {
+    SCOPED_TRACE(from);
+    EXPECT_EQ(planStatus("SELECT * STREAM z FROM (y+src)>1\nSELECT z.* STREAM y FROM " + from),
+              "Circular dependency in stream definitions");
+  }
+  EXPECT_EQ(planStatus("SELECT y.* STREAM y FROM y"),
+            "Stream 'y' reads itself in its FROM clause; a stream cannot be its own producer");
+}
+
+// `src.*` nad `aux+src` nazywalo w 0.1.18 pola `src_1` i `src_2`, wiec `src_1` wskazuje teraz inne pole (#738).
+TEST(xcompiler, qualified_star_warns_when_a_field_name_changed_its_meaning) {
+  // covers: compiler.compiler.20~1, compiler.compiler.30~1
+  const std::string z = std::string(kStarSources) + "SELECT src.* STREAM z FROM aux+src\n";
+  const auto compiled = [&z](const std::string &reference) {
+    qTree plan;
+    const std::string parsed = parsePlanText(plan, z + "SELECT " + reference + " STREAM y FROM z").status;
+    if (parsed != "OK") return std::pair{parsed, std::vector<std::string>{}};
+    compiler cm(plan);
+    std::string status = cm.compile();
+    return std::pair{std::move(status), cm.fieldNameWarnings()};
+  };
+  const std::vector<std::string> none;
+  EXPECT_EQ(compiled("src_1"),
+            (std::pair{std::string("OK"), std::vector<std::string>{"stream 'y': 'src_1' reads z[1]; release 0.1.18 read z[0]; "
+                                                                   "write the index to state which field is meant"}}));
+  EXPECT_EQ(compiled("src_0"), (std::pair{std::string("OK"), none}));
+  EXPECT_EQ(compiled("src_2").first,
+            "Stream 'y' refers to 'src_2', which names no field; release 0.1.18 read z[1] under this name");
+}
+
+// Zapytanie ad hoc kompiluje kopie zywego planu, w ktorym `*` jest juz rozwiniete.
+TEST(xcompiler, qualified_star_follows_the_same_rules_next_to_a_compiled_plan) {
+  // covers: compiler.compiler.30~1
+  qTree live;
+  ASSERT_EQ(compilePlan(live, "SELECT aux.* STREAM q FROM src+aux\nSELECT * STREAM m FROM src"), "OK");
+  const auto attach = [&live](qTree &copy, const std::string &statement) {
+    copy                                   = live;
+    const auto [status, keyword, attached] = parserRQLString(copy, statement);
+    return status == "OK" ? compiler(copy).compile() : status;
+  };
+  qTree copy;
+  ASSERT_EQ(attach(copy, "SELECT aux.* STREAM y FROM m+aux"), "OK");
+  EXPECT_EQ(fieldNames(copy, "y"), (std::vector<std::string>{"aux_0"}));
+  EXPECT_EQ(slotsOf(copy, "y"), (std::vector<int>{2}));
+  EXPECT_EQ(fieldNames(copy, "q"), (std::vector<std::string>{"aux_0"}));
+  EXPECT_TRUE(
+      attach(copy, "SELECT aux.* STREAM y FROM m").starts_with("Stream 'y' refers to 'aux', which is not in its FROM clause."));
+  EXPECT_EQ(attach(copy, "SELECT nosuch.* STREAM y FROM m"), "Stream 'y' refers to 'nosuch.*', but there is no stream 'nosuch'");
+}
+
+// ---- #748: zapytanie ad hoc powtarza podwyrazenie, ktorego program przepisala optymalizacja ----
+
+namespace {
+struct attachOutcome {
+  std::string status;
+  std::set<std::string> added;
+};
+
+/// Droga executorsm::getAdHoc(): kompilacja kopii planu, import nowych wezlow i kompilacja planu dzialajacego.
+attachOutcome attachTo(qTree &live, compiler &liveCompiler, const std::string &statement) {
+  qTree copy                             = live;
+  const auto [status, keyword, attached] = parserRQLString(copy, statement);
+  if (status != "OK") return {.status = "parse: " + status, .added = {}};
+  if (const std::string response = compiler(copy).compile(); response != "OK") return {.status = response, .added = {}};
+  const auto added = liveCompiler.importFrom(copy);
+  return {.status = liveCompiler.compile(), .added = {added.begin(), added.end()}};
+}
+
+std::map<std::string, std::string> programsOf(qTree &plan) {
+  std::map<std::string, std::string> programs;
+  for (auto &q : plan)
+    programs[q.id] = fromProgram(q);
+  return programs;
+}
+
+const std::string kCopyOfShift  = "SELECT * STREAM m FROM src>1\n";
+const std::string kDoubleShift  = "SELECT * STREAM y FROM ((src>1)>1)+aux\n";
+const std::string kShiftedPair  = "SELECT * STREAM y FROM ((src>1)#(src2>1))+aux\n";
+const std::string kTripleShift  = "SELECT * STREAM y FROM (((src>1)>1)>5)+aux\n";
+const std::string kShiftOfCopy  = "SELECT * STREAM p FROM ((m>1)>3)+aux\n";
+const std::string kDoubleShiftN = "STREAM_TIMEMOVE_1_STREAM_TIMEMOVE_1_src";
+}  // namespace
+
+// Zapytanie czyta z wezla, ktory juz dziala. Nowy jest tylko strumien uzytkownika, a dzialajace programy sie nie zmieniaja.
+TEST(xcompiler, attached_query_reads_the_running_substrate_of_a_repeated_subexpression) {
+  // covers: compiler.compiler.31~1
+  using names = std::vector<std::string>;
+  using added = std::set<std::string>;
+  struct attachment {
+    std::string running;
+    std::string statement;
+    std::string stream;
+    names sources;
+    std::vector<int> slots;
+    added created;
+  };
+  const std::string twice = "STREAM_ADD_" + kDoubleShiftN + "_" + kDoubleShiftN;
+#if RDB_OPT_DEDUP_SUBSTRATES
+  const added shifted{"STREAM_TIMEMOVE_1_src", "q"};
+#else
+  const added shifted{"q"};  // `src>1` dziala dalej, bo `m` go nie zastapilo
+#endif
+#if RDB_OPT_FACTOR_MATCHED_HASH_TIMEMOVES
+  const added factored{"q"};
+#else
+  const added factored{"STREAM_HASH_STREAM_TIMEMOVE_1_src_STREAM_TIMEMOVE_1_src2", "q"};
+#endif
+  const std::vector<attachment> cases{
+      {kCopyOfShift + kDoubleShift, "SELECT * STREAM q FROM ((src>1)>1)+aux", "q", {kDoubleShiftN, "aux"}, {0, 1, 2}, {"q"}},
+      {kDoubleShift + kCopyOfShift, "SELECT * STREAM q FROM ((src>1)>1)+aux", "q", {kDoubleShiftN, "aux"}, {0, 1, 2}, {"q"}},
+      {kCopyOfShift + kDoubleShift,
+       "SELECT * STREAM q FROM ((src>1)>1)+src2",
+       "q",
+       {kDoubleShiftN, "src2"},
+       {0, 1, 2, 3},
+       {"q"}},
+      {kCopyOfShift + kDoubleShift, "SELECT * STREAM q FROM (src>1)>1", "q", {"STREAM_TIMEMOVE_1_src"}, {0, 1}, shifted},
+      // Nazwy znacza to, co w zapisanym podwyrazeniu, choc dzialajacy wezel czyta z `m`.
+      {kCopyOfShift + kDoubleShift,
+       "SELECT src[0], w, u STREAM q FROM ((src>1)>1)+aux",
+       "q",
+       {kDoubleShiftN, "aux"},
+       {0, 1, 2},
+       {"q"}},
+      {kCopyOfShift + kDoubleShift, "SELECT src.* STREAM q FROM aux+((src>1)>1)", "q", {"aux", kDoubleShiftN}, {1, 2}, {"q"}},
+      {kCopyOfShift + kDoubleShift,
+       "SELECT " + kDoubleShiftN + "[1] STREAM q FROM ((src>1)>1)+aux",
+       "q",
+       {kDoubleShiftN, "aux"},
+       {1},
+       {"q"}},
+      // To samo podwyrazenie dwa razy w jednym zapytaniu i w rodzinie generatora.
+      {kCopyOfShift + kDoubleShift,
+       "SELECT * STREAM q FROM (((src>1)>1)+((src>1)>1))+aux",
+       "q",
+       {twice, "aux"},
+       {0, 1, 2, 3, 4},
+       {twice, "q"}},
+      {kCopyOfShift + kDoubleShift,
+       "SELECT src[$] STREAM cell[2] FROM ((src>1)>1)+aux",
+       "cell$1",
+       {kDoubleShiftN, "aux"},
+       {1},
+       {"cell$0", "cell$1"}},
+      // Program przepisala faktoryzacja przeplotu: kopii `m` w planie nie ma.
+      {kShiftedPair,
+       "SELECT * STREAM q FROM ((src>1)#(src2>1))+aux",
+       "q",
+       {"STREAM_HASH_STREAM_TIMEMOVE_1_src_STREAM_TIMEMOVE_1_src2", "aux"},
+       {0, 1, 2},
+       {"q"}},
+      // Wezel `(src>1)#(src2>1)` utworzyla dla `y` faktoryzacja i sama go przepisala na `(src#src2)>2`.
+      {"SELECT * STREAM y FROM ((src>1)>1)#((src2>1)>1)",
+       "SELECT * STREAM q FROM ((src>1)#(src2>1))+aux",
+       "q",
+       {"STREAM_HASH_STREAM_TIMEMOVE_1_src_STREAM_TIMEMOVE_1_src2", "aux"},
+       {0, 1, 2},
+       factored},
+      // Substrat `(src>1)>1` ustapil miejsca substratowi `m>1`, wiec przepisany jest wezel nad nim.
+      {kCopyOfShift + kTripleShift + kShiftOfCopy,
+       "SELECT * STREAM q FROM (((src>1)>1)>5)+aux",
+       "q",
+       {"STREAM_TIMEMOVE_5_" + kDoubleShiftN, "aux"},
+       {0, 1, 2},
+       {"q"}},
+  };
+  for (const auto &[running, statement, stream, sources, slots, created] : cases) {
+    SCOPED_TRACE(running + "<- " + statement);
+    qTree live;
+    ASSERT_EQ(parsePlanText(live, std::string(kStarSources) + kPairSource + running).status, "OK");
+    compiler liveCompiler(live);
+    ASSERT_EQ(liveCompiler.compile(), "OK");
+    const auto before = programsOf(live);
+
+    const auto outcome = attachTo(live, liveCompiler, statement);
+    ASSERT_EQ(outcome.status, "OK");
+    EXPECT_EQ(outcome.added, created);
+    EXPECT_EQ(sourcesOf(live, stream), sources);
+    EXPECT_EQ(slotsOf(live, stream), slots);
+    const auto after = programsOf(live);
+    for (const auto &[id, program] : before)
+      EXPECT_EQ(after.at(id), program) << id;
+  }
+}
+
+// Kolejne dolaczenie widzi wezly dodane przez poprzednie tak samo jak wezly planu startowego.
+TEST(xcompiler, repeated_subexpression_is_recognised_after_an_earlier_attachment) {
+  // covers: compiler.compiler.31~1
+  using added = std::set<std::string>;
+  qTree live;
+  ASSERT_EQ(parsePlanText(live, std::string(kStarSources) + kPairSource + kCopyOfShift).status, "OK");
+  compiler liveCompiler(live);
+  ASSERT_EQ(liveCompiler.compile(), "OK");
+  const auto first = attachTo(live, liveCompiler, "SELECT * STREAM q FROM ((src>1)#(src2>1))+aux");
+  ASSERT_EQ(first.status, "OK");
+  EXPECT_TRUE(first.added.contains("STREAM_HASH_STREAM_TIMEMOVE_1_src_STREAM_TIMEMOVE_1_src2"));
+  for (const std::string name : {"q2", "q3"}) {
+    const auto next = attachTo(live, liveCompiler, "SELECT * STREAM " + name + " FROM ((src>1)#(src2>1))+src2");
+    ASSERT_EQ(next.status, "OK");
+    EXPECT_EQ(next.added, added{name});
+  }
+}
+
+// Odmowa nie zalezy od tego, czy podwyrazenie juz dziala: `m` nie wchodzi do FROM, a skladowej przeplotu nie widac.
+TEST(xcompiler, repeated_subexpression_does_not_widen_the_names_of_from) {
+  // covers: compiler.compiler.31~1
+  const auto refusal = [](const std::string &running, const std::string &statement) {
+    qTree live;
+    const std::string status = compilePlan(live, running);
+    if (status != "OK") return "running: " + status;
+    compiler liveCompiler(live);
+    return attachTo(live, liveCompiler, statement).status;
+  };
+  EXPECT_TRUE(refusal(kCopyOfShift + kDoubleShift, "SELECT m[0] STREAM q FROM ((src>1)>1)+aux")
+                  .starts_with("Stream 'q' refers to 'm', which is not in its FROM clause."));
+  EXPECT_TRUE(refusal(kShiftedPair, "SELECT src[0] STREAM q FROM ((src>1)#(src2>1))+aux")
+                  .starts_with("Stream 'q' refers to 'src', which is a constituent of an interleave (#)."));
+}
+
+// Rowna nazwa nie wystarcza (#474): `A_B + C` i `A + B_C` daja STREAM_ADD_A_B_C przy roznych programach.
+TEST(xcompiler, colliding_substrate_names_stay_refused_next_to_a_running_plan) {
+  // covers: compiler.compiler.5~1, compiler.compiler.31~1
+  const std::string sources =
+      "DECLARE v INTEGER STREAM A_B, 1 TEXTFILE 'ab.txt'\nDECLARE v INTEGER STREAM C, 1 TEXTFILE 'c.txt'\n"
+      "DECLARE v INTEGER STREAM A, 1 TEXTFILE 'a.txt'\nDECLARE v INTEGER STREAM B_C, 1 TEXTFILE 'bc.txt'\n";
+  // Z kopia `m` nazwa STREAM_ADD_A_B_C jest w dzialajacym planie wolna, a rozne sa dopiero wezly nad nia.
+  for (const std::string copy : {"", "SELECT * STREAM m FROM A_B+C\n"}) {
+    SCOPED_TRACE(copy);
+    qTree live;
+    ASSERT_EQ(compilePlan(live, sources + copy + "SELECT * STREAM y FROM ((A_B+C)>1)+aux"), "OK");
+    compiler liveCompiler(live);
+    const std::string refused = attachTo(live, liveCompiler, "SELECT * STREAM q FROM ((A+B_C)>1)+aux").status;
+    EXPECT_TRUE(refused.starts_with("Substrate name '") && refused.ends_with("' denotes two different programs")) << refused;
+    EXPECT_FALSE(live.exists("q"));
+    EXPECT_EQ(attachTo(live, liveCompiler, "SELECT * STREAM q FROM ((A_B+C)>1)+aux").status, "OK");
+  }
+}
+
+// Druga kompilacja nie przepisuje ani nie usuwa wezlow, ktore dzialaja, takze gdy warunki optymalizacji zachodza dopiero w niej.
+TEST(xcompiler, attaching_a_query_leaves_running_programs_to_themselves) {
+  // covers: compiler.compiler.22~1, compiler.compiler.31~1
+  const std::vector<std::pair<std::string, std::string>> cases{
+      // `k` nazywa wezel przeplotu, wiec faktoryzacja omija `y`. W drugiej kompilacji nazwy juz nie ma, jest numer slotu.
+      {"SELECT * STREAM y FROM (src>5)#(src2>5)\nSELECT STREAM_HASH_src_src2[0] STREAM k FROM (src#src2)>1",
+       "SELECT * STREAM q FROM aux>1"},
+      // Po zwinieciu stalych instancje rodziny licza to samo. Wspolny SELECT sprzata substraty bez konsumentow, a wezel
+      // z faktoryzacji czeka na oddanie programu.
+      {kShiftedPair, "SELECT aux[0]*2+($-$) STREAM cell[2] FROM ((src>1)#(src2>1))+aux"},
+      // Faktoryzacja nowego przeplotu usuwa przesuniecia bez konsumentow, a `m>1` czyta juz tylko wezel, ktory czeka na
+      // oddanie programu: powstal z `((aux>1)>1)+((src>1)>1)`, a dziala jako `((aux>1)>1)+(m>1)`.
+      {kCopyOfShift + "SELECT * STREAM AA FROM aux>1\nSELECT * STREAM y FROM (((aux>1)>1)+((src>1)>1))+src2\n"
+                      "SELECT * STREAM p FROM ((AA>1)+(m>1))+src2",
+       "SELECT * STREAM q FROM (((aux>1)>1)+((src>1)>1))+((m>1)#(src2>1))"},
+  };
+  for (const auto &[running, statement] : cases) {
+    SCOPED_TRACE(running + "<- " + statement);
+    qTree live;
+    ASSERT_EQ(compilePlan(live, running), "OK");
+    const auto before = programsOf(live);
+    compiler liveCompiler(live);
+    ASSERT_EQ(attachTo(live, liveCompiler, statement).status, "OK");
+    const auto after = programsOf(live);
+    for (const auto &[id, program] : before) {
+      ASSERT_TRUE(after.contains(id)) << id;
+      EXPECT_EQ(after.at(id), program) << id;
+    }
+  }
+}
+
+// Nowy przeplot przechodzi faktoryzacje do konca, choc przesuniecia, z ktorych powstaje, juz dzialaja.
+TEST(xcompiler, attached_query_is_factored_like_in_the_startup_plan) {
+  // covers: compiler.compiler.10~1, compiler.compiler.31~1
+  const std::string running   = "SELECT * STREAM p FROM ((src>1)>1)+aux\nSELECT * STREAM r FROM ((src2>1)>1)+aux\n";
+  const std::string statement = "SELECT * STREAM q FROM ((src>1)>1)#((src2>1)>1)";
+  qTree startup;
+  ASSERT_EQ(compilePlan(startup, running + statement), "OK");
+  qTree live;
+  ASSERT_EQ(compilePlan(live, running), "OK");
+  compiler liveCompiler(live);
+  ASSERT_EQ(attachTo(live, liveCompiler, statement).status, "OK");
+  EXPECT_EQ(programsOf(live), programsOf(startup));
+}
+
+// ---- #764: odwolanie czyta tylko pola swojego strumienia w rekordzie FROM ----
+
+namespace {
+const std::string kArraySource = "DECLARE t INTEGER[3], z INTEGER STREAM mix, 1 TEXTFILE 'm.txt'\n";
+
+std::string noBlock(const std::string &reference, const std::string &stream) {
+  return "Stream 'y' uses '" + reference + "', but '" + stream +
+         "' contributes no contiguous block of fields to its FROM clause. Refer to a stream that stands in FROM, or give the "
+         "sub-expression a query of its own.";
+}
+}  // namespace
+
+// Do #764 z tych zapisow odmowe dostawaly tylko `X[_]` i `X.*`, i to nie wtedy, gdy okno mialo tyle pozycji, ile pol ma suma.
+// Pozostale czytaly cudze pole albo konczyly proces na slocie spoza rekordu.
+TEST(xcompiler, fields_mixed_by_a_window_or_a_reducer_are_refused_in_every_notation) {
+  // covers: compiler.compiler.32~1
+  for (const std::string from :
+       {"SUMC(src+aux)", "(src+aux).max", "(src+aux)@(1,1)", "(src+aux)@(1,2)", "(src+aux)@(1,3)", "(src+aux)@(1,4)",
+        "(src+aux)@(1,-3)", "((src+aux)>1)@(1,3)", "((src+aux)@(1,3))>1", "((src+aux)@(1,3))+src2", "SUMC((src+aux)@(1,3))",
+        "(SUMC(src)+aux)@(1,2)", "SUMC((src>1)+(aux>1))",
+        // Pozycje wyznacza pierwsze wystapienie, wiec drugie, niezmieszane, jej nie ratuje.
+        "SUMC(src+aux)+((src+aux)>1)"}) {
+    for (const std::string reference : {"src[0]", "src[1]", "src.v", "src[_]", "src.*", "src[0]*2+1"}) {
+      SCOPED_TRACE(reference + " FROM " + from);
+      EXPECT_EQ(planStatus("SELECT " + reference + " STREAM y FROM " + from),
+                noBlock(reference == "src[0]*2+1" ? "src[0]" : reference, "src"));
+    }
+    for (const std::string reference : {"aux[0]", "aux.u", "aux[_]", "aux.*"}) {
+      SCOPED_TRACE(reference + " FROM " + from);
+      EXPECT_EQ(planStatus("SELECT " + reference + " STREAM y FROM " + from), noBlock(reference, "aux"));
+    }
+  }
+  // Strumien dodany do siebie: pola pierwszego wystapienia sa zmieszane z polami drugiego.
+  for (const std::string from : {"SUMC(src+src)", "(src+src)@(1,4)", "SUMC((src>1)+src)"}) {
+    SCOPED_TRACE(from);
+    EXPECT_EQ(planStatus("SELECT src[0] STREAM y FROM " + from), noBlock("src[0]", "src"));
+  }
+}
+
+// Kontrole zakresu mial tylko zapis `X[k]`; ten sam slot nazwany polem konczyl proces takze nad jednym strumieniem.
+TEST(xcompiler, slot_outside_the_from_record_is_refused_in_every_notation) {
+  // covers: compiler.compiler.32~1
+  const auto outOfRange = [](const std::string &reference, const std::string &stream, int width) {
+    return "Stream 'y': stream '" + stream + "' has " + std::to_string(width) + " element(s) in its FROM clause, so '" +
+           reference + "' is out of range";
+  };
+  const std::vector<std::tuple<std::string, std::string, std::string, int>> cases{
+      {"src[1]", "SUMC(src)", "src", 1},      {"src.w", "SUMC(src)", "src", 1},
+      {"w", "SUMC(src)", "src", 1},           {"src.w", "src@(1,1)", "src", 1},
+      {"w", "src@(1,1)", "src", 1},           {"src.w", "SUMC(src)+aux", "src", 1},  // czytalo `aux`
+      {"t[2]", "SUMC(mix)", "mix", 1},        {"t[2]", "mix@(1,2)", "mix", 2},
+      {"mix.z", "(mix@(1,1))+src", "mix", 1}, {"aux_2", "SUMC(src+aux)", "STREAM_ADD_src_aux", 1},
+  };
+  for (const auto &[reference, from, stream, width] : cases) {
+    SCOPED_TRACE(reference + " FROM " + from);
+    EXPECT_EQ(planStatus(kArraySource + "SELECT " + reference + " STREAM y FROM " + from), outOfRange(reference, stream, width));
+  }
+  EXPECT_EQ(planStatus("SELECT src[0], y.y_1 STREAM y FROM SUMC(src)"),
+            "Stream 'y': the FROM record of 'y' has 1 element(s), so 'y.y_1' is out of range");
+}
+
+TEST(xcompiler, references_to_an_unmixed_block_keep_their_slots) {
+  // covers: compiler.compiler.32~1
+  using slots = std::vector<int>;
+  const std::vector<std::tuple<std::string, std::string, slots>> cases{
+      {"src[2]", "src@(1,3)", {2}},
+      {"src[_]", "src@(1,3)", {0, 1, 2}},
+      {"src.w", "src@(1,3)", {1}},
+      {"w", "src@(1,3)", {1}},
+      {"src[0]", "SUMC(src)", {0}},
+      {"src.v", "SUMC(src)", {0}},
+      {"src[_]", "SUMC(src@(1,5))", {0}},
+      {"src[_]*aux[_]", "(src@(1,5))+aux", {0}},
+      {"src[4], aux[0]", "(src@(1,5))+aux", {4, 5}},
+      {"src[0], aux[0]", "(src+aux)>1", {0, 2}},
+      {"src.w, aux.u", "((src+aux)>1)>2", {1, 2}},
+      {"src[0], aux[0]", "SUMC(src)+(aux@(1,3))", {0, 1}},
+      {"t[2], mix.z", "mix>1", {2, 3}},
+      // Skladnik stojacy wprost w FROM ma pierwszenstwo przed zmieszanym.
+      {"aux[_]", "SUMC(src+aux)+aux", {1}},
+      {"src[_]", "((src+aux)@(1,3))+src", {3, 4}},
+      // Nazwa strumienia posredniego i nazwa wlasna zapytania znacza caly rekord.
+      {"STREAM_ADD_src_aux[1]", "(src+aux)@(1,2)", {1}},
+      {"y[2]", "(src+aux)@(1,3)", {2}},
+      {"*", "(src+aux)@(1,3)", {0, 1, 2}},
+      {"*", "SUMC(src+aux)", {0}},
+  };
+  for (const auto &[list, from, expected] : cases) {
+    SCOPED_TRACE(list + " FROM " + from);
+    qTree plan;
+    ASSERT_EQ(compilePlan(plan, kArraySource + "SELECT " + list + " STREAM y FROM " + from), "OK");
+    EXPECT_EQ(slotsOf(plan, "y"), expected);
+  }
+}
+
+// Skladowa przeplotu ma wlasna odmowe takze wtedy, gdy nad przeplotem stoi okno albo reduktor.
+TEST(xcompiler, interleave_refusal_precedes_the_refusal_of_mixed_fields) {
+  // covers: compiler.compiler.23~1, compiler.compiler.32~1
+  for (const std::string from :
+       {"(src#src2)@(1,2)", "(src#src2)@(1,4)", "SUMC(src#src2)", "((src#src2)+aux)@(1,3)", "SUMC((src+aux)#(src2+aux))"})
+    for (const std::string reference : {"src[0]", "src.v", "src.*"}) {
+      SCOPED_TRACE(reference + " FROM " + from);
+      const std::string status = planStatus("SELECT " + reference + " STREAM y FROM " + from);
+      EXPECT_TRUE(status.starts_with("Stream 'y' refers to 'src', which is a constituent of an interleave (#).")) << status;
+    }
+}
+
+// Zapytanie ad hoc czyta ze strumienia posredniego, ktory juz dziala, takze gdy deduplikacja przepisala jego program.
+TEST(xcompiler, mixed_fields_are_refused_next_to_a_running_plan) {
+  // covers: compiler.compiler.32~1
+  for (const std::string running : {"SELECT * STREAM k FROM src", "SELECT * STREAM k FROM SUMC(src+aux)",
+                                    "SELECT * STREAM m FROM src+aux\nSELECT * STREAM k FROM ((src+aux)>1)@(1,3)"}) {
+    SCOPED_TRACE(running);
+    qTree live;
+    ASSERT_EQ(compilePlan(live, running), "OK");
+    const auto before = programsOf(live);
+    compiler liveCompiler(live);
+    for (const std::string from : {"SUMC(src+aux)", "((src+aux)>1)@(1,3)"}) {
+      SCOPED_TRACE(from);
+      for (const std::string reference : {"aux[0]", "aux.u"})
+        EXPECT_EQ(attachTo(live, liveCompiler, "SELECT " + reference + " STREAM y FROM " + from).status,
+                  noBlock(reference, "aux"));
+    }
+    EXPECT_EQ(programsOf(live), before);
+    EXPECT_EQ(attachTo(live, liveCompiler, "SELECT y[0] STREAM y FROM SUMC(src+aux)").status, "OK");
+  }
+}
+
+// ---- #765: odmowa odwolania do strumienia spoza FROM nie zalezy od pozostalych zapytan ----
+
+namespace {
+std::string outsideFrom(const std::string &query, const std::string &stream) {
+  return "Stream '" + query + "' refers to '" + stream +
+         "', which is not in its FROM clause. A field list reads only the streams named in FROM: refer to the field by its "
+         "position in the record of a stream in FROM, or move the reference to a query whose FROM names '" +
+         stream + "'.";
+}
+}  // namespace
+
+// Rowne listy pol trafiaja do wspolnego strumienia razem z pomylka. Do #765 konczylo sie to bledem wewnetrznym kompilatora.
+TEST(xcompiler, reference_outside_from_repeated_in_two_queries_is_refused) {
+  // covers: compiler.compiler.33~1
+  for (const std::string list : {"m[0]", "m[1]*2+1", "src[0], m[1]", "src2[0]", "src2.x"})
+    for (const std::string from : {"src+aux", "aux+src", "(src>2)+aux"}) {
+      SCOPED_TRACE(list + " FROM " + from);
+      const std::string stream = list.starts_with("src2") ? "src2" : "m";
+      const std::string y      = kCopyOfShift + "SELECT " + list + " STREAM y FROM src+aux\n";
+      EXPECT_EQ(planStatus(y), outsideFrom("y", stream));
+      EXPECT_EQ(planStatus(y + "SELECT " + list + " STREAM z FROM " + from), outsideFrom("y", stream));
+    }
+}
+
+// `(src+aux)+src` i `(aux+src)+src` licza to samo, ale kazde ma w FROM inny strumien posredni. Do #765 wspolny strumien
+// czytal nazwe za pierwsze zapytanie, wiec pomylka w drugim przechodzila przy wlaczonych przelacznikach.
+TEST(xcompiler, reference_outside_from_is_not_excused_by_an_equivalent_query) {
+  // covers: compiler.compiler.33~1
+  const std::string y = "SELECT STREAM_ADD_src_aux[0] STREAM y FROM (src+aux)+src\n";
+  EXPECT_EQ(planStatus(y + "SELECT STREAM_ADD_src_aux[0] STREAM z FROM (src+aux)+src"), "OK");
+  EXPECT_EQ(planStatus(y + "SELECT STREAM_ADD_src_aux[0] STREAM z FROM (aux+src)+src"), outsideFrom("z", "STREAM_ADD_src_aux"));
+}
+
+// Deduplikacja zamienia `src>1` na `m`, a odmowa ma podac nazwe z zapytania.
+TEST(xcompiler, refusal_outside_from_names_the_stream_the_user_wrote) {
+  // covers: compiler.compiler.33~1
+  EXPECT_EQ(planStatus(kCopyOfShift + "SELECT * STREAM q FROM (src>1)+aux\nSELECT STREAM_TIMEMOVE_1_src[0] STREAM y FROM src"),
+            outsideFrom("y", "STREAM_TIMEMOVE_1_src"));
+}
+
+TEST(xcompiler, equal_references_inside_from_still_share_one_computation) {
+  // covers: compiler.compiler.10~1, compiler.compiler.33~1
+  qTree plan;
+  ASSERT_EQ(compilePlan(plan, kCopyOfShift + "SELECT m[0] STREAM y FROM m+aux\nSELECT m[0] STREAM z FROM m+aux"), "OK");
+#if RDB_OPT_SHARE_EQUIVALENT_SELECTS
+  EXPECT_EQ(sourcesOf(plan, "y"), std::vector<std::string>{"STREAM_SELECT_y"});
+  EXPECT_EQ(sourcesOf(plan, "z"), std::vector<std::string>{"STREAM_SELECT_y"});
+#else
+  const std::vector<std::string> own{"m", "aux"};
+  EXPECT_EQ(sourcesOf(plan, "y"), own);
+  EXPECT_EQ(sourcesOf(plan, "z"), own);
+#endif
+}
+
+// ---- #760: regula na rodzinie generatora i na jednej jej instancji ----
+
+namespace {
+const std::string kChannels = "DECLARE w INTEGER[2] STREAM w, 1/20 TEXTFILE 'w.txt'\n";
+const std::string kFamily   = kChannels + "SELECT w[$] STREAM ch[2] FROM w\n";
+const std::string kByHand   = kChannels + "SELECT w[0] STREAM ch$0 FROM w\nSELECT w[1] STREAM ch$1 FROM w\n";
+
+/// Status calego planu z pliku: odmowa parsera albo kompilatora.
+std::string fileStatus(const std::string &rql) {
+  qTree plan;
+  testing::internal::CaptureStderr();
+  std::string status = parsePlanText(plan, rql).status;
+  testing::internal::GetCapturedStderr();
+  return status == "OK" ? compiler(plan).compile() : status;
+}
+}  // namespace
+
+// Regula rodziny ma dac dokladnie ten plan, ktory daja reguly wypisane recznie dla kazdego kanalu.
+TEST(xcompiler, rule_on_a_generator_family_equals_rules_written_by_hand) {
+  // covers: compiler.compiler.35~1, rqlparser.parser-rql-string.23~1
+  // {warunek w regule rodziny, warunek dla ch$0, warunek dla ch$1}
+  const std::vector<std::array<std::string, 3>> conditions{
+      {"ch[0] > 5", "ch$0[0] > 5", "ch$1[0] > 5"},
+      {"ch.ch_0 > 5", "ch$0.ch$0_0 > 5", "ch$1.ch$1_0 > 5"},
+      {"ch[?K]*2 > 5 AND NOT ch.ch_0 = 7", "ch$0[?K]*2 > 5 AND NOT ch$0.ch$0_0 = 7", "ch$1[?K]*2 > 5 AND NOT ch$1.ch$1_0 = 7"},
+      {"Abs(-ch[0]) > 5", "Abs(-ch$0[0]) > 5", "Abs(-ch$1[0]) > 5"},
+      {"1 = 1", "1 = 1", "1 = 1"},
+  };
+  for (const auto &[family, first, second] : conditions)
+    for (const std::string action : {"DO DUMP 0 TO 1", "DO DUMP -2 TO 3 RETENTION 4", "DO SYSTEM 'true'"}) {
+      SCOPED_TRACE(family + " " + action);
+      const std::string constant  = "LET K = 0\n";
+      const std::string generated = letPlanFingerprint(constant + kFamily + "RULE high ON ch WHEN " + family + " " + action);
+      EXPECT_EQ(generated, letPlanFingerprint(constant + kByHand + "RULE high ON ch$0 WHEN " + first + " " + action +
+                                              "\nRULE high ON ch$1 WHEN " + second + " " + action));
+      EXPECT_TRUE(generated.contains("|rule:high")) << generated;
+    }
+
+  // Pola z `SELECT *` maja nazwy zrodel, wiec w regule zmienia sie tylko nazwa strumienia - takze gdy nazwa zrodla zaczyna
+  // sie od nazwy rodziny (`z_in`).
+  for (const std::string source : {"w", "z_in"}) {
+    SCOPED_TRACE(source);
+    const std::string input = "SELECT w[1] STREAM z_in FROM w\n";
+    const std::string tail  = "." + source + "_0 > 5 DO DUMP 0 TO 1\n";
+    const std::string star =
+        letPlanFingerprint(kFamily + input + "SELECT * STREAM z[2] FROM " + source + "+ch[$]\nRULE high ON z WHEN z" + tail);
+    EXPECT_EQ(star,
+              letPlanFingerprint(kByHand + input + "SELECT * STREAM z$0 FROM " + source + "+ch$0\nSELECT * STREAM z$1 FROM " +
+                                 source + "+ch$1\nRULE high ON z$0 WHEN z$0" + tail + "RULE high ON z$1 WHEN z$1" + tail));
+    EXPECT_TRUE(star.contains("|rule:high")) << star;
+  }
+}
+
+TEST(xcompiler, rule_on_one_instance_lands_only_on_that_instance) {
+  // covers: compiler.compiler.35~1, rqlparser.parser-rql-string.23~1
+  const std::string high = "RULE high ON ch$1 WHEN ch$1[0] > 5 AND ch$1.ch$1_0 < 9 DO DUMP 0 TO 1\n";
+  EXPECT_EQ(letPlanFingerprint(kFamily + high), letPlanFingerprint(kByHand + high));
+
+  // Osobna zmienna na kanal. Numer w tekscie rozstrzyga konflikt zapisu (D3), wiec ma byc ten sam co w zapisie recznym.
+  const std::string sums = "VAR A = 0\nVAR B = 0\nRULE s ON ch$1 WHEN 1 = 1 DO SET ?B = ?B + ch$1[0]\n" + high +
+                           "RULE s ON ch$0 WHEN 1 = 1 DO SET ?A = ?A + ch$0[0]\n";
+  const auto rulesOf = [](const std::string &rql) {
+    qTree plan;
+    EXPECT_EQ(parsePlanText(plan, rql).status, "OK");
+    EXPECT_EQ(compiler(plan).compile(), "OK");
+    std::vector<std::string> rules;
+    for (const auto &q : plan)
+      for (const auto &r : q.lRules) {
+        std::ostringstream os;
+        os << q.id << "/" << r.name << "/" << r.textOrder << "/" << r.setTarget;
+        for (const auto &t : r.setValue)
+          os << "/" << t;
+        EXPECT_FALSE(r.generatorInstance.has_value()) << os.str();
+        rules.push_back(os.str());
+      }
+    return rules;
+  };
+  EXPECT_EQ(rulesOf(kFamily + sums).size(), 3U);
+  EXPECT_EQ(rulesOf(kFamily + sums), rulesOf(kByHand + sums));
+}
+
+TEST(xcompiler, rule_that_does_not_fit_the_generator_family_is_refused) {
+  // covers: compiler.compiler.25~1, compiler.compiler.35~1, rqlparser.parser-rql-string.23~1
+  const std::string dump = " DO DUMP 0 TO 1";
+  const auto noStream    = [](const std::string &name) {
+    return "Rule 'r' refers to stream '" + name + "', but no such stream is defined";
+  };
+  const auto foreign = [](const std::string &attached, const std::string &other) {
+    return "Stream '" + attached + "': rule 'r' refers to stream '" + other +
+           "', but a rule condition reads only the record of the stream it is attached to. Refer to it by its own name, for "
+           "example '" +
+           attached + "[0]'.";
+  };
+  const std::string familyInList = "refers to 'ch[0]', but 'ch' is a stream generator family, not a stream.";
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {"RULE r ON ch$2 WHEN 1 = 1" + dump, noStream("ch$2")},
+      {"RULE r ON ch$7 WHEN ch$7[0] > 5" + dump, noStream("ch$7")},
+      {"RULE r ON ch$01 WHEN 1 = 1" + dump, noStream("ch$01")},
+      {"RULE r ON ch$ WHEN 1 = 1" + dump, noStream("ch$")},
+      {"RULE r ON ch$99999999999 WHEN 1 = 1" + dump, noStream("ch$99999999999")},
+      // Cudzy rekord: inna instancja w regule rodziny i w regule instancji.
+      {"RULE r ON ch WHEN ch$0[0] > 5" + dump, foreign("ch$1", "ch$0")},
+      {"RULE r ON ch$1 WHEN ch$0[0] > 5" + dump, foreign("ch$1", "ch$0")},
+      // Nazwa rodziny poza regula tej rodziny (#758).
+      {"RULE r ON ch$1 WHEN ch[0] > 5" + dump, familyInList},
+      {"SELECT ch[0] STREAM y FROM w", familyInList},
+      {"SELECT w[0] STREAM y FROM w\nRULE r ON y WHEN ch[0] > 5" + dump, familyInList},
+      {"SELECT w[0] STREAM y FROM w\nRULE r ON y WHEN ch.ch_0 > 5" + dump, "'ch' is a stream generator family, not a stream."},
+      {"RULE r ON ch WHEN ch[1] > 5" + dump, "reads the record of 'ch$0', which has 1 element(s), so 'ch$0[1]' is out of range"},
+      {"RULE r ON ch WHEN ch.nosuch > 5" + dump, "stream 'ch$0' has no field 'nosuch'"},
+      // Numer instancji w regule zostaje odmowa.
+      {"RULE r ON ch WHEN ch[0] > $" + dump, "rule 'r' uses '$'"},
+      {"RULE r ON ch WHEN ch[$] > 5" + dump, "malformed field reference 'ch[$]'"},
+      {"VAR V = 0\nRULE r ON ch WHEN 1 = 1 DO SET ?V = ch[0]", "Rule 'r' on stream generator 'ch' uses DO SET"},
+      // Ta sama nazwa reguly dwa razy na jednej instancji.
+      {"RULE r ON ch WHEN 1 = 1" + dump + "\nRULE r ON ch$1 WHEN 1 = 1" + dump, "Rule 'r' is already defined on stream 'ch$1'"},
+      {"RULE r ON ch$1 WHEN 1 = 1" + dump + "\nRULE r ON ch WHEN 1 = 1" + dump, "Rule 'r' is already defined on stream 'ch$1'"},
+      {"RULE r ON ch$1 WHEN 1 = 1" + dump + "\nRULE r ON ch$1 WHEN 1 = 1" + dump,
+       "Rule 'r' is already defined on stream 'ch$1'"},
+      {"RULE r ON ch WHEN 1 = 1" + dump + "\nRULE r ON ch WHEN 1 = 1" + dump, "Rule 'r' is already defined on stream 'ch'"},
+  };
+  for (const auto &[rql, refusal] : cases) {
+    SCOPED_TRACE(rql);
+    const std::string status = fileStatus(kFamily + rql);
+    EXPECT_TRUE(status.contains(refusal)) << status;
+  }
+  EXPECT_EQ(fileStatus(kFamily + "RULE r ON ch$0 WHEN 1 = 1" + dump + "\nRULE r ON ch$1 WHEN 1 = 1" + dump), "OK");
+}
+
+// Nazwa z ON znaczy to samo co w FROM: strumien, takze instancja, wygrywa z rodzina o tej samej nazwie. Do 0.1.18
+// rozstrzygala kolejnosc w tekscie.
+TEST(xcompiler, rule_prefers_a_stream_over_a_generator_family_of_the_same_name) {
+  // covers: rqlparser.parser-rql-string.23~1
+  const auto attachedTo = [](const std::string &queries, const std::string &rule) {
+    qTree plan;
+    EXPECT_EQ(compilePlan(plan, queries + rule), "OK");
+    std::set<std::string> streams;
+    for (const auto &q : plan)
+      if (!q.lRules.empty()) streams.insert(q.id);
+    return streams;
+  };
+  const std::string family = "SELECT src[$] STREAM ch[2] FROM src\n";
+  const std::string stream = "SELECT src[0], src[1] STREAM ch FROM src\n";
+  for (const std::string condition : {"ch[1] > 5", "ch.ch_1 > 5", "1 = 1"}) {
+    SCOPED_TRACE(condition);
+    const std::string rule = "RULE r ON ch WHEN " + condition + " DO DUMP 0 TO 1";
+    EXPECT_EQ(attachedTo(family + stream, rule), std::set<std::string>{"ch"});
+    EXPECT_EQ(attachedTo(stream + family, rule), std::set<std::string>{"ch"});
+  }
+  const std::string outer = "SELECT src[$] STREAM a[2] FROM src\n";
+  const std::string inner = "SELECT src[$] STREAM a$1[2] FROM src\n";
+  for (const std::string &queries : {outer + inner, inner + outer}) {
+    SCOPED_TRACE(queries);
+    EXPECT_EQ(attachedTo(queries, "RULE r ON a$1 WHEN a$1[0] > 5 DO DUMP 0 TO 1"), std::set<std::string>{"a$1"});
+    EXPECT_EQ(attachedTo(queries, "RULE r ON a$1$0 WHEN a$1$0[0] > 5 DO DUMP 0 TO 1"), std::set<std::string>{"a$1$0"});
+  }
+}
+
+// Instancja pisze plik `ch$1_<regula>`, a nazwe `ch$1_a` moze nosic zwykly strumien. Do 0.1.18 taki plan byl przyjmowany.
+TEST(xparser, dump_file_shared_with_a_generator_instance_is_refused) {
+  // covers: rqlparser.parser-rql-string.23~1
+  const auto refusal = [](const std::string &rule, const std::string &on, const std::string &other, const std::string &at) {
+    return "Rule '" + rule + "' on stream '" + on + "' would write the same dump file as rule '" + other + "' on stream '" + at +
+           "' (" + on + "_" + rule + "_dump*.tmp); rename the rule or the stream";
+  };
+  const std::string plan = kFamily + "SELECT w[0] STREAM ch$1_a FROM w\n";
+  const std::string b    = "RULE b ON ch$1_a WHEN 1 = 1 DO DUMP 0 TO 1\n";
+  for (const std::string on : {"ch", "ch$1"}) {
+    SCOPED_TRACE(on);
+    const std::string ab = "RULE a_b ON " + on + " WHEN 1 = 1 DO DUMP 0 TO 1\n";
+    EXPECT_EQ(fileStatus(plan + ab + b), refusal("b", "ch$1_a", "a_b", "ch$1"));
+    EXPECT_EQ(fileStatus(plan + b + ab), refusal("a_b", "ch$1", "b", "ch$1_a"));
+  }
+  EXPECT_EQ(fileStatus(kFamily + "RULE r ON ch WHEN 1 = 1 DO DUMP 0 TO 1\nRULE R ON ch$1 WHEN 1 = 1 DO DUMP 0 TO 1"),
+            refusal("R", "ch$1", "r", "ch$1"));
+  EXPECT_EQ(fileStatus(plan + "RULE a_b ON ch$0 WHEN 1 = 1 DO DUMP 0 TO 1\n" + b), "OK");
+  EXPECT_EQ(fileStatus(plan + "RULE a_b ON ch WHEN 1 = 1 DO SYSTEM 'true'\n" + b), "OK");
+}
+
+// ---- #761: zapytanie ad hoc wskazuje instancje dzialajacej rodziny przez FROM ch[k] ----
+
+namespace {
+/// Dzialajacy plan po dolaczeniu `statement`, wypisany zapytanie po zapytaniu, i nazwy dodanych strumieni. Po odmowie
+/// zostaje sam jej tekst.
+std::string runningPlanWith(const std::string &running, const std::vector<std::string> &statements) {
+  qTree live;
+  if (const std::string parsed = parsePlanText(live, running).status; parsed != "OK") return "parse: " + parsed;
+  compiler liveCompiler(live);
+  if (const std::string compiled = liveCompiler.compile(); compiled != "OK") return "compile: " + compiled;
+  std::ostringstream os;
+  for (const auto &statement : statements) {
+    const auto outcome = attachTo(live, liveCompiler, statement);
+    if (outcome.status != "OK") return outcome.status;
+    for (const auto &name : outcome.added)
+      os << "added " << name << "\n";
+  }
+  for (auto &q : live)
+    os << q << "|lat:" << q.startupLatency << "|origin:" << q.logicalOrigin << "\n";
+  return os.str();
+}
+}  // namespace
+
+// `ch[1]` i `ch$1` to ten sam strumien, wiec dzialajacy plan ma wyjsc ten sam co do programu, pola i ogona.
+TEST(xcompiler, attached_query_reads_a_running_generator_instance_by_index) {
+  // covers: compiler.compiler.36~1
+  const std::string shifted  = "SELECT * STREAM m FROM (ch[1]>1)+w\n";
+  const std::string sameName = "SELECT * STREAM ch FROM w\n";
+  struct attachment {
+    std::string running;
+    std::string byIndex;
+    std::string byName;
+  };
+  const std::vector<attachment> cases{
+      {kFamily, "SELECT * STREAM a FROM ch[1]", "SELECT * STREAM a FROM ch$1"},
+      {kFamily, "SELECT * STREAM a FROM ch[0+1]", "SELECT * STREAM a FROM ch$1"},
+      {kFamily, "SELECT * STREAM a FROM ch [ (2 - 1) * 1 ]", "SELECT * STREAM a FROM ch$1"},
+      {kFamily, "SELECT ch$1[0], w[0] STREAM a FROM ch[1]+w", "SELECT ch$1[0], w[0] STREAM a FROM ch$1+w"},
+      {kFamily, "SELECT * STREAM a FROM ch[0]#ch[1]", "SELECT * STREAM a FROM ch$0#ch$1"},
+      {kByHand, "SELECT * STREAM a FROM ch[1]", "SELECT * STREAM a FROM ch$1"},
+      // Podwyrazenie dzialajacego strumienia posredniego jest rozpoznawane w obu zapisach (#748).
+      {kFamily + shifted, "SELECT * STREAM a FROM (ch[1]>1)+w", "SELECT * STREAM a FROM (ch$1>1)+w"},
+      // Zwykly strumien o nazwie rodziny niczego nie zaslania, tak jak w planie z pliku.
+      {kFamily + sameName, "SELECT * STREAM a FROM ch[1]", "SELECT * STREAM a FROM ch$1"},
+  };
+  for (const auto &[running, byIndex, byName] : cases) {
+    SCOPED_TRACE(running + "<- " + byIndex);
+    const std::string plan = runningPlanWith(running, {byIndex});
+    EXPECT_EQ(plan, runningPlanWith(running, {byName}));
+    EXPECT_TRUE(plan.starts_with("added a\n")) << plan;
+  }
+}
+
+// Zapytanie ad hoc samo moze byc rodzina, a rodzina dolaczona wczesniej dziala tak jak rodzina planu startowego.
+TEST(xcompiler, attached_generator_reads_and_becomes_a_running_family) {
+  // covers: compiler.compiler.36~1
+  qTree live;
+  ASSERT_EQ(parsePlanText(live, kFamily).status, "OK");
+  compiler liveCompiler(live);
+  ASSERT_EQ(liveCompiler.compile(), "OK");
+  ASSERT_EQ(attachTo(live, liveCompiler, "SELECT * STREAM d[2] FROM w+ch[1-$]").status, "OK");
+  EXPECT_EQ(sourcesOf(live, "d$0"), (std::vector<std::string>{"w", "ch$1"}));
+  EXPECT_EQ(sourcesOf(live, "d$1"), (std::vector<std::string>{"w", "ch$0"}));
+  ASSERT_EQ(attachTo(live, liveCompiler, "SELECT * STREAM e FROM d[1]").status, "OK");
+  EXPECT_EQ(sourcesOf(live, "e"), (std::vector<std::string>{"d$1"}));
+}
+
+TEST(xcompiler, attached_query_outside_the_running_family_is_refused) {
+  // covers: compiler.compiler.36~1
+  const std::string notFamily = "but 'w' is not a stream generator";
+  const std::vector<std::pair<std::string, std::string>> cases{
+      {"SELECT * STREAM a FROM ch[7]", "Stream 'a' references 'ch[7]' outside the range 0..1"},
+      {"SELECT * STREAM a FROM ch[2]", "Stream 'a' references 'ch[2]' outside the range 0..1"},
+      {"SELECT * STREAM a FROM ch[0-1]", "Stream 'a' references 'ch[0-1]' outside the range 0..1"},
+      {"SELECT * STREAM a FROM ch[4294967297]", "Stream 'a' references 'ch[4294967297]' outside the range 0..1"},
+      {"SELECT * STREAM d[3] FROM ch[$]", "Stream 'd$2' references 'ch[2]' outside the range 0..1"},
+      {"SELECT * STREAM a FROM ch[$]", "Stream 'a' uses '$' in 'ch[$]' outside a stream generator"},
+      {"SELECT * STREAM a FROM w[1]", "Stream 'a' references 'w[1]' " + notFamily},
+      {"SELECT * STREAM a FROM w[0]", "Stream 'a' references 'w[0]' " + notFamily},
+  };
+  for (const auto &[statement, refusal] : cases) {
+    SCOPED_TRACE(statement);
+    EXPECT_EQ(runningPlanWith(kFamily, {statement}), refusal);
+  }
+  // W planie z pliku rodzina musi stac w tekscie: strumien nazwany recznie `ch$1` nia nie jest.
+  EXPECT_EQ(fileStatus(kByHand + "SELECT * STREAM a FROM ch[1]\n"),
+            "Stream 'a' references 'ch[1]' but 'ch' is not a stream generator");
 }

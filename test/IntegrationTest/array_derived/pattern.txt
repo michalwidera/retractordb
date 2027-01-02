@@ -1,9 +1,9 @@
  PASS_FIELDS
-{ INTEGER fields_3 INTEGER fields_4 INTEGER fields_5 }
-{ fields_3:10 fields_4:11 fields_5:12 }
-{ fields_3:20 fields_4:21 fields_5:22 }
-{ fields_3:30 fields_4:31 fields_5:32 }
-{ fields_3:40 fields_4:41 fields_5:42 }
+{ INTEGER fields_0 INTEGER fields_1 INTEGER fields_2 }
+{ fields_0:10 fields_1:11 fields_2:12 }
+{ fields_0:20 fields_1:21 fields_2:22 }
+{ fields_0:30 fields_1:31 fields_2:32 }
+{ fields_0:40 fields_1:41 fields_2:42 }
  PASS_ARRAY
 { INTEGER array_0 INTEGER array_1 INTEGER array_2 }
 { array_0:10 array_1:11 array_2:12 }

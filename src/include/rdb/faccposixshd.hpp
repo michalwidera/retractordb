@@ -30,7 +30,8 @@ namespace rdb {
 /// - [faccposixshd.posix-binary-file-with-shadow.15~1] zwalniać deskryptory plików przy niszczeniu obiektu i podejmować próbę utrwalenia zapisanych danych przez fsync,
 /// - [faccposixshd.posix-binary-file-with-shadow.16~1] po nieudanym dopisaniu albo nieudanym zapisie wpisu cienia przywracać długość danego pliku sprzed zapisu i zwracać kod błędu zapisu; udany zapis nie wykonuje w tym celu żadnych wywołań systemowych,
 /// - [faccposixshd.posix-binary-file-with-shadow.17~1] gdy urwanego końca jednego z plików nie da się usunąć (po nieudanym zapisie albo przy tworzeniu obiektu), odrzucać dopisania i aktualizacje z EIO aż do udanego purge; odczyt działa dalej,
-/// - [faccposixshd.posix-binary-file-with-shadow.18~1] dla numeru archiwum innego niż kLiveFile czytać pliki `<nazwa>.old<archive>` i `<nazwa>.shadow.old<archive>` bez tworzenia, przycinania i rotacji; brak cienia oznacza brak aktualizacji, brak pliku głównego zgłaszać przez initializationError(), a każdy zapis, purge i merge odrzucać z EROFS.
+/// - [faccposixshd.posix-binary-file-with-shadow.18~1] dla numeru archiwum innego niż kLiveFile czytać pliki `<nazwa>.old<archive>` i `<nazwa>.shadow.old<archive>` bez tworzenia, przycinania i rotacji; brak cienia oznacza brak aktualizacji, brak pliku głównego zgłaszać przez initializationError(), a każdy zapis, purge i merge odrzucać z EROFS,
+/// - [faccposixshd.posix-binary-file-with-shadow.19~1] jeśli parametr percounter jest nieujemny, próbować po zamknięciu przemianować plik główny i plik cienia do postaci `<plik>.old<percounter>`, a plik, dla którego ta nazwa jest zajęta, zostawić pod nazwą roboczą.
 ///
 /// @note Klasa nie utrzymuje osobnego indeksu zmian; wyszukiwanie aktualizacji w pliku cienia odbywa się przez przeszukiwanie wpisów od końca.
 /// @note Zwykłe operacje update nie modyfikują głównego pliku danych; fizyczne scalenie zmian następuje dopiero po wywołaniu merge().
@@ -87,6 +88,7 @@ class posixBinaryFileWithShadow : public FileInterface {
   /// @brief Zamyka i usuwa oba pliki bez fsync, wylacza rotacje w destruktorze (groupFile: retencja i purge).
   ///        Obiekt nie nadaje sie potem do zapisu.
   void discard() override;
-  void suppressRotation() { percounter_ = -1; }
+  [[nodiscard]] std::vector<std::string> rotatedFiles() const override;
+  void setRotationNumber(int number) override;
 };
 }  // namespace rdb

@@ -202,10 +202,13 @@ namespace localContext {
 // wyciagal nazwe strumienia "0". Do 2026-08-31 nie bylo tego widac, bo nieznana nazwa
 // degradowala sie po cichu do offsetu 0 bufora wejsciowego - czyli akurat do wartosci
 // poprawnej dla jednozrodlowego konsumenta.
-boost::regex xprFieldId2(R"(([\w$]*)\[(\d*)\])");  // something[1]
-boost::regex xprFieldIdX("([\\w$]*)\\[_]");        // something[_]
-boost::regex xprFieldId1("(\\w*).(\\w*)");         // something.in_schema
-boost::regex xprFieldId3("(\\w*)");                // field_of_corn
+//
+// Do #758 dwa ostatnie wzorce mialy `\w`, a pierwszy z nich takze kropke bez ukosnika: `cell$0.v` rozpadalo sie na
+// strumien `cell` i pole `0`, a nazwa pola `p$q` czytala po cichu pole `p`.
+boost::regex xprFieldId2(R"(([\w$]*)\[(\d*)\])");   // something[1]
+boost::regex xprFieldIdX("([\\w$]*)\\[_]");         // something[_]
+boost::regex xprFieldId1(R"(([\w$]*)\.([\w$]*))");  // something.in_schema
+boost::regex xprFieldId3(R"(([\w$]*))");            // field_of_corn
 }  // namespace localContext
 
 using namespace localContext;
@@ -499,8 +502,8 @@ std::string streamNameFragment(const rdb::descFldVT &value) {
 ///
 /// Sufit twardy to NAME_MAX (255) MINUS najdluzszy sufiks artefaktu. Sufiksy w drzewie:
 /// `.desc`, `.meta`, `.shadow`, `.duration`, `.tmp`, przy czym `.tmp` NAKLADA sie na `.meta`
-/// (metaIndexStore.cc: `{}.tmp` na sciezce pliku meta, razem 9 B), a dumpManager dokleja
-/// `_dump_NNN.tmp` (13 B). 200 zostawia ponad 40 B zapasu pod kazdy z nich.
+/// (metaIndexStore.cc: `.tmp.<pid>.<n>` na sciezce pliku meta, razem do 20 B), a dumpManager dokleja
+/// `_dump_NNN.tmp` (13 B). 200 zostawia ponad 30 B zapasu pod kazdy z nich.
 ///
 /// Od gory prog lezy POWYZEJ wszystkiego, co dzis istnieje: najdluzsza nazwa substratu
 /// w drzewie testow ma 49 B, a w przypadkach uzycia z paper-arXiv 142 B. Galaz skrotu nie
@@ -577,6 +580,20 @@ std::string compiler::composeStreamName(const std::string &sName1, const std::st
 }
 
 namespace {
+/// Zapis podwyrazenia `operator(arg2,arg1)` dla query::fromExpression. Ta sama trojka co w composeStreamName(), ale
+/// z nawiasami, ktorych nazwa strumienia miec nie moze - dlatego `A_B + C` i `A + B_C` maja rozne zapisy (#474).
+std::string composeFromExpression(const std::string &arg1, const std::string &arg2, const token &cmd) {
+  std::string parameter;
+  if (carriesParameterInToken(cmd.getCommandID())) parameter = streamNameFragment(cmd.getVT());
+  return std::format("{}[{}]({},{})", GetStringcommand_id(cmd.getCommandID()), parameter, arg2, arg1);
+}
+
+/// Zapis operandu: dla substratu jego podwyrazenie, dla kazdego innego strumienia sama nazwa.
+std::string fromExpressionOf(qTree &plan, const std::string &stream) {
+  const std::string &expression = plan.getQuery(stream).fromExpression;
+  return expression.empty() ? stream : expression;
+}
+
 /// Czy operator klauzuli FROM zjada DWA poprzedzające tokeny, czy jeden.
 ///
 /// Rozstrzyga o tym miejsce parametru, nie „dwuargumentowość" w potocznym sensie:
@@ -617,13 +634,15 @@ bool consumesTwoPrecedingTokens(command_id cmd) {
 /// Do 2026-08-31 nazwa rozwiazywala sie na NUMER WPISU schematu, a `strumien[k]` na indeks
 /// plaski. Dopoki zaden wpis nie byl tablica, obie liczby byly rowne i roznicy nie bylo widac;
 /// przy `DECLARE a INTEGER[3], b INTEGER` zapis `SELECT b` czytal `a[1]`.
-std::optional<std::pair<int, int>> namedEntrySlots(const query &q, const std::string &name) {
+///
+/// `legacy` szuka wedlug nazw, ktore polom dawalo wydanie 0.1.18 (field::legacyName).
+std::optional<std::pair<int, int>> namedEntrySlots(const query &q, const std::string &name, bool legacy = false) {
   int flatIndex(0);
   for (const auto &f : q.lSchema) {
     const auto type = f.field_.rtype;
     if (type == rdb::TYPE || type == rdb::REF || type == rdb::RETENTION || type == rdb::RETMEMORY) continue;
     const int slots = rdb::flatElementCount(f.field_);
-    if (f.field_.rname == name) return std::make_pair(flatIndex, slots);
+    if ((legacy && !f.legacyName.empty() ? f.legacyName : f.field_.rname) == name) return std::make_pair(flatIndex, slots);
     flatIndex += slots;
   }
   return std::nullopt;
@@ -682,6 +701,7 @@ std::list<field> flattenArrayFields(const std::list<field> &schema) {
 TODO: Stream_MAX,MIN,AVG...
 */
 std::string compiler::extractIntermediateStreams() {
+  runningPrograms_.clear();
   coreInstance.sort();
 
   auto substratType_C = std::string(coreInstance.exists(":DEFAULT") ? "MEMORY" : "DEFAULT");
@@ -748,9 +768,24 @@ std::string compiler::extractIntermediateStreams() {
           newQuery.policy     = std::make_pair(substratType_C, 1);
           newQuery.id         = composeStreamName(arg1, arg2, *it2);
           newQuery.isSubstrat = true;
-          it2                 = currentQuery.lProgram.erase(firstArg, afterOperator);
+          const auto operand  = [this](const token &t) {
+            return t.getCommandID() == PUSH_STREAM ? fromExpressionOf(coreInstance, t.getStr_()) : streamNameFragment(t.getVT());
+          };
+          newQuery.fromExpression = composeFromExpression(operand(*argIt), argCount == 2 ? operand(*firstArg) : "", *it2);
+          it2                     = currentQuery.lProgram.erase(firstArg, afterOperator);
           currentQuery.lProgram.insert(it2, token(PUSH_STREAM, newQuery.id));
-          coreInstance.push_back(newQuery);
+          // Zapytanie ad hoc powtarza podwyrazenie dzialajacego substratu: czyta z niego, drugi wezel nie powstaje. Jego
+          // program mogl zostac przepisany (`m>1` zamiast `(src>1)>1`), a przez `m` nie widac nazwy `src`, wiec do
+          // returnRunningPrograms() wezel dostaje program pierwotny (#748).
+          const auto running = std::ranges::find_if(coreInstance, [&newQuery](const query &q) {
+            return q.isCompiled && q.id == newQuery.id && q.fromExpression == newQuery.fromExpression;
+          });
+          if (running == std::end(coreInstance)) {
+            coreInstance.push_back(newQuery);
+          } else {
+            runningPrograms_.try_emplace(running->id, running->lProgram);
+            running->lProgram = newQuery.lProgram;
+          }
           extracted = true;
           break;
         }  // Endif PUSH_STREAM, PUSH_VAL
@@ -766,6 +801,36 @@ std::string compiler::extractIntermediateStreams() {
   return {"OK"};
 }
 
+/// Oddaje dzialajacym substratom programy sprzed extractIntermediateStreams() (#748).
+///
+/// MUSI stac ZA localizeFieldOffsets(): tam odwolania po nazwach staja sie numerami slotow, wiec dalej nikt nie szuka
+/// zrodel przez substraty. Musi tez stac PRZED computeLogicalOrigin(), bo poczatek, ogon i pojemnosc historii maja
+/// wyjsc dla programu, ktory naprawde dziala. Nowe substraty potrzebne tylko pierwotnemu programowi znikaja.
+void compiler::returnRunningPrograms() {
+  if (runningPrograms_.empty()) return;
+  for (auto &[id, program] : runningPrograms_)
+    coreInstance.getQuery(id).lProgram = std::move(program);
+  runningPrograms_.clear();
+  eraseUnreferencedSubstrats();
+}
+
+/// Usuwa substraty, z ktorych nikt nie czyta. Wezel skompilowany wczesniej zostaje: dziala, a program, ktory go czyta,
+/// moze czekac w runningPrograms_.
+void compiler::eraseUnreferencedSubstrats() {
+  bool removed = true;
+  while (removed) {
+    std::set<std::string> referenced;
+    for (const auto &qry : coreInstance)
+      for (const auto &item : qry.lProgram)
+        if (item.getCommandID() == PUSH_STREAM) referenced.insert(item.getStr_());
+
+    auto newEnd = std::ranges::remove_if(
+        coreInstance, [&](const query &qry) { return qry.isSubstrat && !qry.isCompiled && !referenced.contains(qry.id); });
+    removed = newEnd.begin() != coreInstance.end();
+    coreInstance.erase(newEnd.begin(), newEnd.end());
+  }
+}
+
 // Goal of this procedure is to unroll schema based of given command
 std::string compiler::buildOutputSchema(const std::string &sName1, const std::string &sName2, token &cmd_token,
                                         std::list<field> &schemaOut) {
@@ -775,7 +840,6 @@ std::string compiler::buildOutputSchema(const std::string &sName1, const std::st
   if (cmd == STREAM_HASH) {
     const auto lhs = coreInstance.getQuery(sName1).descriptorStorage();
     const auto rhs = coreInstance.getQuery(sName2).descriptorStorage();
-    if (lhs.flatElementCount() != rhs.flatElementCount()) return "Hash operation needs same schemas on arguments stream";
     // Nazwy i programy pol z lewego skladnika, ksztalt ze slotu wejscia (query::descriptorFrom):
     // na kazdej pozycji dluzszy z dwoch elementow, w obu kolejnosciach skladnikow. Do 2026-09-27
     // ksztalt tez szedl za lewym skladnikiem.
@@ -905,6 +969,34 @@ std::string compiler::checkRecordShape(const query &q, std::int64_t *planElement
   return {"OK"};
 }
 
+namespace {
+/// Czy strumienie planu czytaja sie nawzajem. Wynik nie zalezy od kolejnosci wezlow w planie.
+bool hasCircularDependency(qTree &plan) {
+  std::set<std::string> resolved;
+  size_t before{0};
+  do {
+    before = resolved.size();
+    for (auto &q : plan)
+      if (std::ranges::all_of(q.getDepStream(), [&resolved](const auto &source) { return resolved.contains(source); }))
+        resolved.insert(q.id);
+  } while (resolved.size() != before);
+  return std::ranges::any_of(plan, [&resolved](const query &q) { return !resolved.contains(q.id); });
+}
+
+/// Zapytanie uzytkownika, z ktorego FROM pochodzi wezel: substrat ma nazwe nadana przez kompilator, a odmowa ma wskazac
+/// zapytanie, ktore trzeba poprawic. Wolac dla planu bez petli, bo tylko w nim droga do konsumenta sie konczy.
+std::string userQueryOf(qTree &plan, const query &node) {
+  const query *current = &node;
+  while (current->isSubstrat) {
+    const auto consumer = std::ranges::find_if(
+        plan, [current](query &candidate) { return std::ranges::contains(candidate.getDepStream(), current->id); });
+    if (consumer == plan.end()) break;
+    current = &*consumer;
+  }
+  return current->id;
+}
+}  // namespace
+
 /// Rekord WEJSCIOWY wezla (query::descriptorFrom), ktory streamInstance alokuje obok wyjsciowego.
 ///
 /// Bywa wiekszy od wyjscia: `SELECT txt[0] STREAM w FROM txt@(1,65536)` nad `STRING[65536]` ma jedno
@@ -916,6 +1008,9 @@ std::string compiler::checkRecordShape(const query &q, std::int64_t *planElement
 /// dluzszy z dwoch elementow, wiec skladniki o ukladach lustrzanych daja rekord wiekszy od kazdego
 /// z nich). Pozostale czytaja rekord zrodla bez zmian albo jeden slot reduktora.
 /// Zrodla nieznanego nie oceniamy: nazwe raportuje dalszy przebieg, tak jak dotad.
+///
+/// Tu tez zapada odmowa przeplotu skladowych o roznej liczbie pol: descriptorFrom() ma ja za niezmiennik i konczy
+/// proces, wiec do #754 zapytanie z jawna lista pol zatrzymywalo dzialajacy serwer.
 std::string compiler::checkInputRecord(query &q) {
   if (q.isDeclaration() || q.isCompilerDirective()) return {"OK"};
   auto [arg1, arg2, cmd]{GetArgs(q.lProgram)};
@@ -936,8 +1031,14 @@ std::string compiler::checkInputRecord(query &q) {
       if (!coreInstance.exists(arg1) || !coreInstance.exists(arg2)) return {"OK"};
       const auto lhs = coreInstance.getQuery(arg1).descriptorStorage();
       const auto rhs = coreInstance.getQuery(arg2).descriptorStorage();
-      // Rozna szerokosc plaska jest bledem planu, ktory zglasza dalsza kompilacja; slotow wtedy nie ma.
-      if (lhs.flatElementCount() != rhs.flatElementCount()) return {"OK"};
+      if (lhs.flatElementCount() != rhs.flatElementCount()) {
+        // W petli skladowa moze miec jeszcze nierozwiniete `*`, wiec jej liczba pol nic nie znaczy.
+        if (hasCircularDependency(coreInstance)) return {"Circular dependency in stream definitions"};
+        return std::format(
+            "Stream '{}' interleaves (#) '{}' with {} field(s) and '{}' with {}; both sides of # must have the same number of "
+            "fields (every array element counts as one).",
+            userQueryOf(coreInstance, q), arg1, lhs.flatElementCount(), arg2, rhs.flatElementCount());
+      }
       // Deskryptor mozna tu zbudowac: kazdy skladnik jest juz sprawdzony, wiec slotow jest tyle, ile
       // elementow plaskich ma kazdy z nich, a rekord ma najwyzej sume obu - 2 MiB.
       rdb::Descriptor slots;
@@ -953,19 +1054,34 @@ std::string compiler::checkInputRecord(query &q) {
   return {"OK"};
 }
 
+namespace {
+/// Nazwa `X` z listy `SELECT X.*`; pusta dla samego `*` i dla kazdego innego tokenu.
+std::string scannedStream(const token &t) {
+  if (t.getCommandID() != PUSH_TSCAN) return {};
+  const std::string text(t.getStr_());
+  return text.ends_with(".*") ? text.substr(0, text.size() - 2) : std::string{};
+}
+}  // namespace
+
 // goal of this procedure is setup of all possible fields name and unroll *
 // unfortunately algorithm if broken - because does not search backward but next
 // by next and some * can be process which have arguments appear as two asterisk
 // In such case unroll does not appear and algorithm gets shitin-shitout
 std::string compiler::expandSchemaWildcards() {
-  int fieldCountSh = 0;
+  // Numeracja wydania 0.1.18, wspolna dla calego planu. Nazw juz nie nadaje: zostaje w field::legacyName
+  // do porownania w checkFieldNames() (#738).
+  int legacyNumber = 0;
   // Suma elementow plaskich wezlow juz rozwinietych. Wezly ida w porzadku topologicznym, wiec kazdy
   // producent jest sprawdzony, zanim konsument zbuduje z niego deskryptor albo skopiuje schemat.
   std::int64_t planElements{0};
   coreInstance.topologicalSort();
   for (auto &q : coreInstance) {
-    // PRZED rozwinieciem: [_] siega po descriptorFrom() tego wezla (sourceSpanInFrom).
+    // PRZED rozwinieciem: [_] siega po descriptorFrom() tego wezla (sourceBlocksInFrom).
     if (const std::string input = checkInputRecord(q); input != "OK") return input;
+    // Rozwiniecie nizej zdejmuje token `X.*` razem z nazwa, wiec trzeba ja odczytac wczesniej.
+    // Pole deklaracji nie ma programu.
+    std::string scanned;
+    if (!q.lProgram.empty() && !q.lSchema.empty()) scanned = scannedStream(q.lSchema.front().getFirstFieldToken());
     for (auto &t : q.lProgram) {
       if (q.lProgram.size() >= 4) {
         return internalCompilerError(
@@ -1027,15 +1143,20 @@ std::string compiler::expandSchemaWildcards() {
             // Wpis wieloslotowy wchodzi do kopii SLOTEM: zostaje typ i dlugosc, a krotnosc
             // spada do jednego - ta sama regula co we flattenArrayFields(). `STRING[N]` jest
             // jednym slotem i zachowuje `rarray = N`.
+            //
+            // Numer w nazwie to ta sama pozycja plaska, liczona od zera w kazdym zapytaniu. Do 0.1.18
+            // bral sie z licznika wspolnego dla planu, wiec niezwiazane zapytanie przesuwalo nazwy
+            // i `SELECT src_1 FROM z` czytalo po cichu inna kolumne `z` (#738).
             int filedPosition = 0;
             for (const auto &s : coreInstance.getQuery(t.getStr_()).lSchema) {
               const int slots = rdb::flatElementCount(s.field_);
               const int arity = (slots == 1) ? s.field_.rarray : 1;
               for (int slot = 0; slot < slots; ++slot) {
-                std::list<token> lTempProgram;
-                lTempProgram.emplace_back(PUSH_ID, std::make_pair(nameOfscanningTable, filedPosition++));
-                std::string name = /*"Field_"*/ t.getStr_() + "_" + boost::lexical_cast<std::string>(fieldCountSh++);
-                q.lSchema.emplace_back(rdb::rField(name, s.field_.rlen, arity, s.field_.rtype), lTempProgram);
+                const std::string name       = nameOfscanningTable + "_" + std::to_string(filedPosition);
+                const std::string legacyName = nameOfscanningTable + "_" + std::to_string(legacyNumber++);
+                auto &added                  = q.lSchema.emplace_back(rdb::rField(name, s.field_.rlen, arity, s.field_.rtype),
+                                                                      token(PUSH_ID, std::make_pair(nameOfscanningTable, filedPosition++)));
+                if (legacyName != name) added.legacyName = legacyName;
               }
             }
             break;
@@ -1053,6 +1174,8 @@ std::string compiler::expandSchemaWildcards() {
       for (auto eraseIt : eraseList)
         q.lSchema.erase(eraseIt);
     }
+    if (!scanned.empty())
+      if (const std::string status = keepFieldsOfStream(q, scanned); status != "OK") return status;
     // Rozwinięcie [_] musi się dziać TUTAJ, w tej samej pętli topologicznej, zaraz po
     // rozwinięciu `*` dla tego zapytania - nie w osobnym, późniejszym przebiegu.
     // buildOutputSchema() materializuje schemat węzła pochodnego kopiując listy pól
@@ -1069,86 +1192,27 @@ std::string compiler::expandSchemaWildcards() {
 }
 
 namespace {
-/// Nazwa fizyczna instancji rodziny - ta sama, ktora trafia na dysk i do `xqry`.
-///
-/// Stoi TUTAJ, a nie przy pozostalych pomocnikach generatora, bo siega po nia takze
-/// resolveFieldReferences(), zeby rozpoznac odwolanie do rodziny po jej wlasnej nazwie.
-std::string instanceName(const std::string &family, int ordinal) { return family + "$" + std::to_string(ordinal); }
-
-/// Nazwy strumieni, po ktore siega program klauzuli FROM danego wezla.
-std::vector<std::string> streamOperandsOf(const query &node) {
-  std::vector<std::string> result;
-  for (const auto &t : node.lProgram)
-    if (t.getCommandID() == PUSH_STREAM) result.emplace_back(t.getStr_());
-  return result;
+/// Odmowa odwolania `text` do strumienia `stream`, ktorego nie ma w planie. Rodzina generatora ma osobny tekst, bo jej
+/// nazwa stoi w planie uzytkownika, a strumieniami sa tylko instancje.
+std::string missingStreamRefusal(qTree &plan, const std::string &id, const std::string &text, const std::string &stream) {
+  if (const std::string instance = query::instanceName(stream, 0); plan.exists(instance))
+    return std::format(
+        "Stream '{}' refers to '{}', but '{}' is a stream generator family, not a stream. Use the name of one "
+        "instance, for example '{}'.",
+        id, text, stream, instance);
+  return std::format("Stream '{}' refers to '{}', but there is no stream '{}'", id, text, stream);
 }
 }  // namespace
 
-/// Rozpietosc nazwy `name` w schemacie, ktory wydaje wezel `node` o szerokosci `nodeWidth`.
-///
-/// Wolane z descendSpan() i wzajemnie z nim rekurencyjne. Rozdzial szerokosci idzie po
-/// ksztalcie klauzuli FROM: operator JEDNOARGUMENTOWY (`@`, reduktor, `>`, `-`, `&`, `%`)
-/// zastepuje schemat swojego jedynego zrodla wlasnym, wiec cala szerokosc wezla nalezy do
-/// tego zrodla; konkatenacja daje kazdemu zrodlu jego wlasna szerokosc, a przeplot - cala,
-/// bo po `#` oba argumenty dziela jeden schemat.
-std::optional<int> compiler::sourceSpanIn(query &node, int nodeWidth, const std::string &name) {
-  const auto sources = streamOperandsOf(node);
-  if (sources.empty()) return std::nullopt;
-  if (sources.size() == 1) return descendSpan(sources.front(), nodeWidth, name);
-
-  const bool isHash = std::ranges::any_of(node.lProgram, [](const token &t) { return t.getCommandID() == STREAM_HASH; });
-  auto flatOf       = [this](const std::string &id) { return coreInstance.getQuery(id).descriptorStorage().flatElementCount(); };
-
-  // Wezel wieloargumentowy dzieli swoja szerokosc miedzy zrodla tylko wtedy, gdy jest to
-  // nadal ta szerokosc, ktora sam wydal. Jezeli operator stojacy WYZEJ ja zmienil - okno
-  // albo reduktor nad konkatenacja - sloty zrodel sa przemieszane albo zwiniete i wkladu
-  // pojedynczego zrodla nie opisuje zadna liczba. Zgadywanie dawaloby cichy zly wynik,
-  // wiec sciezka konczy sie odmowa.
-  if (isHash) {
-    if (std::ranges::any_of(sources, [&](const std::string &s) { return flatOf(s) != nodeWidth; })) return std::nullopt;
-  } else {
-    int total = 0;
-    for (const auto &s : sources)
-      total += flatOf(s);
-    if (total != nodeWidth) return std::nullopt;
-  }
-
-  // Bezposrednie operandy przed poddrzewami - ta sama kolejnosc, w ktorej
-  // collectTransitiveOffsets() przydziela offset pierwszemu wystapieniu nazwy.
-  for (const auto &s : sources)
-    if (s == name) return isHash ? nodeWidth : flatOf(s);
-  for (const auto &s : sources)
-    if (const auto span = descendSpan(s, isHash ? nodeWidth : flatOf(s), name)) return span;
-  return std::nullopt;
+namespace {
+/// Odmowa odwolania `text`, gdy pola strumienia `stream` nie tworza bloku w rekordzie FROM (fromBlock::width).
+std::string noContiguousBlockRefusal(const std::string &id, const std::string &text, const std::string &stream) {
+  return std::format(
+      "Stream '{}' uses '{}', but '{}' contributes no contiguous block of fields to its FROM "
+      "clause. Refer to a stream that stands in FROM, or give the sub-expression a query of its own.",
+      id, text, stream);
 }
-
-/// Zejscie o jeden wezel w dol klauzuli FROM. Przezroczyste sa WYLACZNIE substraty
-/// kompilatora - tak samo jak w collectTransitiveOffsets(), ktore liczy dla tych samych
-/// nazw offsety. Strumien nazwany przez uzytkownika jest lisciem: jego wlasne zrodla nie
-/// sa widoczne w rekordzie czytanym przez zapytanie.
-std::optional<int> compiler::descendSpan(const std::string &nodeId, int width, const std::string &name) {
-  if (nodeId == name) return width;
-  auto &node = coreInstance.getQuery(nodeId);
-  if (!node.isSubstrat) return std::nullopt;
-  return sourceSpanIn(node, width, name);
-}
-
-/// Ile slotow schematu klauzuli FROM zapytania `q` zajmuje wklad strumienia `name`.
-///
-/// To jest szerokosc, ktorej potrzebuje `[_]`, i NIE jest nia wlasna szerokosc strumienia
-/// `name`. Do 2026-08-29 expandIndexWildcards() bralo te druga, wiec `x[_]` przy
-/// `FROM x@(1,5)+y` rozwijalo sie do JEDNEGO skladnika zamiast pieciu - po cichu i z blednym
-/// wynikiem, bo offsety liczone pozniej przez collectTransitiveOffsets() byly juz poprawne.
-///
-/// Szerokosc wyjsciowa bierze sie z descriptorFrom(), bo wlasny operator zapytania nie ma
-/// substratu, w ktorym moglaby byc juz policzona: `FROM SUMC(a@(1,5))` czyta JEDEN slot,
-/// mimo ze stojacy w FROM substrat okna ma ich piec.
-///
-/// `nullopt` znaczy „nazwa nie wnosi do tego schematu spojnego bloku pol" - jest spoza FROM
-/// albo osiagalna wylacznie przez wezel, ktory jej sloty przemieszal z cudzymi.
-std::optional<int> compiler::sourceSpanInFrom(query &q, const std::string &name) {
-  return sourceSpanIn(q, q.descriptorFrom(coreInstance).flatElementCount(), name);
-}
+}  // namespace
 
 /* If in query plan is PUSH_IDX it means that we need to duplicate [_] */
 /// Wywoływane per zapytanie z pętli topologicznej expandSchemaWildcards(). Samo przestawienie
@@ -1160,6 +1224,7 @@ std::optional<int> compiler::sourceSpanInFrom(query &q, const std::string &name)
 std::string compiler::expandIndexWildcards(query &q) {
   std::list<field> expanded;
   bool anyWildcard(false);
+  std::map<std::string, fromBlock> blocks;
 
   for (auto &f : q.lSchema) {              // for each field in query
     std::vector<std::string> usedSchemaX;  //
@@ -1185,17 +1250,15 @@ std::string compiler::expandIndexWildcards(query &q) {
     }
     anyWildcard = true;
 
+    if (blocks.empty()) blocks = sourceBlocksInFrom(q);
     int minSizeFlat{std::numeric_limits<int>::max()};
     for (const auto &schema : usedSchemaX) {
-      const auto span = sourceSpanInFrom(q, schema);
-      if (!span) {
+      const auto block = blocks.find(schema);
+      if (block == blocks.end() || !block->second.width) {
         SPDLOG_ERROR("Wildcard index '{}[_]' in stream '{}' does not resolve against its FROM clause", schema, q.id);
-        return std::format(
-            "Stream '{}' uses '{}[_]', but '{}' contributes no contiguous block of fields to its FROM "
-            "clause. Refer to a stream that stands in FROM, or give the sub-expression a query of its own.",
-            q.id, schema, schema);
+        return noContiguousBlockRefusal(q.id, schema + "[_]", schema);
       }
-      minSizeFlat = std::min(minSizeFlat, *span);
+      minSizeFlat = std::min(minSizeFlat, *block->second.width);
     }
 
     if (minSizeFlat == std::numeric_limits<int>::max()) {
@@ -1265,6 +1328,9 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
           if (what.size() != 3) return internalCompilerError("compiler: PUSH_ID1 regex match has unexpected capture count");
           const std::string schema(what[1]);
           const std::string field(what[2]);
+          // Do #758 nazwa spoza planu zostawala tu bez bledu, a proces konczyl sie dopiero przy pierwszym rekordzie -
+          // takze serwer, ktory przyjal takie zapytanie ad hoc.
+          if (!coreInstance.exists(schema)) return missingStreamRefusal(coreInstance, q.id, text, schema);
           // aim of this procedure is found schema, next field in schema
           // and then insert
           for (auto &q1 : coreInstance) {
@@ -1291,48 +1357,15 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
           // `strumien[k]` - pozycja PŁASKA w rekordzie źródła. W tej postaci buildOutputSchema()
           // wystawia też schematy substratów i rozwinięcie `SELECT *`.
           //
-          // Górna granica NIE jest szerokością strumienia `name`. Do 2026-09-14 granicy nie było
-          // wcale: `ten[5]` nad dwupolowym `ten` kompilowało się do PUSH_ID za końcem bufora
-          // wejściowego i wywracało serwis przy pierwszym rekordzie (`payload: flat position out
-          // of range`). Szerokość strumienia odrzuciłaby jednak poprawne plany: schemat okna
-          // `core@(1,3)` wystawia `core[2]` nad jednopolowym `core`, a `acc[0]` przy
-          // `FROM SUMC(acc)` ma jeden slot, choć `acc` ma ich pięć. Granicą jest więc liczba
-          // slotów, które odwołanie może przeczytać:
-          //  * obcy strumień na liście pól - jego rozpiętość w FROM, ta sama co dla `[_]`;
-          //  * własna nazwa na liście pól - rekord wejściowy (localizeFieldOffsets() jej nie
-          //    przesuwa, więc indeks wskazuje bufor FROM, nie wyjście);
-          //  * własna nazwa w warunku reguły - rekord wyjściowy, na którym liczy ewaluator.
-          // Obcej nazwy w regule nie ograniczamy, bo odrzuca ją resolveFieldReferences().
-          // Rozpiętość nieznana (nazwa spoza FROM albo schowana za węzłem mieszającym sloty)
-          // zostaje bez kontroli - pierwszy przypadek odrzuca localizeFieldOffsets().
-          //
-          // To jedyne miejsce kontroli także dla generatora: `ten[$]` jest tu już zwykłym
-          // `ten[2]`, więc komunikat jest identyczny z zapisem ręcznym.
+          // W warunku reguły własna nazwa znaczy rekord WYJŚCIOWY, na którym liczy ewaluator. Obcej nazwy w regule nie
+          // ograniczamy, bo odrzuca ją resolveFieldReferences(). Na liście pól granicę sprawdza checkInputSlot().
           if (coreInstance.exists(name)) {
-            if (!ruleName.empty()) {
+            if (!ruleName.empty() && name == q.id) {
               const int width = q.descriptorStorage().flatElementCount();
-              if (name == q.id && offset1 >= width)
+              if (offset1 >= width)
                 return std::format(
                     "Stream '{}': rule '{}' reads the record of '{}', which has {} element(s), so '{}' is out of range", q.id,
                     ruleName, q.id, width, text);
-            } else if (name == q.id) {
-              auto memo = fromWidthMemo_.find(q.id);
-              if (memo == fromWidthMemo_.end())
-                memo = fromWidthMemo_.emplace(q.id, q.descriptorFrom(coreInstance).flatElementCount()).first;
-              const int width = memo->second;
-              if (offset1 >= width)
-                return std::format("Stream '{}': the FROM record of '{}' has {} element(s), so '{}' is out of range", q.id, q.id,
-                                   width, text);
-            } else if (const auto span =
-                           [&] {
-                             const auto key = std::make_pair(q.id, name);
-                             auto memo      = fromSpanMemo_.find(key);
-                             if (memo == fromSpanMemo_.end()) memo = fromSpanMemo_.emplace(key, sourceSpanInFrom(q, name)).first;
-                             return memo->second;
-                           }();
-                       span && offset1 >= *span) {
-              return std::format("Stream '{}': stream '{}' has {} element(s) in its FROM clause, so '{}' is out of range", q.id,
-                                 name, *span, text);
             }
             t = token(PUSH_ID, std::make_pair(name, offset1));
             break;
@@ -1369,12 +1402,12 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
           // takiego strumienia" o strumieniu, ktory autor przed chwila zadeklarowal, nie mowil
           // o tym nic. Nazwa fizyczna jest zwyklym ID (lekser dopuszcza `$`), wiec droga do pola
           // instancji istnieje i wystarczy ja podac.
-          if (!bFieldFound && coreInstance.exists(instanceName(name, 0)))
+          if (!bFieldFound && coreInstance.exists(query::instanceName(name, 0)))
             return std::format(
                 "Stream '{}' refers to '{}', but '{}' is a stream generator family, not a stream. "
                 "'{}[i]' names an instance only in a FROM clause. In a SELECT list use the instance's own "
                 "name, for example '{}[0]'.",
-                q.id, text, name, name, instanceName(name, 0));
+                q.id, text, name, name, query::instanceName(name, 0));
           if (!bFieldFound)
             return std::format("Stream '{}' refers to '{}', but there is no stream or field '{}'", q.id, text, name);
         } else {
@@ -1420,9 +1453,69 @@ std::string compiler::resolveTokenReferences(std::list<token> &lProgram, query &
       default:
         break;
     }
+    // Kazdy z czterech zapisow - `X[k]`, `X.pole`, `pole`, `pole[k]` - jest tu juz para (strumien, slot).
+    if (ruleName.empty() && (cmd == PUSH_ID1 || cmd == PUSH_ID2 || cmd == PUSH_ID3)) {
+      const auto [stream, slot] = std::get<std::pair<std::string, int>>(t.getVT());
+      if (std::string status = checkInputSlot(q, stream, slot, text); status != "OK") return status;
+    }
   }
   return {"OK"};
 }
+
+namespace {
+/// Odmowa odwolania do strumienia spoza FROM: gola pozycja listy pol i argument okna (#757) maja jeden tekst.
+std::string outsideFromRefusal(const std::string &id, const std::string &stream) {
+  return std::format(
+      "Stream '{}' refers to '{}', which is not in its FROM clause. A field list reads only the streams "
+      "named in FROM: refer to the field by its position in the record of a stream in FROM, or move the "
+      "reference to a query whose FROM names '{}'.",
+      id, stream, stream);
+}
+}  // namespace
+
+/// Czy odwolanie `text` z listy pol zapytania `q`, rozwiazane do slotu `slot` strumienia `stream`, czyta w rekordzie FROM
+/// pole tego strumienia.
+///
+/// Granica NIE jest wlasna szerokosc strumienia: schemat okna `core@(1,3)` wystawia `core[2]` nad jednopolowym `core`, a
+/// przy `FROM SUMC(acc)` zostaje jeden slot, choc `acc` ma ich piec. Jest nia liczba slotow, ktore odwolanie moze przeczytac:
+/// dla obcego strumienia jego blok w FROM, a dla wlasnej nazwy caly rekord FROM, bo localizeFieldOffsets() jej nie przesuwa.
+///
+/// W instancji generatora `ten[$]` jest tu juz zwyklym `ten[2]`, wiec komunikat jest taki jak dla zapisu recznego.
+///
+/// Do #764 granice mial tylko zapis `X[k]`, a pola zmieszane oknem albo reduktorem nie mialy jej wcale: odwolanie czytalo
+/// cudze pole albo konczylo proces przy pierwszym rekordzie, takze serwer po `xqry -a`.
+///
+/// Strumien spoza FROM dostaje odmowe tutaj, PRZED przebiegami za RDB_OPT_*. shareEquivalentSelectComputations() przenosi
+/// rowne listy pol do wspolnego strumienia, wiec pomylka z dwoch zapytan wracala jako blad wewnetrzny, a w drugim z nich
+/// znikala, gdy pierwsze mialo te nazwe w FROM (#765).
+std::string compiler::checkInputSlot(query &q, const std::string &stream, int slot, const std::string &text) {
+  if (stream == q.id) {
+    auto memo = fromWidthMemo_.find(q.id);
+    if (memo == fromWidthMemo_.end())
+      memo = fromWidthMemo_.emplace(q.id, q.descriptorFrom(coreInstance).flatElementCount()).first;
+    if (slot < memo->second) return {"OK"};
+    return std::format("Stream '{}': the FROM record of '{}' has {} element(s), so '{}' is out of range", q.id, q.id,
+                       memo->second, text);
+  }
+  auto memo = fromBlocksMemo_.find(q.id);
+  if (memo == fromBlocksMemo_.end()) memo = fromBlocksMemo_.emplace(q.id, sourceBlocksInFrom(q)).first;
+  const auto block = memo->second.find(stream);
+  if (block == memo->second.end()) {
+    // Nazwa, ktorej uzytkownik nie napisal, to blad kompilatora: zglasza go localizeFieldOffsets().
+    const auto refs = namedSourceRefs_.find(q.id);
+    if (refs == namedSourceRefs_.end() || !refs->second.contains(stream)) return {"OK"};
+    return outsideFromRefusal(q.id, stream);
+  }
+  const auto &[offset, width, viaInterleave] = block->second;
+  if (!width) {
+    if (viaInterleave) return {"OK"};  // odmawia checkInterleaveReferences()
+    return noContiguousBlockRefusal(q.id, text, stream);
+  }
+  if (slot < *width) return {"OK"};
+  return std::format("Stream '{}': stream '{}' has {} element(s) in its FROM clause, so '{}' is out of range", q.id, stream,
+                     *width, text);
+}
+
 /* Purpose of this function is to translate all references to fields
 to form schema_name[postion, time_offset]
 Command method of presentation aims simple data processing
@@ -1432,7 +1525,7 @@ push_idXXX is searched in all stream program after reduction */
 std::string compiler::resolveFieldReferences() {
   // Pamiec wazna wylacznie w tym przebiegu - patrz fromWidthMemo_. Poza nim nikt jej nie czyta.
   fromWidthMemo_.clear();
-  fromSpanMemo_.clear();
+  fromBlocksMemo_.clear();
   for (auto &q : coreInstance) {  // for each query
     if (q.isReductionRequired()) {
       return internalCompilerError(
@@ -1455,6 +1548,18 @@ std::string compiler::resolveFieldReferences() {
       // nie tyka i nazwa dotrwa do wykonania bez zmian. Jedyne poprawne odwolanie to wlasne.
       for (const auto *program : {&r.condition, &r.setValue})
         for (const auto &t : *program) {
+          // `x[_]` i `$` rozwija sie tylko na liscie pol (expandIndexWildcards(), substituteOrdinal()). Do #758 z reguly
+          // dochodzily do ewaluatora, ktory konczyl na nich proces.
+          if (t.getCommandID() == PUSH_IDX)
+            return std::format(
+                "Stream '{}': rule '{}' uses '{}', but '[_]' expands only in a SELECT list. Refer to one element, for example "
+                "'{}[0]'.",
+                q.id, r.name, t.getStr_(), q.id);
+          if (t.getCommandID() == PUSH_GENIDX)
+            return std::format(
+                "Stream '{}': rule '{}' uses '$', but '$' has a value only in the SELECT list and FROM clause of a stream "
+                "generator.",
+                q.id, r.name);
           if (t.getCommandID() != PUSH_ID) continue;
           const auto [schema, index] = std::get<std::pair<std::string, int>>(t.getVT());
           if (schema == q.id) continue;
@@ -1464,6 +1569,93 @@ std::string compiler::resolveFieldReferences() {
               q.id, r.name, schema, q.id, index);
         }
     }  // end for each rule in query
+  }
+  return {"OK"};
+}
+
+/// Odwolania po nazwie w jednym programie: listy SELECT (`ruleName` pusty) albo reguly (#738).
+///
+/// Trzy zapisy niosa nazwe pola: `pole`, `pole[k]` i `strumien.pole`. Dwa pierwsze szukaja jej we
+/// wszystkich zrodlach z FROM, a resolveTokenReferences() bierze pierwsze trafienie - nazwa obecna w obu
+/// zrodlach sumy wybieralaby wiec po cichu jedno z nich. W regule nazwa bez strumienia konczy sie tam
+/// odmowa, wiec tutaj jej nie oceniamy.
+std::string compiler::checkFieldNames(const std::list<token> &program, query &q, const std::string &ruleName) {
+  for (const auto &t : program) {
+    const std::string text(t.getStr_());
+    boost::cmatch what;
+    std::string name;
+    int element = 0;
+    std::vector<std::string> sources;
+    if (t.getCommandID() == PUSH_ID1 && regex_search(text.c_str(), what, xprFieldId1)) {
+      if (!coreInstance.exists(what[1])) continue;
+      sources.emplace_back(what[1]);
+      name = what[2];
+    } else if (ruleName.empty() && t.getCommandID() == PUSH_ID2 && regex_search(text.c_str(), what, xprFieldId2)) {
+      name = what[1];
+      if (coreInstance.exists(name)) continue;  // `strumien[k]` nie niesie nazwy pola
+      element = parseIndex(what[2]).value_or(0);
+    } else if (ruleName.empty() && t.getCommandID() == PUSH_ID3 && regex_search(text.c_str(), what, xprFieldId3)) {
+      name = what[1];
+    } else {
+      continue;
+    }
+    // Nazwa, ktorej szukalo 0.1.18. Zapisy `pole` i `strumien.pole` urywalo na pierwszym `$` (#758): `p$q` czytalo pole
+    // `p`, a `cell$1.x` nie czytalo zadnego.
+    std::string legacyName = name;
+    if (t.getCommandID() != PUSH_ID2) legacyName = name.substr(0, name.find('$'));
+    if (!sources.empty() && sources.front().contains('$')) legacyName.clear();
+    if (sources.empty()) {
+      const auto [source1, source2, cmd]{GetArgs(q.lProgram)};
+      sources.push_back(source1);
+      // Strumien dodany do siebie to jedno zrodlo: obie polowy rekordu sa rowne. Przeplot odrzuca
+      // takie odwolanie w checkInterleaveReferences().
+      if (cmd.getCommandID() == STREAM_ADD && source2 != source1) sources.push_back(source2);
+    }
+
+    std::vector<std::string> current;  // zapis przez indeks kazdego pola o tej nazwie
+    std::string legacy;                // pole, ktore pod ta nazwa czytalo 0.1.18
+    int base = 0;                      // poczatek zrodla w rekordzie FROM
+    for (const auto &source : sources) {
+      query &node        = coreInstance.getQuery(source);
+      const auto indexed = [&](const std::optional<std::pair<int, int>> &entry) {
+        if (!entry || element >= entry->second) return std::string{};
+        // Nazwy substratu uzytkownik nie napisal: wskazujemy pozycje w rekordzie FROM pod nazwa zapytania.
+        if (node.isSubstrat) return std::format("{}[{}]", q.id, base + entry->first + element);
+        return std::format("{}[{}]", source, entry->first + element);
+      };
+      if (std::string found = indexed(namedEntrySlots(node, name)); !found.empty()) current.push_back(std::move(found));
+      if (legacy.empty() && !legacyName.empty()) legacy = indexed(namedEntrySlots(node, legacyName, true));
+      if (sources.size() > 1) base += node.descriptorStorage().flatElementCount();
+    }
+
+    if (current.size() > 1)
+      return std::format("Stream '{}': field '{}' exists in both '{}' and '{}'; use '{}' or '{}'", q.id, name, sources[0],
+                         sources[1], current[0], current[1]);
+    if (legacy.empty()) continue;
+    if (current.empty())
+      return std::format("Stream '{}' refers to '{}', which names no field; release 0.1.18 read {} under this name", q.id, text,
+                         legacy);
+    if (current.front() == legacy) continue;
+    std::string warning = std::format(
+        "stream '{}'{}: '{}' reads {}; release 0.1.18 read {}; write the index to state which "
+        "field is meant",
+        q.id, ruleName.empty() ? "" : std::format(", rule '{}'", ruleName), text, current.front(), legacy);
+    if (!std::ranges::contains(fieldNameWarnings_, warning)) fieldNameWarnings_.push_back(std::move(warning));
+  }
+  return {"OK"};
+}
+
+/// Kontrola odwolan po nazwie w calym planie. Stoi PRZED przebiegami za RDB_OPT_*: deduplikacja zastepuje
+/// substrat strumieniem uzytkownika o tym samym programie, wiec dwa zrodla sumy bywaja po niej jednym
+/// i odmowa zalezalaby od przelacznika.
+std::string compiler::checkFieldNameReferences() {
+  fieldNameWarnings_.clear();
+  for (auto &q : coreInstance) {
+    for (const auto &f : q.lSchema)
+      if (std::string status = checkFieldNames(f.lProgram, q, ""); status != "OK") return status;
+    for (const auto &r : q.lRules)
+      for (const auto *program : {&r.condition, &r.setValue})
+        if (std::string status = checkFieldNames(*program, q, r.name); status != "OK") return status;
   }
   return {"OK"};
 }
@@ -1493,7 +1685,7 @@ void compiler::snapshotNamedSourceRefs() {
           pattern = &xprFieldIdX;
           break;
         case PUSH_TSCAN:
-          if (text.size() > 2 && text.ends_with(".*")) namedSourceRefs_[id].insert(text.substr(0, text.size() - 2));
+          if (std::string name = scannedStream(t); !name.empty()) namedSourceRefs_[id].insert(std::move(name));
           continue;
         default:
           continue;
@@ -1511,86 +1703,84 @@ void compiler::snapshotNamedSourceRefs() {
   }
 }
 
-/* This function will convert fields list where stream a from b#c
-clause from b[x1],c[x2] int a[y1],a[y2] according to offset of from operation */
+namespace {
+bool synthesizesOperandSchema(const query &q);
+}  // namespace
+
+/// Bloki strumieni, z ktorych czyta wezel `node`, gdy jego rekord zajmuje w rekordzie FROM blok `record`.
 ///
 /// Nazwa moze pojawic sie w klauzuli FROM wiecej niz raz: `bar + MAX(bar)`, `src + src>1`,
-/// `src@(1,5) + src@(2,3)`. Offset dostaje wtedy PIERWSZE wystapienie, a kolejnosc jest na
+/// `src@(1,5) + src@(2,3)`. Blok wyznacza wtedy PIERWSZE wystapienie, a kolejnosc jest na
 /// kazdym wezle ta sama: najpierw jego bezposrednie operandy w kolejnosci zapisu, dopiero potem
 /// ich poddrzewa. Dzieki temu operand stojacy wprost w FROM wskazuje zawsze wlasna pozycje -
 /// na tym opiera sie `SELECT *`, ktore odwoluje sie do operandow po nazwie. Do 2026-09-18
 /// wygrywalo wystapienie OSTATNIE (a operandy szczytu szly alfabetycznie): `bar + MAX(bar)`
 /// czytalo `bar` spod reduktora i wywracalo proces na slocie spoza rekordu, a `src + src>1`
-/// dawalo po cichu dwie kopie przesunietego strumienia. Te sama kolejnosc stosuje
-/// sourceSpanIn(), bo kontrola zakresu musi mierzyc to wystapienie, ktore odwolanie przeczyta.
-void compiler::collectTransitiveOffsets(const std::string &srcId, int baseOffset, bool viaHash,
-                                        std::map<std::string, int> &result, std::set<std::string> &viaInterleave) {
-  auto &srcQuery = coreInstance.getQuery(srcId);
-  if (!srcQuery.isSubstrat) return;
-  bool isHash = std::ranges::any_of(srcQuery.lProgram, [](token &t) { return t.getCommandID() == STREAM_HASH; });
-  // Raz wejdziemy pod przeplot i tożsamość nie wraca: niżej wszystko dzieli tę samą pozycję.
-  const bool subViaHash = viaHash || isHash;
-  std::vector<std::pair<std::string, int>> operands;
-  int offset = 0;
-  for (auto &t : srcQuery.lProgram) {
-    if (t.getCommandID() == PUSH_STREAM) {
-      operands.emplace_back(t.getStr_(), isHash ? baseOffset : (baseOffset + offset));
-      if (!isHash) offset += coreInstance[t.getStr_()].descriptorStorage().flatElementCount();
+/// dawalo po cichu dwie kopie przesunietego strumienia.
+///
+/// Przezroczyste sa WYLACZNIE substraty kompilatora. Strumien nazwany przez uzytkownika jest lisciem: ma wlasny takt i
+/// bufor, wiec jego zrodel nie widac w rekordzie czytanym przez zapytanie.
+///
+/// Operator jednoargumentowy oddaje swojemu zrodlu caly blok, a suma dzieli go miedzy skladniki. `reshaped` znaczy, ze nad
+/// wezlem stoi okno albo reduktor: rekord sumy jest wtedy pociety na okna albo zwiniety, wiec pola skladnikow sa zmieszane,
+/// takze gdy okno ma tyle samo pozycji co suma (#764). Skladowe przeplotu dziela jeden blok i jedna pozycje, a ich
+/// tozsamosc nie wraca: nizej wszystko jest `viaInterleave`.
+void compiler::collectSourceBlocks(const query &node, fromBlock record, bool reshaped,
+                                   std::map<std::string, fromBlock> &result) {
+  const auto uses = [&node](command_id id) {
+    return std::ranges::any_of(node.lProgram, [id](const token &t) { return t.getCommandID() == id; });
+  };
+  const bool isSum = uses(STREAM_ADD);
+  if (uses(STREAM_HASH)) record.viaInterleave = true;
+  if (synthesizesOperandSchema(node)) reshaped = true;
+
+  std::vector<std::pair<std::string, fromBlock>> operands;
+  for (const auto &t : node.lProgram) {
+    if (t.getCommandID() != PUSH_STREAM) continue;
+    fromBlock block = record;
+    if (isSum) {
+      const int width = coreInstance.getQuery(t.getStr_()).descriptorStorage().flatElementCount();
+      block.width     = (record.width && !reshaped) ? std::optional{width} : std::nullopt;
+      record.offset += width;
     }
+    operands.emplace_back(t.getStr_(), block);
   }
-  for (const auto &[sub, globalOffset] : operands)
-    if (result.try_emplace(sub, globalOffset).second && subViaHash) viaInterleave.insert(sub);
-  for (const auto &[sub, globalOffset] : operands)
-    collectTransitiveOffsets(sub, globalOffset, subViaHash, result, viaInterleave);
+  for (const auto &[name, block] : operands)
+    result.try_emplace(name, block);
+  for (const auto &[name, block] : operands)
+    if (const query &source = coreInstance.getQuery(name); source.isSubstrat)
+      collectSourceBlocks(source, block, reshaped, result);
 }
 
-/// Offset bloku kazdego strumienia osiagalnego z FROM zapytania `q` w jego rekordzie wejsciowym:
-/// zrodla bezposrednie i zrodla schowane za substratami kompilatora. `viaInterleave` dostaje
-/// skladowe, ktorych tozsamosc zniosl `#`.
+/// Blok kazdego strumienia osiagalnego z FROM zapytania `q` w jego rekordzie wejsciowym:
+/// zrodla bezposrednie i zrodla schowane za substratami kompilatora.
 ///
 /// Jedno zrodlo prawdy dla localizeFieldOffsets(), ktore wedlug tej mapy przepisuje odwolania na
-/// sloty payloadu wejsciowego, i dla typowania odwolan (inferFieldShapes(), R3) - typ ma pochodzic
-/// z TEGO slotu, ktory odwolanie przeczyta w wykonaniu.
-std::map<std::string, int> compiler::sourceOffsetsInFrom(query &q, std::set<std::string> &viaInterleave) {
-  const bool isHash = std::ranges::any_of(q.lProgram, [](const token &t) { return t.getCommandID() == STREAM_HASH; });
-  auto offset{0};
-  std::vector<std::pair<std::string, int>> directSources;  // w kolejnosci zapisu w FROM
-  for (auto &f : q.lProgram) {                             // for each token in stream program
-    if (f.getCommandID() == PUSH_STREAM) {
-      directSources.emplace_back(f.getStr_(), isHash ? 0 : offset);
-      offset += coreInstance[f.getStr_()].descriptorStorage().flatElementCount();
-    }
-  }
-  // Pierwsze wystapienie wygrywa - regula opisana przy collectTransitiveOffsets().
-  std::map<std::string, int> offsetItem;
-  for (const auto &[srcName, srcBase] : directSources)
-    if (offsetItem.try_emplace(srcName, srcBase).second && isHash) viaInterleave.insert(srcName);
-  // Extend with transitive sources from system-generated substrats.
-  for (const auto &[srcName, srcBase] : directSources)
-    collectTransitiveOffsets(srcName, srcBase, isHash, offsetItem, viaInterleave);
-  return offsetItem;
+/// sloty payloadu wejsciowego, dla typowania odwolan (inferFieldShapes(), R3) - typ ma pochodzic
+/// z TEGO slotu, ktory odwolanie przeczyta w wykonaniu - oraz dla szerokosci `x[_]` i `x.*` i kontroli zakresu
+/// (checkInputSlot()). Do #764 szerokosc liczylo osobne przejscie po FROM i potrafila dotyczyc innego wystapienia niz pozycja.
+///
+/// Szerokosc calego rekordu bierze sie z descriptorFrom(), bo wlasny operator zapytania nie ma
+/// substratu, w ktorym moglaby byc juz policzona: `FROM SUMC(a@(1,5))` czyta JEDEN slot,
+/// mimo ze stojacy w FROM substrat okna ma ich piec.
+std::map<std::string, fromBlock> compiler::sourceBlocksInFrom(query &q) {
+  std::map<std::string, fromBlock> result;
+  if (std::ranges::none_of(q.lProgram, [](const token &t) { return t.getCommandID() == PUSH_STREAM; })) return result;
+  const int width = q.descriptorFrom(coreInstance).flatElementCount();
+  collectSourceBlocks(q, fromBlock{.offset = 0, .width = width, .viaInterleave = false}, false, result);
+  return result;
 }
 
-std::string compiler::localizeFieldOffsets() {
-  std::map<std::string, std::map<std::string, int>> offsetMap;
-  std::map<std::string, std::set<std::string>> interleavedSources;
-
-  // This loop fill&create OffsetMap structure.
-  for (auto &q : coreInstance) {  // for each query
-    if (q.isReductionRequired()) {
-      return internalCompilerError(
-          fmt::format("compiler: query '{}' requires reduction at this stage - pipeline invariant violated", q.id));
-    }  // that has at least two arguments
-    std::set<std::string> viaInterleave;  // składowe, których tożsamość zniosło `#`
-    offsetMap[q.id]          = sourceOffsetsInFrom(q, viaInterleave);
-    interleavedSources[q.id] = viaInterleave;
-  }
-
+/// Odmowa odwolania do skladowej przeplotu.
+///
+/// MUSI stac PRZED przebiegami za RDB_OPT_*: factorMatchedHashTimeMoves() zamienia `(A>i)#(B>j)` na `(A#B)>k`, wiec
+/// `v` wskazywaloby po niej caly przeplot zamiast skladowej i plan przechodzilby tylko przy wlaczonym przelaczniku (#749).
+std::string compiler::checkInterleaveReferences() {
   // Bramka F9 (D-F1 = S3, 2026-08-09). `A[0]` na liście pól nie znaczy „bieżąca wartość
   // strumienia A" - znaczy pozycję w schemacie strumienia z FROM, liczoną od miejsca wejścia
   // A do złączenia. Przeplot wymaga IDENTYCZNYCH schematów obu argumentów i wydaje jeden
   // strumień o tym samym schemacie, więc pozycja k lewej składowej i pozycja k prawej to TA
-  // SAMA pozycja - pętla wyżej zeruje offsety obu. Skutkiem było, że `A[0]-B[0]` nad `A#B`
+  // SAMA pozycja - sourceBlocksInFrom() daje obu ten sam blok. Skutkiem było, że `A[0]-B[0]` nad `A#B`
   // kompilowało się po cichu do `roznica[0]-roznica[0]`, czyli tożsamościowego zera: dwa
   // syntaktycznie różne odwołania dawały tożsamy wynik, a kompilator o tym nie mówił.
   //
@@ -1601,12 +1791,14 @@ std::string compiler::localizeFieldOffsets() {
   // Sprawdzamy WYŁĄCZNIE odwołania napisane przez użytkownika (namedSourceRefs_). PUSH_ID
   // wygenerowane przez buildOutputSchema() dla `SELECT *` i dla substratów wskazują ten jedyny
   // schemat, jaki po `#` istnieje, i dwuznaczne nie są.
-  for (const auto &q : coreInstance) {
+  for (auto &q : coreInstance) {
     const auto refs = namedSourceRefs_.find(q.id);
     if (refs == namedSourceRefs_.end()) continue;
+    const auto blocks = sourceBlocksInFrom(q);
     for (const auto &name : refs->second) {
       if (name == q.id) continue;
-      if (!interleavedSources[q.id].contains(name)) continue;
+      const auto block = blocks.find(name);
+      if (block == blocks.end() || !block->second.viaInterleave) continue;
       SPDLOG_ERROR("Reference to '{}' in stream '{}' reaches a constituent of an interleave (#). q.id={}", name, q.id, q.id);
       return std::string("Stream '" + q.id + "' refers to '" + name +
                          "', which is a constituent of an interleave (#). After # the constituents share one schema, so "
@@ -1614,8 +1806,58 @@ std::string compiler::localizeFieldOffsets() {
                          q.id + "' by its own name, or recover the constituent with de-interleave (& / %).");
     }
   }
+  return {"OK"};
+}
 
-  // This loop converts with help of offsetMap
+/// `SELECT X.*`: z rekordu FROM rozwinietego jak `*` zostaja pola strumienia `X` (#756). Do 0.1.18 nazwy nikt nie czytal,
+/// wiec `aux.*` nad `src` oddawalo dane `src`.
+///
+/// Nazwa wlasna zapytania znaczy caly rekord. Tak samo `X`, ktore wypelnia go samo (`FROM X`, `FROM X>1`), i wtedy pola
+/// nazywaja sie jak w `SELECT *`. Pola czesci rekordu dostaja nazwy `X_0`, `X_1`, ... - numer jest pozycja w rekordzie
+/// wyniku, tak jak w `SELECT * FROM X`.
+///
+/// Stoi przed przebiegami za RDB_OPT_*, wiec ani wynik, ani odmowa od nich nie zalezy.
+std::string compiler::keepFieldsOfStream(query &q, const std::string &name) {
+  if (name == q.id) return {"OK"};
+  if (!coreInstance.exists(name)) return missingStreamRefusal(coreInstance, q.id, name + ".*", name);
+
+  const auto blocks = sourceBlocksInFrom(q);
+  const auto block  = blocks.find(name);
+  if (block == blocks.end()) return outsideFromRefusal(q.id, name);
+  const auto &[offset, width, viaInterleave] = block->second;
+  if (viaInterleave) return {"OK"};  // odmawia checkInterleaveReferences()
+  if (!width || std::cmp_greater(offset + *width, q.lSchema.size())) {
+    // W petli substrat moze miec jeszcze nierozwiniete `*`, wiec jego szerokosc nic nie znaczy.
+    if (hasCircularDependency(coreInstance)) return {"Circular dependency in stream definitions"};
+    return noContiguousBlockRefusal(q.id, name + ".*", name);
+  }
+  if (std::cmp_equal(*width, q.lSchema.size())) return {"OK"};
+
+  const auto first = std::next(q.lSchema.begin(), offset);
+  std::list<field> kept(first, std::next(first, *width));
+  int position = 0;
+  for (auto &f : kept) {
+    const std::string previous = f.legacyName.empty() ? f.field_.rname : f.legacyName;
+    f.field_.rname             = name + "_" + std::to_string(position++);
+    f.legacyName               = (previous == f.field_.rname) ? std::string{} : previous;
+  }
+  q.lSchema = std::move(kept);
+  return {"OK"};
+}
+
+std::string compiler::localizeFieldOffsets() {
+  std::map<std::string, std::map<std::string, fromBlock>> blockMap;
+
+  // This loop fill&create blockMap structure.
+  for (auto &q : coreInstance) {  // for each query
+    if (q.isReductionRequired()) {
+      return internalCompilerError(
+          fmt::format("compiler: query '{}' requires reduction at this stage - pipeline invariant violated", q.id));
+    }  // that has at least two arguments
+    blockMap[q.id] = sourceBlocksInFrom(q);
+  }
+
+  // This loop converts with help of blockMap
   for (auto &q : coreInstance) {  // for each query
     if (q.isReductionRequired()) {
       return internalCompilerError(
@@ -1630,22 +1872,15 @@ std::string compiler::localizeFieldOffsets() {
           // 2026-09-14 brakujacy klucz operator[] wstawial z zerem: `core1[0]` przy `FROM merged`
           // (merged = core0 + core1) czytalo po cichu `core0.a`. Zapytanie uzytkownika ma wlasny
           // takt i bufor, wiec pozycji jego zrodel w buforze wejsciowym nie ma czym wyznaczyc.
-          const auto &offsets = offsetMap[q.id];
-          const auto base     = offsets.find(schema);
-          if (base == offsets.end()) {
-            const auto refs = namedSourceRefs_.find(q.id);
-            if (refs == namedSourceRefs_.end() || !refs->second.contains(schema))
-              return internalCompilerError(
-                  fmt::format("compiler: stream '{}' holds a compiler-generated reference to '{}' outside its "
-                              "FROM clause",
-                              q.id, schema));
-            return std::format(
-                "Stream '{}' refers to '{}', which is not in its FROM clause. A field list reads only the streams "
-                "named in FROM: refer to the field by its position in the record of a stream in FROM, or move the "
-                "reference to a query whose FROM names '{}'.",
-                q.id, schema, schema);
-          }
-          t = token(PUSH_ID, std::make_pair(q.id, base->second + offset));
+          // Pomylke uzytkownika odrzuca wczesniej checkInputSlot() (#765), wiec tu zostaje blad kompilatora.
+          const auto &blocks = blockMap[q.id];
+          const auto block   = blocks.find(schema);
+          if (block == blocks.end())
+            return internalCompilerError(
+                fmt::format("compiler: stream '{}' holds a compiler-generated reference to '{}' outside its "
+                            "FROM clause",
+                            q.id, schema));
+          t = token(PUSH_ID, std::make_pair(q.id, block->second.offset + offset));
         }
       }
     }
@@ -1665,8 +1900,9 @@ std::string compiler::validateConstraints() {
       case STREAM_HASH: {
         if (coreInstance.getQuery(arg1).descriptorStorage().flatElementCount() !=
             coreInstance.getQuery(arg2).descriptorStorage().flatElementCount()) {
-          SPDLOG_ERROR("Hash operations need to work on two schemas with the same size. q.id={}", q.id);
-          return std::string("HASH operation constraint failed on " + q.id);
+          // Plan uzytkownika odrzuca checkInputRecord(), wiec roznice mogl tu wniesc tylko przebieg przepisujacy.
+          return internalCompilerError(
+              fmt::format("compiler::validateConstraints: constituents of # differ in width in query '{}'", q.id));
         }
       } break;
       case STREAM_SUBTRACT: {
@@ -1759,6 +1995,12 @@ std::string compiler::checkHistoryMemory() {
 namespace {
 /// Magazyny plikowe z retencja (groupFile). POSIX, POSIXSHD i GENERIC retencji nie maja wcale.
 bool isSegmentedDiskStorage(const std::string &type) { return type == "DEFAULT" || type == "DIRECT"; }
+
+/// Rekordy, ktore zostaja tuz po rotacji segmentu (patrz applyDiskRetention()); max() oznacza brak granicy.
+std::size_t recordsKeptByRetention(const std::string &type, const rdb::retention_t &retention) {
+  if (!isSegmentedDiskStorage(type) || retention.segments == 0) return std::numeric_limits<std::size_t>::max();
+  return ((retention.segments - 1) * retention.capacity) + 1;
+}
 }  // namespace
 
 /// Retencja magazynow plikowych: `[storage] default_retention` dla strumieni bez RETENTION (D8)
@@ -1778,7 +2020,7 @@ std::string compiler::applyDiskRetention() {
 
     const auto need = coreInstance.maxCapacity.find(q.id);
     if (need == coreInstance.maxCapacity.end()) continue;
-    const std::size_t kept = ((q.retention.segments - 1) * q.retention.capacity) + 1;
+    const std::size_t kept = recordsKeptByRetention(q.storageType(), q.retention);
     if (std::cmp_greater_equal(kept, need->second)) continue;
     const std::string origin =
         fromConfig ? std::format("[storage] default_retention = [{}, {}]", q.retention.capacity, q.retention.segments)
@@ -2006,27 +2248,16 @@ std::expected<std::map<std::string, int>, std::string> compiler::computeRequired
         break;
       case STREAM_SUBTRACT: {
         const auto &source = coreInstance[arg1];
-        // ratio = Delta_out/Delta_src. Dla deklaracji maksimum odległości od c_{ceil(n*ratio)}
-        // występuje w fazie całkowitej. Dwa rekordy startowe mają tę samą
-        // genezę co w AGSE (uzbrojenie storage i zerowy prefetch).
-        // Dla strumienia pośredniego ceil(Wout*ratio) - Wsrc różni się od dawnego
-        // ceilR(Wout*ratio - Wsrc) tylko dla wartości ujemnych, a te podnosi maksimum z 1.
-        __int128 required = source.isDeclaration()
-                                ? floorScaled(q.startupLatency, q.rInterval, source.rInterval) + 2
-                                : ceilScaled(q.startupLatency, q.rInterval, source.rInterval) - source.startupLatency;
-        // K24/P1: formuła dla deklaracji zaniżała pojemność dla 39,1% par
-        // (konsument, deklaracja) w korpusie 10 010 planów. Przy ilorazie
-        // całkowitym >= 3 odczyt wypadał poza historią i dawał CICHY rekord
-        // all-NULL - cały strumień wyjściowy był pusty przy poprawnej liczbie
-        // rekordów. Odległość wsteczna z modelu zdarzeniowego wynosi dla
-        // deklaracji (Wsrc=0)
-        //   max_n [ floor((n+1+Wout)*ratio) - ceil(n*ratio) ] = floor((1+Wout)*ratio),
-        // co potwierdzono wyczerpująco na 2070 parach (ratio, Wout).
-        // Maksimum obu wartości - patrz komentarz przy STREAM_AGSE.
-        if (source.isDeclaration()) {
-          required = std::max(
-              required, floorScaled(std::int64_t{1} + q.startupLatency, q.rInterval, source.rInterval) + kDeclarationPrefetch);
-        }
+        // ratio = Delta_out/Delta_src. Rekord n czyta c_{ceil(n*ratio)}, a w chwili jego emisji źródło ma
+        // floor((n+1+Wout)*ratio) - Wsrc rekordów. Potrzebna pojemność to maksimum różnicy, z fazy całkowitej:
+        //   max_n [ floor((n+1+Wout)*ratio) - ceil(n*ratio) ] - Wsrc = floor((1+Wout)*ratio) - Wsrc.
+        // Dla deklaracji (Wsrc=0) potwierdzono to wyczerpująco na 2070 parach (ratio, Wout) (K24/P1); dochodzi
+        // wyprzedzenie czoła, ten sam człon co w STREAM_ADD i STREAM_AGSE. Do 0.1.18 źródło niebędące
+        // deklaracją dostawało ceil(Wout*ratio) - Wsrc, czyli bez rekordów z bieżącego slotu konsumenta:
+        // `m-1/10` nad strumieniem w pamięci co 1/20 kończyło serwer odczytem spoza pierścienia (#752).
+        __int128 required =
+            floorScaled(std::int64_t{1} + q.startupLatency, q.rInterval, source.rInterval) - source.startupLatency;
+        if (source.isDeclaration()) required += kDeclarationPrefetch;
         if (!raiseCapacity(arg1, q.id, required, 1)) return std::unexpected(rangeError);
       } break;
       default:
@@ -2527,6 +2758,9 @@ std::string compiler::factorMatchedHashTimeMoves() {
     changed = false;
     for (size_t queryIndex = 0; queryIndex < coreInstance.size(); ++queryIndex) {
       auto &q = coreInstance.at(queryIndex);
+      // Wezel dzialajacego planu ma juz instancje, ktora czyta ze swoich zrodel. Warunki reguly potrafia zajsc dopiero
+      // w drugiej kompilacji, bo namedSourceRefs_ nie zna odwolan zamienionych w pierwszej na numery slotow.
+      if (q.isCompiled) continue;
       if (q.lProgram.size() != 3) continue;
 
       auto programIt = q.lProgram.begin();
@@ -2564,6 +2798,11 @@ std::string compiler::factorMatchedHashTimeMoves() {
       const auto queryInterval = q.rInterval;
 
       const std::string hashName = composeStreamName(rightSource, leftSource, token(STREAM_HASH));
+      // Uzytkownik nazwal ten wezel, choc bez reguly nie musi go byc w FROM - przepisanie wstawiloby go tam
+      // i odwolanie, ktore ma dostac odmowe, przechodziloby tylko przy wlaczonym przelaczniku (#749).
+      if (std::ranges::any_of(namedSourceRefs_ | std::views::values,
+                              [&hashName](const auto &names) { return names.contains(hashName); }))
+        continue;
       const bool hashNameExists =
           std::ranges::any_of(coreInstance, [&hashName](const query &candidate) { return candidate.id == hashName; });
       const size_t hashIndex = findUniqueQueryIndex(hashName);
@@ -2587,11 +2826,14 @@ std::string compiler::factorMatchedHashTimeMoves() {
         // zarazem warunkiem "brak współdzielenia", więc wyłączał regułę dokładnie
         // w planach wielozapytaniowych. Mutacja w miejscu bez niego psuje plan,
         // w którym A>i karmi także konsumenta niepasującego do wzorca reguły.
-        query hashQuery      = coreInstance.at(leftShiftIndex);
-        hashQuery.id         = hashName;
-        hashQuery.rInterval  = queryInterval;
-        hashQuery.isSubstrat = true;
-        hashQuery.lProgram   = {
+        query hashQuery          = coreInstance.at(leftShiftIndex);
+        hashQuery.id             = hashName;
+        hashQuery.rInterval      = queryInterval;
+        hashQuery.isSubstrat     = true;
+        hashQuery.isCompiled     = false;
+        hashQuery.fromExpression = composeFromExpression(fromExpressionOf(coreInstance, rightSource),
+                                                         fromExpressionOf(coreInstance, leftSource), token(STREAM_HASH));
+        hashQuery.lProgram       = {
             token(PUSH_STREAM, leftSource),
             token(PUSH_STREAM, rightSource),
             token(STREAM_HASH),
@@ -2622,7 +2864,8 @@ std::string compiler::factorMatchedHashTimeMoves() {
       const bool rightOrphaned = countConsumers(rightShiftName) == 0;
       if (leftOrphaned || rightOrphaned) {
         auto removed = std::ranges::remove_if(coreInstance, [&](const query &candidate) {
-          return (leftOrphaned && candidate.id == leftShiftName) || (rightOrphaned && candidate.id == rightShiftName);
+          return !candidate.isCompiled &&
+                 ((leftOrphaned && candidate.id == leftShiftName) || (rightOrphaned && candidate.id == rightShiftName));
         });
         coreInstance.erase(removed.begin(), removed.end());
       }
@@ -2636,6 +2879,56 @@ std::string compiler::factorMatchedHashTimeMoves() {
   return {"OK"};
 }
 
+namespace {
+std::optional<int> inputSlotOfReference(const query &q, const std::map<std::string, fromBlock> &fromBlocks,
+                                        const std::string &streamId, int flatIndex);
+}  // namespace
+
+/// Slot rekordu wejsciowego dla kazdego odwolania z listy SELECT, w kolejnosci zapisu; nullopt, gdy nazwy nie ma
+/// w FROM.
+std::vector<std::optional<int>> compiler::referencedInputSlots(query &q) {
+  const auto blocks = sourceBlocksInFrom(q);
+  std::vector<std::optional<int>> slots;
+  for (const auto &f : q.lSchema)
+    for (const auto &t : f.lProgram) {
+      if (t.getCommandID() != PUSH_ID) continue;
+      const auto &[stream, index] = std::get<std::pair<std::string, int>>(t.getVT());
+      slots.push_back(inputSlotOfReference(q, blocks, stream, index));
+    }
+  return slots;
+}
+
+/// Czy strumien uzytkownika moze zajac miejsce substratu o tym samym programie FROM (#745).
+///
+/// Rowne FROM i rowne typy pol nie wystarczaja: substrat oddaje rekord FROM bez zmian, a strumien uzytkownika to,
+/// co stoi na jego liscie SELECT. Musi wiec byc kopia pole w pole. Nie moze tez trzymac krotszej historii, bo
+/// konsument substratu siegalby po rekordy skasowane przez RETENTION, o ktorym jego zapytanie nic nie mowi.
+///
+/// Kopia takze nie wystarcza, bo zastapienie zmienia zasieg nazw: przez substrat widac jego zrodla
+/// (collectSourceBlocks()), a przez strumien uzytkownika nie. `src[0]` przy `FROM (src>1)+(src>2)` przeszloby
+/// na drugi skladnik sumy, a `m[0]` przy `FROM (src>1)+(m>2)` na pierwszy. Zastapienie jest wiec probowane na kopii
+/// planu i odpada, gdy choc jedno odwolanie czytaloby inny slot.
+bool compiler::canReplaceSubstrat(const query &substrat, query &user) {
+  const auto kept = [this](const query &q) {
+    return recordsKeptByRetention(q.storageType(), q.retention.noRetention() ? defaultRetention_ : q.retention);
+  };
+  if (kept(user) < kept(substrat)) return false;
+
+  const bool readsOnly = std::ranges::all_of(
+      user.lSchema, [](const field &f) { return f.lProgram.size() == 1 && f.lProgram.front().getCommandID() == PUSH_ID; });
+  if (!readsOnly) return false;
+  int position = 0;
+  for (const auto &slot : referencedInputSlots(user))
+    if (slot != position++) return false;
+
+  qTree replaced = coreInstance;
+  compiler trial(replaced);
+  trial.replaceStreamReferences(substrat.id, user.id);
+  return std::ranges::equal(coreInstance, replaced, [&](query &before, query &after) {
+    return referencedInputSlots(before) == trial.referencedInputSlots(after);
+  });
+}
+
 std::string compiler::deduplicateSubstrats() {
   bool changed = true;
   while (changed) {
@@ -2645,6 +2938,11 @@ std::string compiler::deduplicateSubstrats() {
 
       for (auto it2 = coreInstance.begin(); it2 != coreInstance.end(); ++it2) {
         if (it2 == it) continue;
+        // Wezel skompilowany wczesniej liczy juz w dzialajacym planie. Zastapiony - zabralby konsumentom historie;
+        // podstawiony pod nowe zapytanie - moze miec za krotki pierscien albo niesc wyrazenia zamiast rekordu FROM
+        // (substrat z shareEquivalentSelectComputations()). Powtorzonego podwyrazenia tu nie ma: nie powstaje dla niego
+        // drugi wezel (extractIntermediateStreams()).
+        if (it->isCompiled || it2->isCompiled) continue;
         if (it2->rInterval != it->rInterval) continue;
         if (it2->lProgram.size() != it->lProgram.size()) continue;
         if (it2->lSchema.size() != it->lSchema.size()) continue;
@@ -2659,6 +2957,7 @@ std::string compiler::deduplicateSubstrats() {
               return a.field_.rtype == b.field_.rtype && a.field_.rlen == b.field_.rlen && a.field_.rarray == b.field_.rarray;
             });
         if (!schemaMatch) continue;
+        if (!it2->isSubstrat && !canReplaceSubstrat(*it, *it2)) continue;
 
         const std::string oldName = it->id;
         const std::string newName = it2->id;
@@ -2684,10 +2983,15 @@ std::string compiler::deduplicateSubstrats() {
 /// sprawdzenie pyta o ROWNOSC PROGRAMU, nie o unikalnosc nazwy, i stoi POZA `#if` - jest
 /// kontrola poprawnosci, a nie optymalizacja.
 ///
-/// Zakres to wylacznie substraty. Konwencja nazewnicza kompilatora nie jest zarezerwowana
-/// dla nazw uzytkownika, wiec zapytanie publiczne WOLNO nazwac `STREAM_HASH_CA_CB`; takim
-/// zderzeniem zajmuje sie factorMatchedHashTimeMoves(), ktora wtedy po prostu nie sklada
-/// faktoryzacji (przypadek `collide_user` w macierzy ablacyjnej).
+/// Nazwy substratu nie moze tez nosic strumien uzytkownika ani deklaracja: wyszukanie po nazwie
+/// trafia wtedy w jeden z dwoch wezlow i cudze zapytanie czyta nie te dane (#747). Konwencja
+/// nazewnicza kompilatora nie jest jednak zarezerwowana. Zapytanie publiczne WOLNO nazwac
+/// `STREAM_HASH_CA_CB`, dopoki w tym planie nie powstaje taki substrat, a
+/// factorMatchedHashTimeMoves() z zajeta nazwa po prostu nie sklada faktoryzacji (przypadek
+/// `collide_user` w macierzy ablacyjnej).
+///
+/// Dwie definicje uzytkownika o jednej nazwie sa bledem takze przy rownych programach (#763): dalsze przebiegi
+/// znajduja po nazwie tylko jedna z nich, wiec druga po cichu nie dzialala. Dyrektywy strumieniami nie sa.
 ///
 /// Nazwy z podkresleniami tez koliduja: A_B + C oraz A + B_C tworza STREAM_ADD_A_B_C.
 /// To blad planu, osiagalny rowniez przez ad hoc. Kontrola musi stac przed pierwszym
@@ -2695,11 +2999,16 @@ std::string compiler::deduplicateSubstrats() {
 std::string compiler::validateSubstratNameUniqueness() {
   std::map<std::string, const query *> seen;
   for (const auto &candidate : coreInstance) {
-    if (!candidate.isSubstrat) continue;
+    if (candidate.isCompilerDirective()) continue;
     const auto [it, inserted] = seen.emplace(candidate.id, &candidate);
     if (inserted) continue;
 
     const query &first = *it->second;
+    if (first.isSubstrat != candidate.isSubstrat)
+      return std::format("Stream name '{}' is also the name of an intermediate stream of this plan; rename the stream",
+                         candidate.id);
+    if (!candidate.isSubstrat)
+      return std::format("Stream '{}' is defined more than once in this plan; rename one of the definitions", candidate.id);
     const bool progMatch =
         first.lProgram.size() == candidate.lProgram.size() &&
         std::equal(first.lProgram.begin(), first.lProgram.end(), candidate.lProgram.begin(), [](const token &a, const token &b) {
@@ -2740,6 +3049,9 @@ std::string compiler::shareEquivalentSelectComputations() {
     Kind kind;
     std::vector<tokenKey> program;
     std::vector<fromKey> inputs;
+    // Opisują zapis w tym zapytaniu, więc nie wchodzą do porównania.
+    int width    = 0;      // liczba slotów, które węzeł zajmuje w rekordzie konsumenta
+    bool swapped = false;  // składniki sumy stoją w `inputs` odwrotnie niż w zapytaniu
 
     bool operator<(const fromKey &other) const {
       return std::tie(kind, program, inputs) < std::tie(other.kind, other.program, other.inputs);
@@ -2749,7 +3061,18 @@ std::string compiler::shareEquivalentSelectComputations() {
   using fieldKey  = std::tuple<rdb::descFld, int, int, std::vector<tokenKey>>;
   using selectKey = std::tuple<boost::rational<int>, fromKey, std::vector<fieldKey>>;
 
-  auto queryKey = [&](const query &qry) -> std::optional<selectKey> {
+  // Slot rekordu FROM po zamianach składników zrobionych w kluczu. Przy równych kluczach FROM równe pozycje znaczą to samo
+  // pole, a sama nazwa strumienia nie: wskazuje jego pierwsze wystąpienie, które zależy od kolejności składników (#766).
+  auto canonicalSlot = [](auto &&self, const fromKey &node, int slot) -> int {
+    if (node.kind != fromKey::Kind::add) return node.inputs.size() == 1 ? self(self, node.inputs.front(), slot) : slot;
+    const auto &left   = node.inputs[node.swapped ? 1 : 0];
+    const auto &right  = node.inputs[node.swapped ? 0 : 1];
+    const bool inLeft  = slot < left.width;
+    const int position = inLeft ? self(self, left, slot) : self(self, right, slot - left.width);
+    return inLeft != node.swapped ? position : node.inputs.front().width + position;
+  };
+
+  auto queryKey = [&](query &qry) -> std::optional<selectKey> {
     if (qry.isDeclaration() || qry.isCompilerDirective() || qry.isSubstrat || qry.lSchema.empty()) return std::nullopt;
     if (restrictSelectSharing_ && !selectSharingScope_.contains(qry.id)) return std::nullopt;
     // Indeks WINDOW_* ma znaczenie tylko w tabeli grup danego zapytania.
@@ -2757,9 +3080,15 @@ std::string compiler::shareEquivalentSelectComputations() {
 
     bool hasAdd = false;
     std::set<std::string> visiting;
-    auto fromTree = [&](auto &&self, const query &node) -> std::optional<fromKey> {
+    // `reorderable`: nad węzłem stoją tylko operatory, które oddają sloty operandu bez zmian. Pod przeplotem, oknem
+    // i reduktorem kolejność składników sumy zostaje, bo pole konsumenta może jej nie pokazać: `*` nad `(a+b)#(c+d)`
+    // nazywa pola wyłącznie według lewej składowej (#766).
+    auto fromTree = [&](auto &&self, const query &node, bool reorderable) -> std::optional<fromKey> {
       if (!visiting.insert(node.id).second) return std::nullopt;
       fromKey key{.kind = fromKey::Kind::program, .program = {}, .inputs = {}};
+      const bool childReorderable =
+          reorderable && !synthesizesOperandSchema(node) &&
+          std::ranges::none_of(node.lProgram, [](const token &t) { return t.getCommandID() == STREAM_HASH; });
       for (const auto &item : node.lProgram) {
         if (item.getCommandID() != PUSH_STREAM) {
           key.program.emplace_back(item.getCommandID(), item.getVT());
@@ -2768,14 +3097,15 @@ std::string compiler::shareEquivalentSelectComputations() {
         // Każdemu PUSH_STREAM odpowiada kolejne wejście. Nazwę substratu
         // zastępuje jego program, a publiczne źródło rozpoznajemy po nazwie.
         key.program.emplace_back(PUSH_STREAM, std::monostate{});
-        const auto &source = coreInstance.getQuery(item.getStr_());
+        auto &source = coreInstance.getQuery(item.getStr_());
         if (source.isSubstrat) {
-          auto child = self(self, source);
+          auto child = self(self, source, childReorderable);
           if (!child) return std::nullopt;
           key.inputs.push_back(std::move(*child));
         } else {
           key.inputs.push_back({fromKey::Kind::source, {{PUSH_STREAM, item.getVT()}}, {}});
         }
+        key.inputs.back().width = source.descriptorStorage().flatElementCount();
       }
       visiting.erase(node.id);
 
@@ -2784,8 +3114,9 @@ std::string compiler::shareEquivalentSelectComputations() {
         key.kind = fromKey::Kind::add;
 #if RDB_OPT_COMMUTATIVE_ADD
         // Zamieniamy tylko dzieci tego węzła. Inne grupowanie może zmienić harmonogram.
-        if (key.inputs[1] < key.inputs[0]) {
+        if (reorderable && key.inputs[1] < key.inputs[0]) {
           std::swap(key.inputs[0], key.inputs[1]);
+          key.swapped = true;
           rdb::probe::onRewriteR2(node.id);
         }
 #endif
@@ -2793,9 +3124,10 @@ std::string compiler::shareEquivalentSelectComputations() {
       return key;
     };
 
-    auto from = fromTree(fromTree, qry);
+    auto from = fromTree(fromTree, qry, true);
     if (!from || !hasAdd) return std::nullopt;
 
+    const auto blocks = sourceBlocksInFrom(qry);
     std::vector<fieldKey> fields;
     fields.reserve(qry.lSchema.size());
     for (const auto &item : qry.lSchema) {
@@ -2811,9 +3143,14 @@ std::string compiler::shareEquivalentSelectComputations() {
           case PUSH_IDX:
           case PUSH_TSCAN:
             return std::nullopt;
-          case PUSH_ID:
-            if (std::get<std::pair<std::string, int>>(fieldToken.getVT()).first == qry.id) return std::nullopt;
+          case PUSH_ID: {
+            const auto &[stream, slot] = std::get<std::pair<std::string, int>>(fieldToken.getVT());
+            // Nazwy własnej zapytania w blokach nie ma, a obcą spoza FROM zgłasza localizeFieldOffsets().
+            const auto block = blocks.find(stream);
+            if (block == blocks.end()) return std::nullopt;
+            program.emplace_back(PUSH_ID, canonicalSlot(canonicalSlot, *from, block->second.offset + slot));
             break;
+          }
           default:
             break;
         }
@@ -2825,7 +3162,7 @@ std::string compiler::shareEquivalentSelectComputations() {
   };
 
   std::map<selectKey, std::vector<std::string>> groups;
-  for (const auto &qry : coreInstance) {
+  for (auto &qry : coreInstance) {
     if (auto key = queryKey(qry)) groups[std::move(*key)].push_back(qry.id);
   }
 
@@ -2867,19 +3204,7 @@ std::string compiler::shareEquivalentSelectComputations() {
 
   if (!changed) return {"OK"};
 
-  bool removed = true;
-  while (removed) {
-    std::set<std::string> referenced;
-    for (const auto &qry : coreInstance)
-      for (const auto &item : qry.lProgram)
-        if (item.getCommandID() == PUSH_STREAM) referenced.insert(item.getStr_());
-
-    auto newEnd =
-        std::ranges::remove_if(coreInstance, [&](const query &qry) { return qry.isSubstrat && !referenced.contains(qry.id); });
-    removed = newEnd.begin() != coreInstance.end();
-    coreInstance.erase(newEnd.begin(), newEnd.end());
-  }
-
+  eraseUnreferencedSubstrats();
   coreInstance.topologicalSort();
   return {"OK"};
 }
@@ -3061,6 +3386,10 @@ std::string compiler::resolveWindowAggregates() {
           return "Stream '" + q.id +
                  "' aggregates a window over an expression that reads no field; a window needs a stream to look back on";
         }
+        // Numer rekordu okna liczy sie w takcie strumienia z FROM i tylko jego historie powieksza
+        // computeRequiredCapacities(). Do #757 okno nad innym strumieniem planu konczylo proces na zbyt krotkiej
+        // historii albo dawalo NULL, chyba ze wydluzylo ja inne zapytanie.
+        if (shape.source != fromStream) return outsideFromRefusal(q.id, shape.source);
 
         // Gole pole idzie szybka sciezka: bez programu, bez ewaluatora, odczyt slotu wprost.
         if (argument.size() > 1) {
@@ -3140,7 +3469,7 @@ bool synthesizesOperandSchema(const query &q) {
 /// zapytania `q` czyta w wykonaniu - albo nullopt, gdy `streamId` nie stoi w FROM.
 ///
 /// localizeFieldOffsets() przepisuje odwolanie na slot `offset bloku + k` wedlug mapy
-/// compiler::sourceOffsetsInFrom(), a payload wejsciowy streamInstance buduje z descriptorFrom().
+/// compiler::sourceBlocksInFrom(), a payload wejsciowy streamInstance buduje z descriptorFrom().
 /// Pole k strumienia `streamId` ma ten sam ksztalt tylko wtedy, gdy blok jest KOPIA jego rekordu.
 /// Tak nie jest dla wlasnej nazwy (slot wejscia, nie pole wyjscia), w wezle `@` i reduktora (typ
 /// najszerszy albo z reductionResultField()) ani dla zrodla za substratem okna w FROM
@@ -3149,12 +3478,12 @@ bool synthesizesOperandSchema(const query &q) {
 /// Jedna regula dla inferFieldShapes() i R3, zeby typ, ktory R3 widzi, byl typem z deskryptora.
 /// Nie dotyczy warunkow regul (czytaja payload WYJSCIOWY) ani programow grup okien (czytaja
 /// historie zrodla).
-std::optional<int> inputSlotOfReference(const query &q, const std::map<std::string, int> &fromOffsets,
+std::optional<int> inputSlotOfReference(const query &q, const std::map<std::string, fromBlock> &fromBlocks,
                                         const std::string &streamId, const int flatIndex) {
   if (streamId == q.id) return flatIndex;
-  const auto base = fromOffsets.find(streamId);
-  if (base == fromOffsets.end()) return std::nullopt;
-  return base->second + flatIndex;
+  const auto block = fromBlocks.find(streamId);
+  if (block == fromBlocks.end()) return std::nullopt;
+  return block->second.offset + flatIndex;
 }
 
 /// Typ zmiennej VAR planu po indeksie z tokenu PUSH_VAR (#531) - typ wartosci z deklaracji (D4).
@@ -3214,7 +3543,7 @@ std::string compiler::inferFieldShapes() {
   // bo typy zrodel moga sie miedzy rundami zmienic.
   const query *current = nullptr;
   rdb::Descriptor inputRecord;
-  std::map<std::string, int> fromOffsets;
+  std::map<std::string, fromBlock> fromBlocks;
   auto shapeOfSlot = [](const std::optional<rdb::rField> &sourceField) -> std::optional<exprShape> {
     if (!sourceField.has_value()) return std::nullopt;
     // NULLTYPE i pola konfiguracyjne deskryptora zajmuja pozycje, ale nie sa wartosciami.
@@ -3230,7 +3559,7 @@ std::string compiler::inferFieldShapes() {
     return shapeOfSlot(sourceFieldAt(streamId, flatIndex));
   };
   auto shapeOfField = [&](const std::string &streamId, const int flatIndex) -> std::optional<exprShape> {
-    const auto slot = inputSlotOfReference(*current, fromOffsets, streamId, flatIndex);
+    const auto slot = inputSlotOfReference(*current, fromBlocks, streamId, flatIndex);
     if (!slot.has_value()) return shapeOfSourceField(streamId, flatIndex);
     const auto position = inputRecord.flatIndexToDescriptorPosition(*slot);
     if (!position.has_value()) return std::nullopt;
@@ -3248,8 +3577,7 @@ std::string compiler::inferFieldShapes() {
       // descriptorFrom() (A2 M11).
       if (const std::string input = checkInputRecord(q); input != "OK") return input;
       inputRecord = q.descriptorFrom(coreInstance);
-      std::set<std::string> viaInterleave;
-      fromOffsets = sourceOffsetsInFrom(q, viaInterleave);
+      fromBlocks  = sourceBlocksInFrom(q);
 
       // NAJPIERW grupy okien, bo od ich typu zalezy ksztalt pol, ktore je czytaja.
       //
@@ -3401,14 +3729,11 @@ std::string compiler::simplifyFieldExpressions() {
     //
     // Rekord FROM i offsety blokow liczone dopiero przy pierwszym odwolaniu, ktore ich potrzebuje.
     std::optional<rdb::Descriptor> inputRecord;
-    std::optional<std::map<std::string, int>> fromOffsets;
+    std::optional<std::map<std::string, fromBlock>> fromBlocks;
     auto typeOfSelectField = [&](const std::string &streamId, int fieldIndex) -> std::optional<rdb::descFld> {
       if (q.isDeclaration()) return typeOfField(streamId, fieldIndex);
-      if (!fromOffsets.has_value()) {
-        std::set<std::string> viaInterleave;
-        fromOffsets = sourceOffsetsInFrom(q, viaInterleave);
-      }
-      const auto slot = inputSlotOfReference(q, *fromOffsets, streamId, fieldIndex);
+      if (!fromBlocks.has_value()) fromBlocks = sourceBlocksInFrom(q);
+      const auto slot = inputSlotOfReference(q, *fromBlocks, streamId, fieldIndex);
       if (!slot.has_value()) return typeOfField(streamId, fieldIndex);
       if (!inputRecord.has_value()) inputRecord = q.descriptorFrom(coreInstance);
       const auto position = inputRecord->flatIndexToDescriptorPosition(*slot);
@@ -3565,6 +3890,36 @@ bool mentionsOrdinal(const query &q) {
       if (t.getCommandID() == PUSH_ID2 && dependsOnOrdinal(t.getStr_())) return true;
     }
   return false;
+}
+
+/// Reguly jednej instancji rodziny (#760).
+///
+/// Regula `ON ch$1` zostaje tylko w instancji 1, bez zmian w tresci. W regule `ON ch` nazwa rodziny oznacza rekord
+/// instancji, do ktorej trafia kopia: `ch[0]` staje sie `ch$1[0]`, a `ch.ch_0` - `ch$1.ch$1_0`, bo tak nazywa sie pole
+/// instancji. Pola z `SELECT *` nosza nazwy zrodel, wiec tam zmienia sie tylko nazwa strumienia. Regul SET rodziny tu nie
+/// ma - odrzuca je expandStreamGenerators() - wiec wystarczy warunek.
+void bindInstanceRules(query &instance, const std::string &family, int ordinal) {
+  std::erase_if(instance.lRules, [ordinal](const rule &r) { return r.generatorInstance.value_or(ordinal) != ordinal; });
+  const bool ownFieldNames = std::ranges::none_of(instance.lSchema, [](const field &f) {
+    return std::ranges::any_of(f.lProgram, [](const token &t) { return t.getCommandID() == PUSH_TSCAN; });
+  });
+  for (auto &r : instance.lRules) {
+    if (r.generatorInstance) {
+      r.generatorInstance.reset();
+      continue;
+    }
+    for (auto &t : r.condition) {
+      const std::string text = t.getStr_();
+      // `$` w nawiasie zostaje odmowa resolveTokenReferences(), z tekstem, ktory napisal uzytkownik.
+      if (t.getCommandID() == PUSH_ID2 && text.starts_with(family + "[") && !dependsOnOrdinal(text))
+        t = token(PUSH_ID2, instance.id + text.substr(family.size()));
+      if (t.getCommandID() == PUSH_ID1 && text.starts_with(family + ".")) {
+        std::string name = text.substr(family.size() + 1);
+        if (ownFieldNames && name.starts_with(family + "_")) name = instance.id + name.substr(family.size());
+        t = token(PUSH_ID1, instance.id + "." + name);
+      }
+    }
+  }
 }
 }  // namespace
 
@@ -3758,6 +4113,7 @@ std::string compiler::checkStreamReducerFieldRefs() {
 std::string compiler::expandStreamGenerators() {
   std::map<std::string, int> families;
   std::set<std::string> plainNames;
+  std::set<std::string> runningNames;
   // Liczba strumieni planu po rozwinieciu - sprawdzana PRZED kopiowaniem zapytan, bo kazda instancja
   // to pelna kopia szablonu (A2 M11). Tylko przy generatorze: plan bez niego ma tyle zapytan, ile
   // linii tekstu, a jego rozmiar rozstrzyga - razem z wezlami posrednimi, ktore kompilator doklada
@@ -3768,6 +4124,7 @@ std::string compiler::expandStreamGenerators() {
   for (const auto &q : coreInstance) {
     if (q.generatorSize == query::notAGenerator) {
       plainNames.insert(q.id);
+      if (q.isCompiled) runningNames.insert(q.id);
       if (!q.isCompilerDirective()) ++streamCount;
       continue;
     }
@@ -3805,14 +4162,14 @@ std::string compiler::expandStreamGenerators() {
     // numerem w tekscie, a wszystkie pisalyby jedna zmienna planu w tym samym slocie - D3 nie ma
     // miedzy nimi czego rozstrzygac. Stan per instancja (tablice zmiennych) jest poza etapem B.
     for (const auto &r : q.lRules)
-      if (r.action == rule::SET)
+      if (r.action == rule::SET && !r.generatorInstance)
         return "Rule '" + r.name + "' on stream generator '" + q.id + "' uses DO SET: its " + std::to_string(q.generatorSize) +
                " instances would write one variable in the same slot. Attach the rule to a single stream";
 
     for (int ordinal = 0; ordinal < q.generatorSize; ++ordinal) {
       query instance         = q;
       instance.generatorSize = query::notAGenerator;
-      instance.id            = instanceName(q.id, ordinal);
+      instance.id            = query::instanceName(q.id, ordinal);
 
       if (plainNames.contains(instance.id) || !generatedNames.insert(instance.id).second)
         return "Generated stream '" + instance.id + "' collides with a stream that already exists";
@@ -3824,9 +4181,21 @@ std::string compiler::expandStreamGenerators() {
         if (f.field_.rname.starts_with("_")) f.field_.rname = instance.id + f.field_.rname;
 
       if (const std::string status = substituteOrdinal(instance, ordinal); status != "OK") return status;
+      bindInstanceRules(instance, q.id, ordinal);
       plan.push_back(std::move(instance));
     }
   }
+
+  // Rodzina dzialajacego planu nie ma juz szablonu, tylko instancje, wiec zapytanie ad hoc poznaje jej rozmiar po
+  // kolejnych nazwach od `cell$0` (#761). W planie z pliku zaden strumien nie jest jeszcze skompilowany, wiec tam
+  // rodzina musi stac w tekscie.
+  const auto familySize = [&families, &runningNames](const std::string &name) {
+    if (const auto family = families.find(name); family != families.end()) return family->second;
+    int size = 0;
+    while (runningNames.contains(query::instanceName(name, size)))
+      ++size;
+    return size;
+  };
 
   // Odwolania do instancji rodziny: `cell[3]` w klauzuli FROM staje sie nazwa fizyczna.
   for (auto &q : plan)
@@ -3836,16 +4205,15 @@ std::string compiler::expandStreamGenerators() {
       if (!parts) continue;
       if (parts->second.find('$') != std::string::npos)
         return "Stream '" + q.id + "' uses '$' in '" + t.getStr_() + "' outside a stream generator";
-      const auto family = families.find(parts->first);
-      if (family == families.end())
+      const int size = familySize(parts->first);
+      if (size == 0)
         return "Stream '" + q.id + "' references '" + t.getStr_() + "' but '" + parts->first + "' is not a stream generator";
       genIndexFolder folder(parts->second, 0);
       const auto index = folder.fold();
       if (!folder.internalError().empty()) return internalCompilerError(folder.internalError());
-      if (!index || *index < 0 || *index >= family->second)
-        return "Stream '" + q.id + "' references '" + t.getStr_() + "' outside the range 0.." +
-               std::to_string(family->second - 1);
-      t = token(PUSH_STREAM, instanceName(parts->first, *index));
+      if (!index || *index < 0 || *index >= size)
+        return "Stream '" + q.id + "' references '" + t.getStr_() + "' outside the range 0.." + std::to_string(size - 1);
+      t = token(PUSH_STREAM, query::instanceName(parts->first, *index));
     }
 
   // Slad po `$` poza generatorem. Gramatyka na taki zapis pozwala, bo `$` jest zwyklym
@@ -3897,6 +4265,8 @@ void compiler::reset() {
   restrictSelectSharing_ = false;
   selectSharingScope_.clear();
   namedSourceRefs_.clear();
+  fieldNameWarnings_.clear();
+  runningPrograms_.clear();
 }
 
 /// Nie rzuca. Blad planu wraca STATUSEM - to jest cala umowa tej funkcji. Wolajacych jest
@@ -3953,9 +4323,21 @@ std::string compiler::compile() {
   result = resolveStreamIntervals();
   if (result != "OK") return result;
 
+  result = checkFieldNameReferences();
+  if (result != "OK") return result;
+
+  // MUSI stac PRZED przebiegami za RDB_OPT_*, bo obydwa zmieniaja znaczenie samej nazwy pola. Faktoryzacja usuwa
+  // z FROM skladowe przeplotu (#749). Deduplikacja zastepuje substrat strumieniem uzytkownika, ktory ma wlasne nazwy
+  // pol, wiec `v` z `FROM (src>1)+aux` przestawaloby istniec albo znaczyloby inne pole zaleznie od reszty planu (#745).
+  result = resolveFieldReferences();
+  if (result != "OK") return result;
+
+  result = checkInterleaveReferences();
+  if (result != "OK") return result;
+
   // Niezmiennik D3 sprawdzany wokół KAŻDEGO przebiegu przepisującego z osobna. Jednego snapshotu
   // "przed optymalizacjami" zrobić się nie da, bo przebiegi przepisujące są przeplecione
-  // z przebiegami dopełniającymi schemat (resolveFieldReferences) - te legalnie zmieniają
+  // z przebiegami dopełniającymi schemat (inferFieldShapes) - te legalnie zmieniają
   // listę pól. Rozwinięcie [_] jest już za nami: dzieje się w expandSchemaWildcards().
   std::map<std::string, std::vector<std::string>> namesBeforeRewrite;
 
@@ -3980,9 +4362,6 @@ std::string compiler::compile() {
   // POZA `#if` - kontrola poprawnosci, nie optymalizacja. Musi widziec plan po deduplikacji,
   // bo przed nia duplikaty nazw sa stanem normalnym.
   result = validateSubstratNameUniqueness();
-  if (result != "OK") return result;
-
-  result = resolveFieldReferences();
   if (result != "OK") return result;
 
   // MUSI stac po rozwiazaniu odwolan do pol (potrzebuje pary strumien+pole) i PRZED
@@ -4027,6 +4406,8 @@ std::string compiler::compile() {
   result = localizeFieldOffsets();
   if (result != "OK") return result;
 
+  returnRunningPrograms();
+
   // Po wszystkich przepisaniach planu - ogon liczymy dla planu, który faktycznie pójdzie do wykonania.
   // Pojemność historii zależy od tej wartości: opóźniony konsument może nadal
   // potrzebować wczesnych rekordów szybszego producenta.
@@ -4069,6 +4450,9 @@ std::string compiler::compile() {
   // delta wyniku # jest mniejsza od delt argumentów, więc sortowanie po
   // interwale stawia konsumenta PRZED jego producentami.
   coreInstance.topologicalSort();
+
+  for (auto &q : coreInstance)
+    q.isCompiled = true;
 
   // Migawka końcowa + raport E3 na stderr (tylko gdy RDB_BENCH_PLAN).
   planBench.report(coreInstance, coreInstance.maxCapacity, RDB_OPT_DEDUP_SUBSTRATES);

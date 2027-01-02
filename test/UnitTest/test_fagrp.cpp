@@ -356,9 +356,7 @@ TEST_F(GroupFileTest, test_fagrp_purge_is_not_a_rotation_failure) {
     gfa->write(&record);
   }
   EXPECT_EQ(log.text().find("Failed to rotate"), std::string::npos) << log.text();
-  // Purge przez zapis zostawilby pusty plik do rotacji, a .old3 i tak skonczyloby z {42} - nadpisane
-  // archiwum widac tylko w logu.
-  EXPECT_EQ(log.text().find("overwrote existing archive"), std::string::npos) << log.text();
+  // Purge przez zapis zostawilby do rotacji pusty plik, ktory zajalby .old3 przed plikiem z {42}.
   EXPECT_EQ(readFile(sandboxPath("test_file.old3")), std::vector<BYTE>({42}));
 }
 
@@ -696,6 +694,28 @@ TEST(RetentionTest, test_pair_assignment) {
   EXPECT_EQ(ret.segments, 5);
   EXPECT_EQ(ret.capacity, 10);
   EXPECT_FALSE(ret.noRetention());
+}
+
+// Zmiana numeru archiwum obejmuje kazdy otwarty segment z cieniem i segmenty zalozone po niej; segmentu usunietego
+// przez retencje nie ma na liscie (#740).
+TEST_F(GroupFileTest, rotation_number_covers_open_and_later_segments) {
+  // covers: fagrp.group-file.17~1, fainterface.file-interface.10~1
+  const auto segment = [this](const int number) { return filename + "_segment_" + std::to_string(number); };
+  {
+    rdb::groupFile<> group(filename, makeDesc(recsize), rdb::retention_t{2, 2}, 3);
+    for (BYTE record = 1; record <= 5; ++record)
+      ASSERT_EQ(group.write(&record), EXIT_SUCCESS);
+    EXPECT_EQ(group.rotatedFiles(),
+              (std::vector<std::string>{segment(1), segment(1) + ".shadow", segment(2), segment(2) + ".shadow"}));
+    group.setRotationNumber(9);
+    for (BYTE record = 6; record <= 7; ++record)
+      ASSERT_EQ(group.write(&record), EXIT_SUCCESS);
+  }
+  EXPECT_EQ(readFile(segment(2) + ".old9"), std::vector<BYTE>({5, 6}));
+  EXPECT_EQ(readFile(segment(3) + ".old9"), std::vector<BYTE>({7}));
+  EXPECT_TRUE(std::filesystem::exists(segment(3) + ".shadow.old9"));
+  for (const auto &[name, info] : collectFiles())
+    EXPECT_TRUE(name.ends_with(".old9")) << name;
 }
 
 // Archiwum strumienia z retencja to segmenty `<nazwa>_segment_<n>.old<N>`. Obok leza segmenty innej sesji i zywe; kazda

@@ -10,10 +10,26 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from test_engine import doubling_plan, write_source
+
+
+def snapshot_digest(path: Path) -> str:
+    data = path.read_bytes()
+    if path.name.startswith("RetractorQueryQueue."):
+        # Nawet na bezczynnym serwerze try_receive na chwilę zajmuje muteks w nagłówku kolejki (#751).
+        # Także pierwsza migawka wymaga dwóch kolejnych zgodnych odczytów całej kolejki.
+        for _ in range(5):
+            current = path.read_bytes()
+            if current == data:
+                break
+            data = current
+        else:
+            pytest.fail(f"command queue did not stabilize: {path}")
+    return hashlib.sha256(data).hexdigest()
 
 
 def snapshot(locks: Path, runtime: Path, namespace: str) -> dict:
@@ -27,11 +43,25 @@ def snapshot(locks: Path, runtime: Path, namespace: str) -> dict:
     for path in paths:
         info = path.lstat()
         try:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+            digest = snapshot_digest(path) if path.is_file() else None
         except PermissionError:
             digest = "unreadable"
         result[str(path)] = (info.st_ino, info.st_mode, info.st_uid, info.st_gid, info.st_size, digest)
     return result
+
+
+def test_queue_digest_ignores_only_transient_changes() -> None:
+    queue = Mock(spec=Path)
+    queue.name = "RetractorQueryQueue.test"
+    queue.read_bytes.side_effect = [b"busy", b"idle", b"idle"]
+    before = snapshot_digest(queue)
+    queue.read_bytes.side_effect = [b"idle", b"busy", b"idle", b"idle"]
+    assert snapshot_digest(queue) == before
+    queue.read_bytes.side_effect = [b"used", b"used"]
+    assert snapshot_digest(queue) != before
+    queue.read_bytes.side_effect = [b"busy", b"idle"] * 10
+    with pytest.raises(pytest.fail.Exception, match="command queue did not stabilize"):
+        snapshot_digest(queue)
 
 
 def phase(child: subprocess.Popen, expected: str) -> None:

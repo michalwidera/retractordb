@@ -16,6 +16,7 @@
 #include "rdb/descriptorIO.hpp"
 #include "rdb/faccbindev.hpp"
 #include "rdb/probe.hpp"  // sonda K6: objętość materializacji
+#include "rdb/storageShadow.hpp"
 
 namespace rdb {
 
@@ -192,6 +193,22 @@ storage::~storage() {
   }
 }
 
+std::vector<std::string> storage::rotatedFiles() const {
+  if (percounter_ < 0 || isDisposable_ || isDeclared() || isMemoryBackedStorage() || !accessor_) return {};
+  std::vector<std::string> files = accessor_->rotatedFiles();
+  if (metaData_) {
+    files.push_back(paths_.metaIndexFile());
+    if (accessor_->hasShadow()) files.push_back(storageShadow::metaShadowFilePath(paths_.metaIndexFile()));
+  }
+  return files;
+}
+
+void storage::setRotationNumber(const int number) {
+  if (percounter_ < 0) return;
+  percounter_ = number;
+  if (accessor_) accessor_->setRotationNumber(number);
+}
+
 bool storage::isDeclared() const { return isDeclaredType(storageType_); }
 
 binaryDeviceRO *storage::deviceSource() const {
@@ -270,6 +287,11 @@ void storage::setDisposable(bool value) { isDisposable_ = value && !isArchive();
 void storage::releaseOnHold() { isHold_ = false; }
 
 size_t storage::getRecordsCount() const { return recordsCount_; }
+
+size_t storage::firstRetained() const {
+  if (isDeclared()) return recordsCount_ - buffer_.size();
+  return accessor_ == nullptr ? 0 : accessor_->firstRetained();
+}
 
 /// Cztery niezmienniki, ktorych zlamanie znaczy uzycie magazynu przed attachDescriptor().
 ///

@@ -33,7 +33,7 @@ namespace rdb {
 
 /// Funkcja isDeclaredType powinna:
 /// - [accessorfactory.is-declared-type.1~1] zwracać true wyłącznie dla typów źródeł deklarowanych tylko do odczytu: BINFILE, DEVICE i TEXTSOURCE.
-/// - [accessorfactory.is-declared-type.2~1] uznawać HOST za typ źródła deklarowanego tylko w buildzie z RDB_HOST_INPUT=ON.
+/// - [accessorfactory.is-declared-type.2~2] uznawać HOST za typ źródła deklarowanego.
 [[nodiscard]] bool isDeclaredType(std::string_view storageType);
 
 /// Funkcja isWritableType powinna:
@@ -56,7 +56,7 @@ namespace rdb {
 /// - [accessorfactory.make-accessor.3~1] przekazywać followFinalLink wyłącznie akcesorom zapisywalnym, a źródłom deklarowanym czytanie z zawijaniem, gdy oneShot jest wyłączone.
 /// - [accessorfactory.make-accessor.4~1] zwracać Errc::Config dla pustej ścieżki, pustego typu i typu spoza listy, bez kończenia procesu.
 /// - [accessorfactory.make-accessor.5~1] dla numeru archiwum innego niż kLiveFile tworzyć akcesor tylko do odczytu plików tej rotacji: groupFile dla DEFAULT i DIRECT, posixBinaryFileWithShadow dla POSIXSHD, posixBinaryFile dla POSIX i GENERIC; dla typu, którego rotacja nie archiwizuje, zwracać Errc::Config.
-/// - [accessorfactory.make-accessor.6~1] w buildzie z RDB_HOST_INPUT=ON tworzyć dla HOST pustą, otwartą kolejkę hostQueueRO, a przy OFF traktować HOST jak typ spoza listy.
+/// - [accessorfactory.make-accessor.6~2] tworzyć dla HOST pustą, otwartą kolejkę hostQueueRO.
 ///
 /// @note Descriptor jest nie-const, bo retention()/storagePolicy() nie są metodami const. followFinalLink
 ///       dotyczy tylko REF podanego przez wolajacego (#374, storageFile.hpp). Typ bierze sie takze wprost od

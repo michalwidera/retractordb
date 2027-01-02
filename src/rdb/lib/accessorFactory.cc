@@ -19,8 +19,7 @@
 namespace rdb {
 
 bool isDeclaredType(const std::string_view storageType) {
-  return (storageType == "BINFILE") || (storageType == "DEVICE") || (storageType == "TEXTSOURCE") ||
-         (RDB_HOST_INPUT && storageType == "HOST");
+  return (storageType == "BINFILE") || (storageType == "DEVICE") || (storageType == "TEXTSOURCE") || (storageType == "HOST");
 }
 
 bool isWritableType(const std::string_view storageType) {
@@ -98,7 +97,7 @@ Result<std::unique_ptr<FileInterface>> makeAccessor(const std::string_view stora
   if (storageType == "TEXTSOURCE") {
     return std::make_unique<rdb::textSourceRO>(storageFile, descriptor, !oneShot);
   }
-  if (RDB_HOST_INPUT && storageType == "HOST") return std::make_unique<rdb::hostQueueRO>(storageFile, descriptor);
+  if (storageType == "HOST") return std::make_unique<rdb::hostQueueRO>(storageFile, descriptor);
   // Jedyna sciezka w tej fabryce osiagalna DOWOLNYM poprawnym wywolaniem API: typ magazynu
   // bierze sie z pola TYPE deskryptora albo wprost od wolajacego (argument storage_type
   // wiazania Pythona), wiec literowka w nim trafiala tu prosto w std::exit. Zadna straz w

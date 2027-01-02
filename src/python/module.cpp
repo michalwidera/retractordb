@@ -155,6 +155,7 @@ struct RdbIOError : RdbError {
 ///   Nietestowalne: kontrola strukturalna lambd read/__getitem__ i odwrotnej kolejnosci pol State; brak deterministycznego punktu synchronizacji pomiedzy read a close.
 /// - [module.bound-storage.4~1] przy otwarciu magazynu, ktorego indeks NULL opisuje inna liczbe rekordow niz dane, zglaszac UserWarning z obiema liczbami i dopuszczac odczyt.
 /// - [module.bound-storage.5~1] dla file_name z przyrostkiem `.old<N>` czytac archiwum rotacji razem z jego indeksem i cieniami, bez tworzenia i zmiany plikow.
+/// - [module.bound-storage.6~1] podawac przez retained_from indeks najstarszego rekordu, ktory zostal po usunieciu segmentow retencji, a odczyt starszego konczyc bledem IOError, nie IndexError, ktory po cichu zakonczylby iteracje po magazynie.
 struct BoundStorage {
   /// @requirements-exempt State: Agregat wspoldzielonego stanu magazynu i jego blokady, bez wlasnych operacji.
   struct State {
@@ -621,8 +622,8 @@ NB_MODULE(_core, m) {
   // skaza modul - jest probowany pierwszy.
   nb::register_exception_translator(translateEngineErrors);
 
-  // Wariant silnika w tym module (#718): kolo ma ON, a build z xretractorem OFF.
-  m.attr("HOST_INPUT")                = static_cast<bool>(RDB_HOST_INPUT);
+  // Zawsze True od wydania po 0.1.18 (#718); zostaje dla zgodnosci (sprawdza je notebook j6_push).
+  m.attr("HOST_INPUT")                = true;
   m.attr("DEFAULT_INPUT_LIMIT_BYTES") = rdb::hostQueueRO::kDefaultLimitBytes;
 
   // Most logow instalowany raz, przy imporcie: od tej chwili kazdy zapis silnika przez spdlog trafia
@@ -785,6 +786,14 @@ NB_MODULE(_core, m) {
                      const auto state = self.require();
                      return engineCall([&] { return state->store->getRecordsCount(); });
                    })
+      .def_prop_ro(
+          "retained_from",
+          [](const BoundStorage &self) {
+            const auto state = self.require();
+            return engineCall([&] { return state->store->firstRetained(); });
+          },
+          "Index of the oldest record still readable: 0 unless RETENTION removed older segments. read() of an older "
+          "record raises IOError.")
       .def_prop_ro("is_declared", [](const BoundStorage &self) { return self.require()->store->isDeclared(); })
       .def_prop_ro("closed", [](const BoundStorage &self) { return !self.state; })
       .def("close", &BoundStorage::close, "Close the storage and release its directory lock. Idempotent.")
@@ -863,7 +872,7 @@ NB_MODULE(_core, m) {
           "Parse, compile and build the plan. Raises RQLSyntaxError or CompileError (both PlanError). With "
           "until_eof=True (the default) declared sources are read once, without wrapping, and step() reports end "
           "of input. Deprecated RQL forms are reported as DeprecationWarning. inputs names the declared streams whose "
-          "records the host gives; it needs an engine built with RDB_HOST_INPUT=ON (HOST_INPUT).")
+          "records the host gives.")
       .def("step", &stepEngine, nb::call_guard<UntaintedGuard, nb::gil_scoped_release>(),
            "Advance one time slot. Returns the slot index, or None at end of input. Raises InputPending when the "
            "slot waits for records of an input; the plan is unchanged.")
@@ -931,8 +940,8 @@ NB_MODULE(_core, m) {
             return engineCall([&] { return self.retainedFrom(stream); });
           },
           nb::call_guard<UntaintedGuard>(), nb::arg("stream"),
-          "Index of the oldest record still readable: 0 for a stream on disk, higher for a declared source or a "
-          "VOLATILE stream, which keep only a tail.")
+          "Index of the oldest record still readable: 0 for a stream on disk that keeps everything, higher once "
+          "RETENTION removed a segment, and for a declared source or a VOLATILE stream, which keep only a tail.")
       .def(
           "record",
           [](rdb::embed::Engine &self, const std::string &stream, Py_ssize_t index) {

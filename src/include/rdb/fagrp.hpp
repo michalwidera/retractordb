@@ -30,7 +30,8 @@
 /// - [fagrp.group-file.13~1] przy odtwarzaniu stanu pozostawiać bez zmian pliki segmentów pominięte przy wyborze tego fragmentu,
 /// - [fagrp.group-file.14~1] zwracać przez firstRetained() indeks pierwszego rekordu najstarszego zachowanego segmentu,
 /// - [fagrp.group-file.15~1] dla numeru archiwum innego niż kLiveFile odtwarzać grupę z segmentów `<nazwa>_segment_<n>.old<archive>` tylko do odczytu; brak takich segmentów zgłaszać przez initializationError() bez tworzenia plików, a każdy zapis i purge odrzucać z EROFS,
-/// - [fagrp.group-file.16~1] przez discard() i purge usuwać razem z cieniami wszystkie segmenty grupy, także pominięte przy odtwarzaniu stanu.
+/// - [fagrp.group-file.16~1] przez discard() i purge usuwać razem z cieniami wszystkie segmenty grupy, także pominięte przy odtwarzaniu stanu,
+/// - [fagrp.group-file.17~1] przez rotatedFiles() podawać pliki wszystkich otwartych segmentów z cieniami, a setRotationNumber() stosować do nich i do segmentów zakładanych później.
 ///
 /// @note Klasa zarządza segmentacją i retencją, ale nie interpretuje zawartości rekordów ani semantyki null.
 /// @note Pozycje wskazujące rekordy należące do już usuniętych segmentów są traktowane jako niedostępne do odczytu i aktualizacji.
@@ -75,6 +76,8 @@ class groupFile : public FileInterface {
   ssize_t write(const uint8_t *ptrData, const std::vector<bool> &nullBitset, size_t position) override;
   ssize_t read(uint8_t *ptrData, std::vector<bool> &nullBitset, size_t position) override;
   void discard() override;
+  [[nodiscard]] std::vector<std::string> rotatedFiles() const override;
+  void setRotationNumber(int number) override;
   ssize_t purge();
 
   auto name() -> std::string & override;

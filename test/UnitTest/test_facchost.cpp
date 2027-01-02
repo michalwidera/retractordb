@@ -1,7 +1,4 @@
 // Kolejka rekordow podawanych przez proces gospodarza (rdb::hostQueueRO, #718).
-//
-// Klasa kompiluje sie w kazdym buildzie; RDB_HOST_INPUT wybiera tylko, czy silnik jej uzywa.
-// Ten plik nie zalezy wiec od opcji.
 
 #include <gtest/gtest.h>
 

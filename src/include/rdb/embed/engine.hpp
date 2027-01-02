@@ -68,7 +68,7 @@ namespace rdb::embed {
 /// - [engine.engine.15~2] odrzucać brak pliku źródłowego deklaracji spoza inputs jako Errc::IO z kodem systemowym zamiast zastępować brak wejścia rekordami NULL.
 /// - [engine.engine.16~1] przy każdym compile, dopiero po uzyskaniu blokady katalogu i zakończeniu kontroli niezmieniających plików, usuwać deskryptory i metadane deklaracji oraz artefakty poprzedniego przebiegu planu, tak aby odmowa we wcześniejszej kontroli zachowywała poprzednie artefakty, a przyjęty plan czytał nowe źródła i liczył wyniki od początku.
 ///   Ograniczenie weryfikacji: odmowa po rozpoczeciu usuwania artefaktow nie zapewnia rollbacku.
-/// - [engine.engine.17~1] udostępniać ostrzeżenia o przestarzałych formach z ostatniej udanej kompilacji, każde z numerem wiersza planu, najpierw dla deklaracji FILE, potem dla notacji przyrostkowej, czyszcząc poprzednie ostrzeżenia przy rozpoczęciu kolejnego compile i nie publikując ostrzeżeń odrzuconego planu.
+/// - [engine.engine.17~2] udostępniać ostrzeżenia z ostatniej udanej kompilacji: o przestarzałych formach, każde z numerem wiersza planu, najpierw dla deklaracji FILE, potem dla notacji przyrostkowej, a na końcu z compiler::fieldNameWarnings, czyszcząc poprzednie ostrzeżenia przy rozpoczęciu kolejnego compile i nie publikując ostrzeżeń odrzuconego planu.
 /// - [engine.engine.18~1] przy pierwszym step wykonać krok zerowy deklaracji, a następnie wykonywać po jednym slocie logicznej osi czasu przez model danych, bez oczekiwania na zegar ścienny i bez uruchamiania obsługi IPC lub terminala.
 ///   Nietestowalne: brak taktowania sciennego, IPC i terminala potwierdza przeglad Engine::stepPlan; embedding_boundary kontroluje stan procesu i zakonczenie, nie dowodzi braku IPC.
 /// - [engine.engine.19~1] po udanym slocie zwracać jego kolejny indeks od zera, zwiększać slotsDone oraz udostępniać wymierny czas tego slotu przez time.
@@ -78,14 +78,13 @@ namespace rdb::embed {
 /// - [engine.engine.23~1] po błędzie Result z wykonania slotu oznaczać plan jako failed i odmawiać kolejnych kroków z kategorią, kodem systemowym i przyczyną pierwszego błędu oraz numerem slotu, w którym plan się zatrzymał, aż do compile lub close, pozostawiając możliwość odczytu dostępnych wyników.
 /// - [engine.engine.24~1] udostępniać identyfikatory strumieni planu bez dyrektyw w kolejności wykonania, ich schematy, rozróżnienie deklaracji i wyników SELECT oraz liczniki zapisanych rekordów.
 /// - [engine.engine.25~1] zwracać z schema wskaźnik do deskryptora magazynu strumienia, ważny do close lub kolejnego compile.
-/// - [engine.engine.26~1] wyznaczać retainedFrom jako najstarszy nadal dostępny indeks postępujący, uwzględniając ograniczoną historię deklaracji i pojemność magazynów MEMORY.
+/// - [engine.engine.26~2] wyznaczać retainedFrom jako najstarszy nadal dostępny indeks postępujący, uwzględniając ograniczoną historię deklaracji, pojemność magazynów MEMORY i segmenty usunięte przez RETENTION na dysku.
 /// - [engine.engine.27~1] zwracać z record niezależną kopię rekordu wraz z informacją NULL, odrzucając indeksy spoza zakresu od retainedFrom do liczby zapisanych rekordów jako Errc::Config i nie zużywając kolejnego rekordu źródła podczas odczytu historii deklaracji.
 /// - [engine.engine.28~1] zwracać z project kopię wybranych elementów numerycznych jako wektor double w kolejności wierszy i wskazanych pól, odwzorowując NULL na NaN oraz odrzucając jako Errc::Config niepoprawne zakresy, indeksy pól i odczytane wartości nienumeryczne.
 /// - [engine.engine.29~1] odmawiać operacji wymagających planu, gdy planu nie ma, oraz operacji wskazujących nieznany strumień przez Errc::Config.
 /// - [engine.engine.30~1] wykonywać close idempotentnie, niszcząc model i magazyny przed zwolnieniem blokady katalogu oraz przywracając stan bez planu z zerowym licznikiem slotów i czasem oraz wyłączonymi endOfInput i failed.
 ///   Nietestowalne: kolejnosc niszczenia modelu przed guard wynika z odwrotnej kolejnosci pol Engine::Plan w engine.cc; brak dynamicznego punktu synchronizacji w destruktorach.
-/// - [engine.engine.31~1] w buildzie z RDB_HOST_INPUT=ON czytać rekordy deklaracji wymienionych w inputs wyłącznie z pushRecords, dla każdego rodzaju źródła w planie (BINFILE, TEXTFILE, DEVICE), bez otwierania i bez sprawdzania ścieżki z planu; nazwę, która nie jest deklaracją planu, i limit mniejszy niż jeden rekord odrzucać jako Errc::Config, a LOOP, HOLD i DISPOSABLE na takiej deklaracji jako Errc::Compile.
-/// - [engine.engine.32~1] w buildzie z RDB_HOST_INPUT=OFF odrzucać compile z niepustą listą inputs jako Errc::Config z nazwą opcji.
+/// - [engine.engine.31~2] czytać rekordy deklaracji wymienionych w inputs wyłącznie z pushRecords, dla każdego rodzaju źródła w planie (BINFILE, TEXTFILE, DEVICE), bez otwierania i bez sprawdzania ścieżki z planu; nazwę, która nie jest deklaracją planu, i limit mniejszy niż jeden rekord odrzucać jako Errc::Config, a LOOP, HOLD i DISPOSABLE na takiej deklaracji jako Errc::Compile.
 /// - [engine.engine.33~1] dla niepustego ciągu rekordów podanego przez pushRecords i zakończonego przez closeInput dawać te same pliki wyników SELECT, slotsDone, time i endOfInput, co dla tego samego ciągu czytanego z BINFILE, niezależnie od podziału na bloki i od przeplotu pushRecords, closeInput i step.
 /// - [engine.engine.34~1] przez pushRecords kopiować cały blok albo nic; odmowę (nieznany strumień, strumień spoza inputs, wejście zamknięte, zły rozmiar bloku lub maski) zwracać jako Errc::Config, a blok ponad limit jako Errc::Config z ENOBUFS, bez oznaczania planu jako failed.
 /// - [engine.engine.35~1] gdy slotowi brakuje rekordu z otwartego wejścia, zwracać ze step nullopt bez zmiany slotsDone, time, wyników, endOfInput i failed oraz podawać przez pendingInputs nazwy tych wejść; po podaniu rekordu wykonać ten sam slot.
@@ -143,7 +142,7 @@ class Engine {
   ///        przeszly. Musi byc znane tutaj, nie przy step(): ONESHOT wchodzi do fabryki akcesorow
   ///        przy budowie modelu. Deklaracja LOOP zawija sie takze wtedy (#659).
   /// @param inputs nazwy deklaracji, ktorych rekordy poda host przez pushRecords() (#718). Tekst RQL
-  ///        zostaje ten sam, wiec ten sam plan dziala w usludze. Wymaga buildu z RDB_HOST_INPUT=ON.
+  ///        zostaje ten sam, wiec ten sam plan dziala w usludze.
   /// @param inputLimitBytes limit pamieci kolejki KAZDEGO z tych strumieni.
   /// @return sukces albo blad Result z kategoria i komunikatem.
   [[nodiscard]] Result<> compile(std::string_view rql, bool untilEof = true, const std::vector<std::string> &inputs = {},
@@ -171,7 +170,8 @@ class Engine {
   [[nodiscard]] std::vector<std::string> pendingInputs() const;
 
   /// Ostrzezenia K6 ostatniego udanego compile(): przestarzale `DECLARE ... FILE` i notacja
-  /// przyrostkowa `s.avg` (w tej kolejnosci, kazde z numerem wiersza planu). Usluga wypisuje je na stderr albo do logu;
+  /// przyrostkowa `s.avg` (w tej kolejnosci, kazde z numerem wiersza planu), a za nimi odwolania do pol z `SELECT *`,
+  /// ktore w 0.1.18 wskazywaly inne pole (#738). Usluga wypisuje je na stderr albo do logu;
   /// host osadzony pokazuje je po swojemu (Python: DeprecationWarning).
   [[nodiscard]] const std::vector<std::string> &warnings() const noexcept { return warnings_; }
 
@@ -215,9 +215,9 @@ class Engine {
   /// Liczba rekordow strumienia zapisanych od startu planu.
   [[nodiscard]] Result<std::size_t> recordCount(const std::string &stream) const;
 
-  /// Indeks najstarszego rekordu, ktory da sie jeszcze odczytac. Zero dla strumienia na dysku; dla
-  /// deklaracji i strumieni VOLATILE (pierscien MEMORY) wiekszy, bo starsze rekordy juz nie
-  /// istnieja - trzymany jest tylko ogon o pojemnosci z kompilatora.
+  /// Indeks najstarszego rekordu, ktory da sie jeszcze odczytac. Zero dla strumienia na dysku bez
+  /// RETENTION; z RETENTION n s rosnie o n z kazdym usunietym segmentem. Dla deklaracji i strumieni
+  /// VOLATILE (pierscien MEMORY) trzymany jest tylko ogon o pojemnosci z kompilatora.
   [[nodiscard]] Result<std::size_t> retainedFrom(const std::string &stream) const;
 
   /// Rekord strumienia o indeksie POSTEPUJACYM (0 = najstarszy). KOPIA - nastepny slot nie ma jak

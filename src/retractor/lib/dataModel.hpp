@@ -19,8 +19,8 @@
 /// - [datamodel.data-model.4~1] w processRows liczyć wyłącznie węzły oznaczone w masce pozycyjnej o długości planu, w kolejności: uzbrojenie nowych źródeł i odczyt rekordów DEVICE, obliczenie strumieni niebędących deklaracjami w porządku planu, a na końcu przesunięcie pozostałych źródeł deklarowanych do następnego rekordu.
 ///   Zakres testow: `DataModelSlotContract.processRows_computes_due_nodes_in_plan_order_before_advancing_sources`, `xschema.getRow_1`, `it_device_timeout-run` (rekord DEVICE na początku slotu).
 /// - [datamodel.data-model.5~1] nie emitować rekordu strumienia w pierwszych origin + ogon należnych slotach, ani jako zera, ani jako NULL.
-/// - [datamodel.data-model.6~1] dla strumienia dołączonego ad hoc wyznaczać indeks pierwszego rekordu z bieżącego slotu i emitować go dopiero, gdy wszystkie jego wejścia są dostępne.
-///   Zakres testow: `DataModelSlotContract.adhoc_stream_starts_at_the_index_of_its_first_due_slot`, `it_issue227_join_alignment-adhoc-origin` (także oczekiwanie na wejścia źródła dołączonego ad hoc).
+/// - [datamodel.data-model.6~2] dla strumienia dołączonego ad hoc wyznaczać indeks pierwszego rekordu z bieżącego slotu i emitować go dopiero, gdy wszystkie jego wejścia są dostępne, a dla `#` także druga składowa ma albo dopiero da każdy rekord potrzebny później, bez luki i bez NULL.
+///   Zakres testow: `DataModelSlotContract.adhoc_stream_starts_at_the_index_of_its_first_due_slot`, `DataModelAdHocHash.*`, `it_issue227_join_alignment-adhoc-origin` (także oczekiwanie na wejścia źródła dołączonego ad hoc), `it_issue753_adhoc_hash_start-*`.
 /// - [datamodel.data-model.7~1] dla każdego emitowanego strumienia budować rekord wejściowy z klauzuli FROM, liczyć okna rekordowe, budować rekord wyjściowy z listy SELECT, zapisywać go do magazynu i wykonywać reguły strumienia.
 /// - [datamodel.data-model.8~1] przerywać slot na pierwszym błędzie odczytu, zapisu albo ewaluacji i zwracać go jako Result bez kończenia procesu.
 ///   Zakres testow: `DataModelSlotContract.processRows_stops_the_slot_at_the_first_error`, `it_env_error_exit-run` (błąd środowiska w slocie przez hak RDB_FAULT_ENV_IN_SLOT).
@@ -36,6 +36,7 @@
 /// - [datamodel.data-model.17~1] w processRows zbierać zapisy reguł SET całego slotu w buforze i dopiero po przesunięciu źródeł deklarowanych, na samym końcu udanego slotu, przepisywać je do wartości bieżących zmiennych VAR (D1, #531); slot przerwany błędem nie zmienia zmiennych, a jego zapisy nie przechodzą do następnego slotu.
 /// - [datamodel.data-model.18~1] gdy otwarcie magazynu w create zawiedzie z EMFILE, dopisywać do błędu bieżący miękki i twardy RLIMIT_NOFILE, liczbę strumieni planu i wskazówkę podniesienia limitu, bez zmiany kodu błędu i errno.
 /// - [datamodel.data-model.19~1] w create i addQueriesToModel odmawiać strumieniowi wynikowemu, którego magazyn otworzył się z rekordami, podając jego nazwę i liczbę rekordów.
+/// - [datamodel.data-model.20~1] przy niszczeniu modelu z otwartym licznikiem sesji archiwizować wszystkie magazyny pod jednym numerem: numerem sesji, a gdy archiwum któregokolwiek z ich plików już go nosi - pierwszym wolnym zarezerwowanym w liczniku; gdy rezerwacja się nie uda, zostawiać wszystkie pliki pod nazwami roboczymi.
 class dataModel {
  private:
   qTree &coreInstance_;
@@ -58,7 +59,13 @@ class dataModel {
   [[nodiscard]] streamInstance &streamRuntime(const std::string &instance);
 
   [[nodiscard]] bool forwardRecordAvailable(const std::string &instance, std::int64_t forwardIndex) const;
-  [[nodiscard]] bool queryInputsAvailable(const query &qry, int logicalIndex);
+  /// Czy strumien ma rekord firstIndex i czy bedzie mial kazdy nastepny - takze strumien, ktory dopiero ruszy (ad hoc).
+  [[nodiscard]] bool recordsWillFollow(const std::string &instance, std::int64_t firstIndex,
+                                       const boost::rational<std::int64_t> &now);
+  /// Czy zapytanie bez bazy moze zaczac od rekordu logicalIndex w slocie now: rekordy, z ktorych ten rekord powstaje,
+  /// juz sa, a druga skladowa `#` da kazdy rekord potrzebny pozniej (#753). Bez tego drugiego warunku nastepny rekord
+  /// przeplotu siegal do strumienia bez bazy (koniec procesu) albo sprzed jego poczatku (NULL w wyniku).
+  [[nodiscard]] bool queryInputsAvailable(const query &qry, int logicalIndex, const boost::rational<std::int64_t> &now);
   [[nodiscard]] rdb::Result<> bootstrapDeclaration(const query &qry);
   /// Kolejny rekord uzbrojonej deklaracji: odczyt z akcesora i fire() do historii.
   [[nodiscard]] rdb::Result<> advanceDeclaration(const query &qry, rdb::storage &output);
@@ -73,8 +80,8 @@ class dataModel {
   /// Wskazniki sa trwale: qSet trzyma unique_ptr, wiec adres instancji nie zalezy od wezla mapy,
   /// a z qSet nic sie nie usuwa przez cale zycie modelu.
   ///
-  /// Blizniacze nazwy w planie sa stanem DOZWOLONYM (validateSubstratNameUniqueness pyta o
-  /// rownosc programu, nie o unikalnosc nazwy). Tablica jest po POZYCJI, wiec blizniaki dostaja
+  /// Blizniacze nazwy substratow sa w planie stanem DOZWOLONYM (validateSubstratNameUniqueness pyta
+  /// w nich o rownosc programu, nie o unikalnosc nazwy). Tablica jest po POZYCJI, wiec blizniaki dostaja
   /// dwa wpisy o tym samym wskazniku - dokladnie tak, jak dzis oba wywolania streamRuntime(q.id)
   /// trafiaja w ten sam wpis qSet.
   std::vector<streamInstance *> handles_;

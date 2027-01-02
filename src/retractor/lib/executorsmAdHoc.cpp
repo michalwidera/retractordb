@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -110,6 +111,8 @@ ptree executorsm::attachAdHocRule(qTree &coreInstanceCopy, const std::string &st
     attached.armAtCount = pProc->getStreamCount(streamName) + static_cast<size_t>(historyDepth) + 1;
     live.lRules.push_back(std::move(attached));
   }
+  for (const std::string &warning : localCompiler.fieldNameWarnings())
+    SPDLOG_ERROR("AdHoc: {}", warning);
 
   ptRetval.put(std::string("db"), "OK");
   return ptRetval;
@@ -169,9 +172,13 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
     return ptRetval;
   }
 
-  if (first_keyword == "DECLARE" && coreInstancePtr->exists(stream_name)) {
+  // importFrom() pomija nazwe, ktora plan juz ma, wiec do 0.1.18 klient dostawal sukces, a nowy SELECT nie powstawal
+  // (#763). Rodzina generatora nie tworzy strumienia o swojej nazwie, wiec `cell[2]` moze stac obok `cell`; zderzenie
+  // nazw jej instancji odrzuca compiler::expandStreamGenerators().
+  const bool isFamily = coreInstanceCopy.at(coreInstanceCopy.size() - 1).generatorSize != query::notAGenerator;
+  if (!isFamily && coreInstancePtr->exists(stream_name)) {
     ptRetval.put(std::string("db"), "Rejected: stream '" + stream_name + "' already exists in this instance");
-    SPDLOG_ERROR("AdHoc DECLARE rejected: stream '{}' already exists", stream_name);
+    SPDLOG_ERROR("AdHoc {} rejected: stream '{}' already exists", first_keyword, stream_name);
     return ptRetval;
   }
 
@@ -200,6 +207,22 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
   if (response != "OK") {
     ptRetval.put(std::string("db"), "Fail local chain compiler:" + response);
     SPDLOG_ERROR("Compile chain of adhoc failed: {}", response);
+    return ptRetval;
+  }
+
+  // Pierscien dzialajacego strumienia w pamieci nie zmienia juz rozmiaru (patrz attachAdHocRule), a kompilacja
+  // kopii podniosla w niej jego pojemnosc do potrzeb nowego zapytania. Wieksza liczba w kopii znaczy wiec odczyt
+  // rekordow, ktorych pierscien nie ma: do 0.1.18 konczyl on serwer kodem 5 (#746). Strumien na dysku sprawdza
+  // compiler::applyDiskRetention(), a historie deklaracji powieksza po imporcie syncDeclaredCapacities().
+  for (const auto &planned : coreInstanceCopy) {
+    if (planned.policy.first != "MEMORY" || !coreInstancePtr->exists(planned.id)) continue;
+    const auto kept = coreInstancePtr->getQuery(planned.id).policy.second;
+    if (planned.policy.second <= kept) continue;
+    const std::string message =
+        std::format("Rejected: {} '{}' keeps only {} record(s) in memory, but the query needs {}",
+                    planned.isSubstrat ? "intermediate stream" : "stream", planned.id, kept, planned.policy.second);
+    ptRetval.put(std::string("db"), message);
+    SPDLOG_ERROR("AdHoc rejected: {}", message);
     return ptRetval;
   }
 
@@ -261,7 +284,9 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
       rotation.filename = pCounterPtr->filename();
       coreInstanceCopy.push_back(rotation);
     }
-    if (const rdb::Refusal refusal = checkPlanStorage(coreInstanceCopy, activeStorageDir, adHocStreams);
+    // Numer biezacej sesji, bo to ona zapisze archiwa nowych strumieni; w pliku licznika stoi juz nastepny (#740).
+    if (const rdb::Refusal refusal = checkPlanStorage(coreInstanceCopy, activeStorageDir, adHocStreams,
+                                                      pCounterPtr ? std::optional(pCounterPtr->getCount()) : std::nullopt);
         !refusal.message.empty()) {
       ptRetval.put("db", "Rejected: " + refusal.message);
       SPDLOG_ERROR("AdHoc rejected: {}", refusal.message);
@@ -272,6 +297,8 @@ ptree executorsm::getAdHoc(const std::string &adHocQuery) {
       for (const std::string &warning : deprecatedFileWarnings(coreInstanceCopy, adHocStreams))
         std::println(std::cerr, "xretractor: warning: {}", warning);
     for (const std::string &warning : deviceTimeoutWarnings(coreInstanceCopy, cfgSourcesTimeout, adHocStreams))
+      SPDLOG_ERROR("AdHoc: {}", warning);
+    for (const std::string &warning : localCompiler.fieldNameWarnings())
       SPDLOG_ERROR("AdHoc: {}", warning);
   }
 

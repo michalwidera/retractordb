@@ -7,8 +7,8 @@
 # wezly i wiele remisow interwalu; przy porzadku "sam interwal" libstdc++ i
 # libc++ ukladaly je kazda po swojemu (zmierzone 2026-12-24: dwa rozne listingi
 # tego planu, oba rozne od wzorca), wiec test nie mogl przejsc na obu naraz.
-# Listing niesie komplet tego, co od kolejnosci zalezy: kolejnosc przetwarzania,
-# numery pol rozwinietych z `*` i miejsce substratow.
+# Listing niesie komplet tego, co od kolejnosci zalezy: kolejnosc przetwarzania
+# i miejsce substratow.
 #
 # Test nie zalezy od zadnego przelacznika RDB_OPT_*: uzasadnienie w query.rql.
 

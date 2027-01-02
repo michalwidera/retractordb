@@ -7,6 +7,9 @@
 #include "rdbResult.hpp"
 #include "syscallWrap.hpp"
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -16,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -25,6 +29,10 @@
 // Dysk, na ktorym zostalo g_disk_room bajtow: zapis miesci sie w calosci, w czesci albo konczy sie ENOSPC (#700).
 // Wartosc ujemna wylacza ograniczenie.
 static thread_local ssize_t g_disk_room = -1;
+
+// Proces ginie w trakcie zapisu, zaraz po bajtach, na ktore starczylo g_disk_room (#739).
+static thread_local bool g_die_in_write = false;
+static constexpr int kDiedInWrite       = 42;
 
 static size_t takeDiskRoom(const size_t count) {
   const size_t granted = std::min(count, static_cast<size_t>(g_disk_room));
@@ -40,6 +48,10 @@ ssize_t __real_pwrite(int fd, const void *buf, size_t count, off_t offset);
 ssize_t __wrap_write(int fd, const void *buf, size_t count) {
   if (g_disk_room < 0) return __real_write(fd, buf, count);
   const size_t granted = takeDiskRoom(count);
+  if (g_die_in_write) {
+    const bool written = granted == 0 || std::cmp_equal(__real_write(fd, buf, granted), granted);
+    ::_exit(written ? kDiedInWrite : 1);
+  }
   return granted == 0 ? -1 : __real_write(fd, buf, granted);
 }
 
@@ -52,6 +64,37 @@ ssize_t __wrap_pwrite(int fd, const void *buf, size_t count, off_t offset) {
 
 RDB_WRAP_SYSCALL(ssize_t, write, (int fd, const void *buf, size_t count), (fd, buf, count));
 RDB_WRAP_SYSCALL(ssize_t, pwrite, (int fd, const void *buf, size_t count, off_t offset), (fd, buf, count, offset));
+
+// Nazwa pliku tymczasowego podmiany indeksu (metaindexstore.meta-index-store.12).
+static std::string temporaryName(const std::string &index, const pid_t process, const int number) {
+  return index + ".tmp." + std::to_string(process) + "." + std::to_string(number);
+}
+
+// Pliki tymczasowe indeksu i wszystko, co ma podobna nazwe.
+static std::vector<std::string> temporaryFiles(const std::string &index) {
+  std::vector<std::string> found;
+  for (const auto &entry : std::filesystem::directory_iterator("."))
+    if (const auto name = entry.path().filename().string(); name.starts_with(index + ".tmp")) found.push_back(name);
+  std::ranges::sort(found);
+  return found;
+}
+
+// Zajmuje kazda nazwe, pod ktora ten proces moglby utworzyc plik tymczasowy, wiec podmiana konczy sie bledem takze
+// u roota w kontenerze CI.
+struct TakenTemporaryNames {
+  const std::string index;
+  explicit TakenTemporaryNames(std::string indexFile) : index(std::move(indexFile)) {
+    for (int number = 0; number < rdb::MetaIndexStore::kTemporaryNames; ++number)
+      std::filesystem::create_directory(temporaryName(index, ::getpid(), number));
+  }
+  ~TakenTemporaryNames() { release(); }
+  TakenTemporaryNames(const TakenTemporaryNames &)            = delete;
+  TakenTemporaryNames &operator=(const TakenTemporaryNames &) = delete;
+  void release() const {
+    for (int number = 0; number < rdb::MetaIndexStore::kTemporaryNames; ++number)
+      std::filesystem::remove(temporaryName(index, ::getpid(), number));
+  }
+};
 
 struct MetaTestFixture : public ::testing::Test {
   const std::string metaFile = "test_metaData.meta";
@@ -212,15 +255,14 @@ TEST_F(MetaTestFixture, failed_rewrite_preserves_file_bytes_errno_and_the_live_i
     meta.onRecordAppended({false});
     meta.flushCurrentEntry();
     const auto original = bytes();
-    std::filesystem::create_directory(metaFile + ".tmp");
+    const TakenTemporaryNames taken(metaFile);
     const auto result = meta.onRecordModified(0, {false});
     ASSERT_RDB_ERROR(result, rdb::Errc::IO);
-    EXPECT_EQ(result.error().err(), EISDIR);
+    EXPECT_EQ(result.error().err(), EEXIST);
     EXPECT_EQ(bytes(), original);
     EXPECT_EQ(meta.totalRecords(), 3U);
     EXPECT_EQ(meta.getNullBitset(0), std::vector<bool>{true});
     EXPECT_EQ(meta.getNullBitset(2), std::vector<bool>{false});
-    std::filesystem::remove(metaFile + ".tmp");
   }
   rdb::metaData reopened(descriptor, metaFile);
   EXPECT_EQ(reopened.totalRecords(), 3U);
@@ -394,13 +436,13 @@ TEST_F(MetaTestFixture, nieudana_podmiana_meta_wraca_bledem_io) {
 
   EXPECT_RDB_ERROR(meta.onRecordModified(1, {false}), rdb::Errc::IO, metaFile);
   EXPECT_EQ(meta.getNullBitset(1), std::vector<bool>{true}) << "stan w pamieci nie moze wyprzedzic dysku";
-  EXPECT_FALSE(std::filesystem::exists(metaFile + ".tmp"));
+  EXPECT_EQ(temporaryFiles(metaFile), std::vector<std::string>{});
 
   meta.abandonFile();
   std::filesystem::remove_all(metaFile);
 }
 
-// #696: zajęta ścieżka .tmp blokuje zmianę zatwierdzonego segmentu, ale nie odczyt indeksu.
+// #696: zajęte nazwy plików tymczasowych blokują zmianę zatwierdzonego segmentu, ale nie odczyt indeksu.
 TEST_F(MetaTestFixture, otwarcie_nie_wymaga_podmiany_indeksu) {
   // covers: metadata.meta-data.5~2
   rdb::Descriptor descriptor;
@@ -411,19 +453,16 @@ TEST_F(MetaTestFixture, otwarcie_nie_wymaga_podmiany_indeksu) {
   }  // destruktor zapisuje biezacy wpis
   const auto before = std::filesystem::file_size(metaFile);
 
-  const std::string tmp = metaFile + ".tmp";
-  std::filesystem::create_directory(tmp);
-  std::ofstream(tmp + "/blocker").put('x');
   {
+    const TakenTemporaryNames taken(metaFile);
     rdb::metaData meta(descriptor, metaFile);
     EXPECT_FALSE(meta.initializationError());
     EXPECT_EQ(std::filesystem::file_size(metaFile), before);
     EXPECT_EQ(meta.nullBitsetFor(0), std::vector<bool>{true});
-    EXPECT_RDB_ERROR(meta.onRecordModified(0, {false}), rdb::Errc::IO, tmp);
+    EXPECT_RDB_ERROR(meta.onRecordModified(0, {false}), rdb::Errc::IO, metaFile + ".tmp");
     EXPECT_EQ(meta.nullBitsetFor(0), std::vector<bool>{true});
   }
   EXPECT_EQ(std::filesystem::file_size(metaFile), before);
-  std::filesystem::remove_all(tmp);
 }
 
 // ── Niepelna koncowka pliku (#696) ──────────────────────────────────
@@ -442,7 +481,8 @@ struct TornMetaFixture : public ::testing::Test {
   void clean() const {
     for (const auto &file : {tornFile, controlFile}) {
       std::filesystem::remove_all(file);
-      std::filesystem::remove_all(file + ".tmp");
+      for (const auto &temporary : temporaryFiles(file))
+        std::filesystem::remove_all(temporary);
     }
   }
   void SetUp() override { clean(); }
@@ -860,7 +900,7 @@ TEST_F(FoldMetaFixture, przerwa_przed_pierwszym_zachowanym_rekordem_zostaje) {
 TEST_F(FoldMetaFixture, nieudana_podmiana_jest_ponawiana_po_podwojeniu) {
   // covers: metaindexstore.meta-index-store.10~1
   constexpr size_t kWritten = 1000;
-  std::filesystem::create_directory(tornFile + ".tmp");
+  const TakenTemporaryNames taken(tornFile);
   LogCapture log;
   rdb::metaData meta(descriptor, tornFile);
   for (size_t record = 0; record < kWritten; ++record)
@@ -869,11 +909,171 @@ TEST_F(FoldMetaFixture, nieudana_podmiana_jest_ponawiana_po_podwojeniu) {
   EXPECT_LE(occurrences(log.text(), "stays unfolded"), 5U);
   EXPECT_GE(occurrences(log.text(), "stays unfolded"), 1U);
 
-  std::filesystem::remove(tornFile + ".tmp");
+  taken.release();
   for (size_t record = kWritten; record < 3 * kWritten; ++record)
     appendInRing(meta, record);
   expectRetained(meta, 3 * kWritten, kRing);
   EXPECT_LE(meta.segments().size(), (2 * kRing) + rdb::MetaIndexStore::kMinFoldedEntries);
+  EXPECT_EQ(temporaryFiles(tornFile), std::vector<std::string>{});
+}
+
+// ── Plik tymczasowy podmiany (#739) ─────────────────────────────────
+//
+// Do 0.1.18 podmiana obcinala i przenosila na indeks wszystko, co lezalo pod stala nazwa `<indeks>.tmp`, takze
+// zrodlo tego samego planu.
+
+TEST_F(FoldMetaFixture, podmiana_nie_rusza_cudzych_plikow) {
+  // covers: metaindexstore.meta-index-store.12~1
+  constexpr size_t kWritten = 1000;
+  constexpr size_t kLimit   = (2 * kRing) + rdb::MetaIndexStore::kMinFoldedEntries;
+  {
+    rdb::metaData control(descriptor, controlFile);
+    for (size_t record = 0; record < kWritten; ++record)
+      appendInRing(control, record);
+    ASSERT_LE(control.segments().size(), kLimit) << "bez scalania test niczego nie sprawdza";
+  }
+
+  rdb::metaData meta(descriptor, tornFile);
+  // Po otwarciu, czyli po sprzataniu resztek: pierwsza nazwa niesie nawet zerowy naglowek indeksu.
+  const std::map<std::string, std::string> foreign{
+      {tornFile + ".tmp", "stala nazwa do 0.1.18"},
+      {temporaryName(tornFile, ::getpid(), 0), std::string(64, '\0')},
+      {temporaryName(tornFile, ::getpid(), 1), "druga nazwa"},
+      {controlFile + ".tmp.target", "cel dowiazania"},
+  };
+  for (const auto &[file, content] : foreign)
+    put(file, content);
+  std::filesystem::create_symlink(controlFile + ".tmp.target", temporaryName(tornFile, ::getpid(), 2));
+  std::filesystem::create_symlink("nie_ma_takiego_pliku", temporaryName(tornFile, ::getpid(), 3));
+  const auto before = temporaryFiles(tornFile);
+
+  for (size_t record = 0; record < kWritten; ++record)
+    appendInRing(meta, record);
+  expectRetained(meta, kWritten, kRing);
+  EXPECT_EQ(bytes(tornFile), bytes(controlFile)) << "scalanie dalo inny indeks niz bez cudzych plikow";
+  EXPECT_EQ(temporaryFiles(tornFile), before);
+  for (const auto &[file, content] : foreign)
+    EXPECT_EQ(bytes(file), content) << file;
+  EXPECT_FALSE(std::filesystem::exists("nie_ma_takiego_pliku"));
+}
+
+TEST_F(FoldMetaFixture, otwarcie_usuwa_tylko_resztki_podmiany) {
+  // covers: metaindexstore.meta-index-store.13~1
+  const std::string index = intactIndex(true);
+  put(tornFile, index);
+  const std::vector<std::string> leftovers{temporaryName(tornFile, 1, 0), temporaryName(tornFile, 4242, 15)};
+  const std::map<std::string, std::string> foreign{
+      {tornFile + ".tmp", index},                          // stala nazwa do 0.1.18: nie wiadomo czyja
+      {tornFile + ".tmp.4242", index},                     // bez numeru
+      {tornFile + ".tmp.4242.", index},                    //
+      {tornFile + ".tmp..0", index},                       //
+      {tornFile + ".tmp.4242.0.bak", index},               //
+      {tornFile + ".tmp.4242.007", index},                 // tak silnik nie zapisuje liczby
+      {tornFile + ".tmp.-4242.0", index},                  //
+      {tornFile + ".tmp.0.0", index},                      //
+      {tornFile + ".tmp.99999999999999999999.0", index},   //
+      {tornFile + ".tmp.kopia.0", index},                  //
+      {temporaryName(tornFile, 4242, 16), index},          // za ostatnia nazwa, ktora probuje podmiana
+      {temporaryName(tornFile, 4242, 1), "1\nNULL\n2\n"},  // nazwa jak u silnika, tresc nie
+      {temporaryName(tornFile, 4242, 2), "7"},             // krotszy niz naglowek
+      {temporaryName(controlFile, 4242, 0), index},        // resztka innego indeksu
+      {temporaryName("x" + tornFile, 4242, 0), index},     //
+  };
+  const auto expectForeign = [&] {
+    for (const auto &[file, content] : foreign)
+      EXPECT_EQ(bytes(file), content) << file;
+    EXPECT_TRUE(std::filesystem::is_directory(temporaryName(tornFile, 4242, 3)));
+    EXPECT_TRUE(std::filesystem::is_symlink(temporaryName(tornFile, 4242, 4)));
+  };
+  for (const auto &file : leftovers)
+    put(file, index);
+  for (const auto &[file, content] : foreign)
+    put(file, content);
+  std::filesystem::create_directory(temporaryName(tornFile, 4242, 3));
+  std::filesystem::create_symlink(controlFile, temporaryName(tornFile, 4242, 4));
+
+  {
+    const rdb::metaData archive(descriptor, tornFile, true);
+    EXPECT_EQ(archive.totalRecords(), 3U);
+  }
+  for (const auto &file : leftovers)
+    EXPECT_EQ(bytes(file), index) << "otwarcie tylko do odczytu niczego nie usuwa: " << file;
+  expectForeign();
+
+  // Indeks odrzucony przy otwarciu nie zmienia katalogu: resztka moze byc jedyna czytelna kopia.
+  std::string corrupt                                 = index;
+  corrupt[kHeader + sizeof(uint8_t) + sizeof(size_t)] = '\x7f';  // rozmiar bitsetu ponad miejsce we wpisie
+  put(tornFile, corrupt);
+  {
+    const rdb::metaData refused(descriptor, tornFile);
+    ASSERT_TRUE(refused.initializationError());
+  }
+  for (const auto &file : leftovers)
+    EXPECT_EQ(bytes(file), index) << "indeks uszkodzony: " << file;
+
+  put(tornFile, index);
+  {
+    const rdb::metaData meta(descriptor, tornFile);
+    EXPECT_EQ(meta.totalRecords(), 3U);
+  }
+  for (const auto &file : leftovers)
+    EXPECT_FALSE(std::filesystem::exists(file)) << file;
+  expectForeign();
+  EXPECT_EQ(bytes(tornFile), index);
+  std::filesystem::remove(temporaryName("x" + tornFile, 4242, 0));
+}
+
+// Proces potomny ginie w zapisie pliku tymczasowego: przed pierwszym bajtem, w naglowku, we wpisie i po calosci.
+TEST_F(FoldMetaFixture, resztki_po_przerwanym_procesie_nie_gromadza_sie) {
+  // covers: metaindexstore.meta-index-store.12~1, metaindexstore.meta-index-store.13~1
+  put(tornFile, intactIndex(false));
+  const std::string index = bytes(tornFile);
+  for (const size_t written : {size_t{0}, size_t{5}, kHeader + 3, size_t{4096}}) {
+    SCOPED_TRACE(written);
+    const pid_t child = ::fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+      rdb::metaData meta(descriptor, tornFile);
+      g_disk_room    = static_cast<ssize_t>(written);
+      g_die_in_write = true;
+      (void)meta.onRecordModified(0, {false});
+      ::_exit(1);
+    }
+    int status = 0;
+    ASSERT_EQ(::waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(WEXITSTATUS(status), kDiedInWrite);
+    // Resztke po poprzednim procesie usunal ten, ktory otworzyl indeks po nim.
+    EXPECT_EQ(temporaryFiles(tornFile), std::vector<std::string>{temporaryName(tornFile, child, 0)});
+    EXPECT_EQ(bytes(tornFile), index);
+  }
+  rdb::metaData meta(descriptor, tornFile);
+  EXPECT_EQ(temporaryFiles(tornFile), std::vector<std::string>{});
+  EXPECT_EQ(meta.nullBitsetFor(0), std::vector<bool>{true});
+  ASSERT_RDB_OK(meta.onRecordModified(0, {false}));
+  EXPECT_EQ(meta.nullBitsetFor(0), std::vector<bool>{false});
+}
+
+// Na pelnym dysku podmiana usuwa swoj plik i zostawia poprzedni indeks, a po zwolnieniu miejsca udaje sie.
+TEST_F(FoldMetaFixture, pelny_dysk_w_podmianie_nie_zostawia_pliku) {
+  // covers: metaindexstore.meta-index-store.3~1, metaindexstore.meta-index-store.12~1
+  put(tornFile, intactIndex(false));
+  const std::string index = bytes(tornFile);
+  rdb::metaData meta(descriptor, tornFile);
+  for (const size_t room : {size_t{0}, size_t{5}, kHeader + 3}) {
+    SCOPED_TRACE(room);
+    g_disk_room       = static_cast<ssize_t>(room);
+    const auto result = meta.onRecordModified(0, {false});
+    g_disk_room       = -1;
+    ASSERT_RDB_ERROR(result, rdb::Errc::IO);
+    EXPECT_EQ(result.error().err(), ENOSPC);
+    EXPECT_EQ(temporaryFiles(tornFile), std::vector<std::string>{});
+    EXPECT_EQ(bytes(tornFile), index);
+    EXPECT_EQ(meta.nullBitsetFor(0), std::vector<bool>{true});
+  }
+  ASSERT_RDB_OK(meta.onRecordModified(0, {false}));
+  EXPECT_EQ(meta.nullBitsetFor(0), std::vector<bool>{false});
+  EXPECT_EQ(temporaryFiles(tornFile), std::vector<std::string>{});
 }
 
 // ── Indeks bez pliku (#711) ─────────────────────────────────────────
@@ -1237,18 +1437,26 @@ TEST_F(RotateFixture, rotate_preserves_data_in_renamed_file) {
   EXPECT_EQ(old.getNullBitset(1), (std::vector<bool>{true}));
 }
 
-// Rotacja pod numerem, ktory ma juz archiwum, zostawia slad w logu (#281) - jak w faccposix.
-// Pierwsza rotacja pod tym numerem jest kontrola: nie nadpisuje niczego i komunikatu nie ma.
-TEST_F(RotateFixture, rotate_overwrite_is_logged) {
+// Numer, ktory ma juz archiwum: rotacja konczy sie bledem, archiwum zostaje, a indeks niczego nie traci (#740).
+// Pierwsza rotacja pod tym numerem jest kontrola: niczego nie zastaje i komunikatu nie ma.
+TEST_F(RotateFixture, rotate_keeps_an_existing_archive) {
   rdb::metaData m(descriptor, meta);
-  for (int session = 0; session < 2; ++session) {
+  {
     LogCapture log;
     m.onRecordAppended({false});
     ASSERT_RDB_OK(m.rotate(0));
-    EXPECT_TRUE(std::filesystem::exists(metaOld0));
-    const bool logged = log.text().find("overwrote existing archive " + metaOld0) != std::string::npos;
-    EXPECT_EQ(logged, session == 1) << "session " << session << ", log: " << log.text();
+    EXPECT_EQ(log.text().find("already exists"), std::string::npos) << log.text();
   }
+  LogCapture log;
+  m.onRecordAppended({true});
+  m.onRecordAppended({true});
+  EXPECT_RDB_ERROR(m.rotate(0), rdb::Errc::IO, metaOld0);
+  EXPECT_NE(log.text().find("'" + metaOld0 + "' already exists"), std::string::npos) << log.text();
+  EXPECT_EQ(m.totalRecords(), 2U);
+
+  const rdb::metaData archive(descriptor, metaOld0);
+  EXPECT_EQ(archive.totalRecords(), 1U);
+  EXPECT_EQ(archive.getNullBitset(0), (std::vector<bool>{false}));
 }
 
 // After rotation, new records can be appended and queried correctly.

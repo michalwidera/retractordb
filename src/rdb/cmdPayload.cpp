@@ -1,8 +1,10 @@
 #include "cmdPayload.hpp"
 
+#include <algorithm>
 #include <format>
 #include <iostream>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -18,12 +20,17 @@ struct Assignment {
   std::vector<rdb::descFldVT> values;
 };
 
+/// `earlier` to pola podane juz w tym samym poleceniu: drugi raz tego samego pola podac nie wolno (#744).
 std::optional<Assignment> assignmentArgument(const CommandContext &ctx, const std::string_view command,
-                                             const std::string &fieldName) {
+                                             const std::string &fieldName, const std::span<const Assignment> earlier = {}) {
   const auto &descriptor = ctx.dacc->descriptor;
   for (int position = 0; position < descriptor.flatElementCount(); ++position) {
     const auto place = descriptor.flatIndexToDescriptorPosition(position);
     if (!place || descriptor[place->first].rname != fieldName) continue;
+    if (std::ranges::contains(earlier, position, &Assignment::position)) {
+      cmdArgs::refuse(ctx, std::format("{}: field '{}' given twice", command, fieldName));
+      return std::nullopt;
+    }
     const auto &field = descriptor[place->first];
     Assignment assignment{.position = position, .values = {}};
     for (int element = 0; element < rdb::flatElementCount(field); ++element) {
@@ -71,12 +78,13 @@ std::pair<std::string, std::vector<std::string>> InputCmd::usage() const {
 }
 
 bool InputCmd::execute(CommandContext &ctx) {
+  // Tyle par, ile pol danych, a kazda dla innego pola - czyli komplet, bez wartosci z poprzedniego rekordu.
   std::vector<Assignment> record;
   for (auto missing = ctx.dacc->descriptor.dataFields().size(); missing > 0; --missing) {
     // Kolejne pary moga stac w kolejnych liniach, wiec tylko nazwa pola przechodzi przez koniec linii.
     std::string fieldName;
     if (!(std::cin >> fieldName)) return cmdArgs::refuse(ctx, "input: missing field name");
-    auto assignment = assignmentArgument(ctx, "input", fieldName);
+    auto assignment = assignmentArgument(ctx, "input", fieldName, record);
     if (!assignment) return false;
     record.push_back(std::move(*assignment));
   }

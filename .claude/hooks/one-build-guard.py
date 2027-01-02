@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # PreToolUse (Bash): jeden build albo test naraz na maszynie (#665, B5, wariant a).
-# Wszystkie katalogi build/<cfg> dziela ~/.local/bin i pule RDB_NAMESPACE, wiec dwa przebiegi naraz psuja sie
-# nawzajem takze w roznych katalogach: w sesji #269 (2026-10-03) Debug rownolegle z Release testowal binarki
-# Release, a w #374 ctest obok biegnacego `ninja test-valgrind` zderzyl sie w puli nazw. Tekst reguly nie
+# Wszystkie katalogi build/<cfg> dziela ~/.local/bin, a przebiegi tego samego katalogu takze kopie testow, wiec
+# dwa przebiegi naraz psuja sie nawzajem: w sesji #269 (2026-10-03) Debug rownolegle z Release testowal binarki
+# Release, a w #374 ctest obok biegnacego `ninja test-valgrind` zderzyl sie w puli nazw. Pula jest od #746
+# osobna dla kazdego drzewa, ale katalog instalacji zostal wspolny. Tekst reguly nie
 # wystarczyl, dlatego odmowa zapada tutaj: polecenie, ktore buduje, instaluje albo testuje, nie startuje, gdy
 # u tego samego uzytkownika juz dziala ninja, ctest, cmake albo skrypt budowy/testu.
 # Hook widzi tylko polecenia narzedzia Bash (sesja i jej subagenci); IDE ani terminala czlowieka nie zatrzyma,
@@ -96,7 +97,7 @@ def main() -> int:
         print("{}")
         return 0
     reason = (f"Juz biegnie build/test ({busy}). Jeden build albo test naraz na maszynie: katalogi build dziela "
-              "~/.local/bin i pule RDB_NAMESPACE. Poczekaj na jego koniec (powiadomienie o zadaniu w tle); "
+              "~/.local/bin. Poczekaj na jego koniec (powiadomienie o zadaniu w tle); "
               "jesli to proces czlowieka albo IDE, zapytaj czlowieka.")
     out = {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}
     print(json.dumps({"hookSpecificOutput": out}))

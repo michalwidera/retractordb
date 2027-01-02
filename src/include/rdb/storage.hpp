@@ -95,7 +95,13 @@ enum class WriteStatus : std::uint8_t {
 ///   nie ma na dysku, odrzucać zapis tak samo, ale bez ostrzeżenia,
 /// - [storage.storage.15~1] przez openArchive() otwierać pliki rotacji `<nazwa>.old<N>` razem z ich indeksem i cieniami, na podstawie
 ///   istniejącego deskryptora, wyłącznie do odczytu: nie tworzyć, nie zmieniać ani nie usuwać żadnego pliku, a write() i purge()
-///   odrzucać z Errc::Config; brak danych archiwum kończy otwarcie błędem.
+///   odrzucać z Errc::Config; brak danych archiwum kończy otwarcie błędem,
+/// - [storage.storage.16~1] podawać przez firstRetained() indeks najstarszego rekordu, który da się jeszcze odczytać: dla źródła
+///   deklarowanego z bufora historii, dla pozostałych magazynów z FileInterface::firstRetained(); getRecordsCount() i indeksy
+///   rekordów pozostają liczone od początku strumienia,
+/// - [storage.storage.17~1] przez rotatedFiles() podawać wszystkie pliki, którym zamknięcie magazynu nada nazwę archiwum: dane, cień
+///   i segmenty z akcesora oraz indeks metadanych z cieniem, a dla źródła deklarowanego, MEMORY, magazynu dysponowalnego
+///   i otwartego bez rotacji pustą listę; przez setRotationNumber() zmieniać numer archiwum wszystkich tych plików naraz.
 ///
 /// @note Klasa sama nie implementuje fizycznego formatu magazynu; deleguje operacje I/O do accessor_.
 /// @note Semantyka nullfill i gap dotyczy tylko ścieżki zapisu z włączonym mechanizmem gap detection (configureGapDetection()).
@@ -246,12 +252,20 @@ class storage {
   /// @brief Sciezka indeksu metadanych otwartego magazynu, takze archiwum i pliku spod REF.
   [[nodiscard]] const std::string &metaIndexFile() const { return paths_.metaIndexFile(); }
 
+  /// @brief Pliki pod nazwami roboczymi, ktorym zamkniecie nada przyrostek `.old<N>`.
+  [[nodiscard]] std::vector<std::string> rotatedFiles() const;
+
+  /// @brief Zmienia numer archiwum magazynu otwartego z rotacja; ujemny zostawia jego pliki pod nazwami roboczymi.
+  void setRotationNumber(int number);
+
   /// @brief Katalogi spoza katalogu magazynu, do których REF z wczytanego `.desc` może przenieść
   ///        zapisywalny plik danych (`storage.ref_dirs`, #278). Wołać przed attachDescriptor().
   void allowRefDirs(std::vector<std::string> dirs) { paths_.allowRefDirs(std::move(dirs)); }
 
   void releaseOnHold();
   [[nodiscard]] size_t getRecordsCount() const;
+  /// @brief Indeks najstarszego rekordu do odczytania; równy getRecordsCount(), gdy nie ma żadnego.
+  [[nodiscard]] size_t firstRetained() const;
   [[nodiscard]] bool descriptorFileExist() const;
 
   /// @brief Rekord historii źródła deklarowanego (0 = najnowszy) bez mutacji bieżącego payloadu.

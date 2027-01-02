@@ -256,7 +256,8 @@ class Engine(_core.Engine):
         ``feed`` maps inputs to their data: one block, as in ``push()``, or an iterator of
         blocks. A block larger than the queue is given in parts, and the next block is taken
         only when the slots have used up the previous ones, so an iterator can be endless.
-        The end of the data closes the input. Mark NULL with masked arrays.
+        The end of the data closes the input; when that ends the plan, no other iterator is
+        asked for a block. Mark NULL with masked arrays.
 
         Data that did not get its turn - ``slots`` ran out, or the cell was interrupted - stays
         with the plan, and the next ``run()`` or ``step()`` goes on with it. An exception from
@@ -321,10 +322,11 @@ class Engine(_core.Engine):
 
     def _refill(self) -> bool:
         """Give records to the inputs the next slot waits for; False when it waits for the caller."""
-        pending = self.pending_inputs
-        if not pending or any(stream not in self._feeds for stream in pending):
-            return False
-        for stream in pending:
+        given = False
+        # Lista od nowa po kazdym wejsciu (#743): zamkniecie jednego moze skonczyc plan, a generator
+        # moze sam zamknac inne. Siegniecie po blok, na ktory nikt nie czeka, mogloby zablokowac.
+        while (pending := self.pending_inputs) and all(stream in self._feeds for stream in pending):
+            stream = pending[0]
             # Na czas podawania feed jest poza planem: po wyjatku, takze KeyboardInterrupt w srodku
             # generatora, nie wiadomo, od ktorego rekordu isc dalej, a pominiecie byloby ciche.
             feed = self._feeds.pop(stream)
@@ -334,14 +336,15 @@ class Engine(_core.Engine):
             else:
                 self._give(stream, *part)
                 self._feeds[stream] = feed
-        return True
+            given = True
+        return given
 
     def rows(self, stream: str, *, first: int | None = None, count: int | None = None) -> Iterator[_core.Record]:
         """Records of ``stream`` from ``first``, oldest first. Each is an independent copy.
 
         ``first`` defaults to the oldest record still readable (``retained_from``): a
-        stream on disk keeps everything, a declared source or a VOLATILE stream only
-        a tail the size the compiler asked for.
+        stream on disk keeps everything, or its newest segments when it has RETENTION; a
+        declared source or a VOLATILE stream only a tail the size the compiler asked for.
         """
         total = self.record_count(stream)
         if first is None:

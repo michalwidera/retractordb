@@ -172,6 +172,15 @@ void posixBinaryFileWithShadow::discard() {
   percounter_ = -1;
 }
 
+std::vector<std::string> posixBinaryFileWithShadow::rotatedFiles() const {
+  if (percounter_ < 0) return {};
+  return {filename_, shadowName_};
+}
+
+void posixBinaryFileWithShadow::setRotationNumber(const int number) {
+  if (percounter_ >= 0) percounter_ = number;
+}
+
 auto posixBinaryFileWithShadow::name() -> std::string & { return filename_; }
 
 // Uzasadnienie przy posixBinaryFile::undoAppend. Tu oba pliki tylko rosna: glowny o rekord, cien o wpis.

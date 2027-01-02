@@ -15,6 +15,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
@@ -213,7 +214,7 @@ TEST(embedEnginePlan, compile_step_and_read_the_result) {
 // z roznych wejsc. Zanim dataModel dostal Memory Store, oba pisalyby do jednej mapy procesu i drugi
 // silnik czytalby wartosci pierwszego.
 TEST(embedEnginePlan, two_engines_with_the_same_volatile_stream_stay_isolated) {
-  // covers: engine.engine.1~1, engine.engine.26~1
+  // covers: engine.engine.1~1, engine.engine.26~2
   writeSource("low.txt", {1, 2, 3, 4});
   writeSource("high.txt", {100, 200, 300, 400});
   const auto plan = [](const std::string &source) {
@@ -512,7 +513,7 @@ TEST(embedEnginePlan, loop_source_wraps_and_does_not_end_the_plan) {
 }
 
 TEST(embedEnginePlan, retained_boundaries_and_history_reads_do_not_consume_input) {
-  // covers: engine.engine.26~1, engine.engine.27~1
+  // covers: engine.engine.26~2, engine.engine.27~1
   writeSource("history_input.txt", {3, 5, 7, 11});
   auto engine = rdbtest::ok(rdb::embed::Engine::create());
   ASSERT_RDB_OK(
@@ -538,6 +539,34 @@ TEST(embedEnginePlan, retained_boundaries_and_history_reads_do_not_consume_input
     EXPECT_EQ(rdbtest::ok(engine->recordCount("src")), count);
     if (oldest > 0) EXPECT_RDB_ERROR(engine->record("src", oldest - 1), rdb::Errc::Config);
   }
+}
+
+// #742: segment usuniety przez RETENTION przesuwa granice, a licznik i indeksy zostaja.
+TEST(embedEnginePlan, retained_from_follows_the_segments_removed_by_disk_retention) {
+  // covers: engine.engine.26~2, engine.engine.27~1
+  std::vector<int> values(50);
+  std::iota(values.begin(), values.end(), 0);
+  writeSource("retention_input.txt", values);
+  auto engine = rdbtest::ok(rdb::embed::Engine::create());
+  ASSERT_RDB_OK(
+      engine->compile("DECLARE a INTEGER STREAM src, 1 TEXTFILE 'retention_input.txt'\n"
+                      "SELECT a STREAM kept FROM src RETENTION 10 2\n"));
+  const std::map<std::size_t, std::size_t> boundary{{1, 0}, {20, 0}, {21, 10}, {30, 10}, {31, 20}, {40, 20}};
+  std::size_t oldest = 0;
+  for (std::size_t count = 1; count <= 40; ++count) {
+    ASSERT_TRUE(rdbtest::ok(engine->step()));
+    if (const auto found = boundary.find(count); found != boundary.end()) oldest = found->second;
+    ASSERT_EQ(rdbtest::ok(engine->recordCount("kept")), count);
+    ASSERT_EQ(rdbtest::ok(engine->retainedFrom("kept")), oldest) << count;
+    EXPECT_EQ(firstValue(rdbtest::ok(engine->record("kept", oldest))), static_cast<int>(oldest));
+    EXPECT_EQ(firstValue(rdbtest::ok(engine->record("kept", count - 1))), static_cast<int>(count - 1));
+    if (oldest > 0) EXPECT_RDB_ERROR(engine->record("kept", oldest - 1), rdb::Errc::Config, "retains only records");
+  }
+  const auto tail = rdbtest::ok(engine->project("kept", {0}, 20, 20));
+  ASSERT_EQ(tail.size(), 20U);
+  for (std::size_t row = 0; row < tail.size(); ++row)
+    EXPECT_DOUBLE_EQ(tail[row], static_cast<double>(20 + row));
+  EXPECT_RDB_ERROR(engine->project("kept", {0}, 19, 1), rdb::Errc::Config, "retains only records");
 }
 
 TEST(embedEnginePlan, failure_after_progress_preserves_results_and_close_clears_the_latch) {
@@ -716,7 +745,7 @@ TEST(embedEngine, invalid_configuration_creates_no_directory_and_user_directory_
 
 // Przestarzala skladnia jest tu przedmiotem testu, dlatego wystepuje celowo.
 TEST(embedEnginePlan, warnings_are_ordered_and_only_published_for_an_accepted_plan) {
-  // covers: engine.engine.6~1, engine.engine.17~1
+  // covers: engine.engine.6~1, engine.engine.17~2
   writeSource("warning_source.txt", {1, 2});
   auto engine = rdbtest::ok(rdb::embed::Engine::create());
   const std::string deprecated =
@@ -727,6 +756,12 @@ TEST(embedEnginePlan, warnings_are_ordered_and_only_published_for_an_accepted_pl
   EXPECT_TRUE(engine->warnings()[0].contains("line 1"));
   EXPECT_TRUE(engine->warnings()[0].contains("FILE"));
   EXPECT_TRUE(engine->warnings()[1].contains("src.avg"));
+  // Za nimi idzie nazwa pola, ktora w 0.1.18 wskazywala inne pole (#738): `aa` zuzywalo tam numer 0.
+  ASSERT_RDB_OK(engine->compile(deprecated +
+                                "DECLARE v INTEGER, w INTEGER STREAM two, 1 TEXTFILE 'warning_source.txt'\n"
+                                "SELECT * STREAM aa FROM src\nSELECT * STREAM z FROM two\nSELECT two_1 STREAM y FROM z\n"));
+  ASSERT_EQ(engine->warnings().size(), 3U);
+  EXPECT_TRUE(engine->warnings()[2].contains("'two_1' reads z[1]; release 0.1.18 read z[0]"));
   ASSERT_RDB_OK(engine->compile(doublingPlan("warning_source.txt")));
   EXPECT_TRUE(engine->warnings().empty());
   EXPECT_RDB_ERROR(engine->compile(deprecated + "SELECT * STREAM dst FROM unknown_source\n"), rdb::Errc::Compile);
@@ -794,18 +829,12 @@ TEST(embedStorageGuard, invalid_marker_links_and_contents_are_refused_without_mu
 
 //
 // Wejscie z procesu gospodarza (#718). Kontrakt: rekordy podane przez pushRecords daja te same wyniki,
-// co te same rekordy czytane z BINFILE. Testy grupy embedEngineInput wymagaja RDB_HOST_INPUT=ON,
-// ale kompiluja sie w kazdym buildzie.
+// co te same rekordy czytane z BINFILE.
 //
 
 namespace {
 
-class embedEngineInput : public ::testing::Test {
- protected:
-  void SetUp() override {
-    if (!RDB_HOST_INPUT) GTEST_SKIP() << "engine built with RDB_HOST_INPUT=OFF";
-  }
-};
+class embedEngineInput : public ::testing::Test {};
 
 using Bytes = std::vector<std::uint8_t>;
 
@@ -853,17 +882,12 @@ constexpr const char *kTwoRates =
 
 }  // namespace
 
-// Bez opcji silnik odmawia calego planu, zamiast po cichu czytac plik. Plan bez inputs dziala jak dotad.
-TEST(embedEnginePlan, inputs_need_the_build_option) {
-  // covers: engine.engine.32~1, engine.engine.34~1
+// Plan z inputs kompiluje sie zawsze; plan bez inputs dziala jak dotad i odrzuca pushRecords/closeInput.
+TEST(embedEnginePlan, plan_without_inputs_rejects_push) {
+  // covers: engine.engine.31~2, engine.engine.34~1
   writeSource("plan_data.txt", {1, 2});
   auto engine = rdbtest::ok(rdb::embed::Engine::create());
-  if (RDB_HOST_INPUT) {
-    EXPECT_RDB_OK(engine->compile(doublingPlan("plan_data.txt"), true, {"src"}));
-  } else {
-    EXPECT_RDB_ERROR(engine->compile(doublingPlan("plan_data.txt"), true, {"src"}), rdb::Errc::Config, "RDB_HOST_INPUT=ON");
-    EXPECT_FALSE(engine->hasPlan());
-  }
+  EXPECT_RDB_OK(engine->compile(doublingPlan("plan_data.txt"), true, {"src"}));
 
   ASSERT_RDB_OK(engine->compile(doublingPlan("plan_data.txt")));
   EXPECT_RDB_ERROR(engine->pushRecords("src", integers({1})), rdb::Errc::Config, "not one of the inputs");
@@ -875,7 +899,7 @@ TEST(embedEnginePlan, inputs_need_the_build_option) {
 
 // Praca krokowa: nastepny rekord powstaje z wyniku poprzedniego slotu, wiec slot k nie moze wymagac rekordu k+1.
 TEST_F(embedEngineInput, a_slot_waits_for_its_record_and_then_runs) {
-  // covers: engine.engine.31~1, engine.engine.35~1
+  // covers: engine.engine.31~2, engine.engine.35~1
   auto engine = rdbtest::ok(rdb::embed::Engine::create());
   for (const bool untilEof : {true, false}) {
     SCOPED_TRACE(untilEof ? "untilEof" : "endless");
@@ -996,7 +1020,7 @@ TEST_F(embedEngineInput, an_endless_plan_waits_only_for_due_inputs_and_reads_nul
 }
 
 TEST_F(embedEngineInput, compile_refuses_inputs_it_cannot_serve) {
-  // covers: engine.engine.9~2, engine.engine.31~1
+  // covers: engine.engine.9~2, engine.engine.31~2
   auto engine = rdbtest::ok(rdb::embed::Engine::create());
   for (const std::string name : {"nosuch", "dst", ":STORAGE", ""}) {
     EXPECT_RDB_ERROR(engine->compile("STORAGE '.'\n" + std::string(kHostPlan), true, {name}), rdb::Errc::Config,
@@ -1058,7 +1082,7 @@ TEST_F(embedEngineInput, refused_push_changes_nothing) {
 // Tekst planu zostaje ten sam co dla uslugi: kazdy rodzaj zrodla, takze sciezka, ktorej tu nie ma,
 // i sciezka wewnatrz katalogu wynikow.
 TEST_F(embedEngineInput, the_source_path_of_the_plan_is_not_used) {
-  // covers: engine.engine.31~1
+  // covers: engine.engine.31~2
   auto engine            = rdbtest::ok(rdb::embed::Engine::create());
   const auto inside      = std::filesystem::path(engine->storageDir()) / "inside.bin";
   const std::string body = "SELECT a+1 STREAM dst FROM src\n";
@@ -1081,7 +1105,7 @@ TEST_F(embedEngineInput, the_source_path_of_the_plan_is_not_used) {
 
 // Kolejka nalezy do planu: rekordy podane staremu planowi nie przechodza do nowego.
 TEST_F(embedEngineInput, compile_and_close_drop_the_queues) {
-  // covers: engine.engine.30~1, engine.engine.31~1
+  // covers: engine.engine.30~1, engine.engine.31~2
   writeSource("plan_data.txt", {50});
   auto engine = rdbtest::ok(rdb::embed::Engine::create());
   ASSERT_RDB_OK(engine->compile(kHostPlan, true, {"src"}));

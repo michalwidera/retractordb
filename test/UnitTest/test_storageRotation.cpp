@@ -350,12 +350,44 @@ TEST_F(StorageRotationTest, failed_file_set_restores_names_already_changed) {
   }
 }
 
-TEST_F(StorageRotationTest, real_rename_failure_keeps_original_file) {
+// Nazwa archiwum zajeta przez cokolwiek: zaden z dwoch plikow sie nie zmienia, a rename() nie jest nawet wolany.
+// Do 0.1.18 plik i dowiazanie byly nadpisywane (#740).
+TEST_F(StorageRotationTest, occupied_archive_name_is_never_overwritten) {
+  // covers: storagerotation.rotate-storage-file.2~2, storagerotation.archive-taken.1~1
   const auto path    = source();
   const auto archive = path + ".old7";
   writeFile(path);
-  std::filesystem::create_directory(archive);
-  writeFile(archive + "/occupied");
+  EXPECT_FALSE(rdb::archiveTaken(path, 7));
+  EXPECT_FALSE(rdb::archiveTaken((root / "missing" / "stream").string(), 7));
+  for (const std::string kind : {"file", "directory", "dangling link"}) {
+    SCOPED_TRACE(kind);
+    if (kind == "file") std::ofstream(archive) << "foreign";
+    if (kind == "directory") std::filesystem::create_directory(archive);
+    if (kind == "dangling link") std::filesystem::create_symlink("nowhere", archive);
+    EXPECT_TRUE(rdb::archiveTaken(path, 7));
+    EXPECT_FALSE(rdb::archiveTaken(path, 8));
+
+    LogCapture log;
+    spdlog::default_logger()->set_level(spdlog::level::err);
+    calls.clear();
+    recording = true;
+    EXPECT_FALSE(rdb::rotateStorageFile(path, archive));
+    recording = false;
+    EXPECT_TRUE(calls.empty());
+    EXPECT_EQ(readFile(path), "archive contents");
+    EXPECT_NE(log.text().find("[error]"), std::string::npos) << log.text();
+    EXPECT_NE(log.text().find("'" + archive + "' already exists"), std::string::npos) << log.text();
+    if (kind == "file") EXPECT_EQ(readFile(archive), "foreign");
+    if (kind == "directory") EXPECT_TRUE(std::filesystem::is_directory(archive));
+    if (kind == "dangling link") EXPECT_EQ(std::filesystem::read_symlink(archive), "nowhere");
+    std::filesystem::remove(archive);
+  }
+}
+
+TEST_F(StorageRotationTest, real_rename_failure_keeps_original_file) {
+  const auto path    = source();
+  const auto archive = (root / "missing" / "stream.old7").string();
+  writeFile(path);
   LogCapture log;
   spdlog::default_logger()->set_level(spdlog::level::err);
   recording = true;
@@ -398,7 +430,7 @@ class RotationPathsTest : public StorageRotationTest, public ::testing::WithPara
 };
 
 TEST_P(RotationPathsTest, reports_failure_at_error_level_and_syncs_successful_rename) {
-  // covers: storagerotation.rotate-storage-file.2~1, storagerotation.rotate-storage-file.3~1
+  // covers: storagerotation.rotate-storage-file.3~1
   const auto [kind, injected] = GetParam();
   failure                     = injected;
   failurePath                 = injected == Failure::Rename ? rotatedSource(kind) : (root / "source").string();

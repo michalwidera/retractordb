@@ -70,6 +70,40 @@ set(RDB_UT_VALGRIND_FILTER_proofOracle ProofOracle.plan_emission_schedule)
 
 list(FILTER V_GLOB EXCLUDE REGEX ".*test_qry\\.cpp$")
 
+# Wlasny TMPDIR kazdego testu w drzewie budowy. Kilkanascie testow zaklada tam
+# katalog o stalej nazwie i na poczatku go kasuje, wiec ten sam test puszczony z
+# dwoch drzew naraz zabieral sobie pliki (ut_fagrp, #746). Kopia -valgrind
+# dzieli katalog ze zwyklym testem; rozdziela je RESOURCE_LOCK.
+set(RDB_UT_TMPDIR ${CMAKE_BINARY_DIR}/test/UnitTest/.tmp)
+
+# ut_ipcServer kasuje globalne nazwy IPC (segment odpowiedzi i kolejka komend),
+# wiec nie moze biec obok testu, ktory ich uzywa. ut_ipcClient przy `ctest -j 8`
+# rzucal boost::interprocess_exception::library_error (2026-09-14), a
+# samodzielnie przechodzil; przyczyny nie badano.
+#
+# ut_bus i ut_lockManager: testy sprzatacza zakladaly w /tmp porzucone blokady i
+# segmenty, a kazdy xretractor konczacy test integracyjny sprzata /tmp przy
+# wyjsciu - zabieral je pierwszy (nightly 2026-09-19: licznik sprzatacza 0
+# zamiast 1). Od #276 pracuja na wlasnym katalogu. Ponadto okno wlasciciela
+# przejsciowego (kTransientHolderGrace, lockFile.cpp) mialo 50 ms i nie
+# wytrzymywalo kwoty CPU kontenera CI: przy `ctest -j` kwota zamrazala caly
+# cgroup na dluzej. Od f22cffe0 okno ma 500 ms; czy to pozwala zdjac RUN_SERIAL,
+# nie sprawdzono.
+#
+# RUN_SERIAL dziala w jednym przebiegu ctest, wiec te testy biora takze zamek
+# wspolny dla drzew budowy (IT_MACHINE_LOCK, IntegrationTest/CMakeLists.txt).
+set(RDB_SERIAL_UNIT_TESTS
+    ut_rdb
+    ut_xqry
+    ut_dataModel
+    ut_dataModel-compile
+    ut_dataModel-compare
+    ut_soperations
+    ut_ipcServer
+    ut_ipcClient
+    ut_bus
+    ut_lockManager)
+
 # foreach(item ${V_GLOB}) message( ${item}) endforeach()
 
 # qry PRZED retractor: ipcClient.cpp (qry) siega po sloty odpowiedzi z
@@ -226,15 +260,26 @@ foreach(item ${V_GLOB})
   set_tests_properties(ut_${TEST_SHORT}-setup
                        PROPERTIES FIXTURES_SETUP ut_${TEST_SHORT}-fixture)
 
+  set(_ut_lock)
+  if("ut_${TEST_SHORT}" IN_LIST RDB_SERIAL_UNIT_TESTS)
+    set(_ut_lock ${IT_MACHINE_LOCK})
+  endif()
+  file(MAKE_DIRECTORY ${RDB_UT_TMPDIR}/${TEST_SHORT})
   add_test(
     NAME ut_${TEST_SHORT}
     WORKING_DIRECTORY
       ${CMAKE_BINARY_DIR}/test/UnitTest/Data/${OUTPUT_FILE_NOEXT}
-    COMMAND ${CMAKE_BINARY_DIR}/test/UnitTest/${OUTPUT_FILE_NOEXT})
+    COMMAND ${_ut_lock} ${CMAKE_BINARY_DIR}/test/UnitTest/${OUTPUT_FILE_NOEXT})
   set_tests_properties(
     ut_${TEST_SHORT}
-    PROPERTIES FIXTURES_REQUIRED ut_${TEST_SHORT}-fixture RESOURCE_LOCK
-               ut_${TEST_SHORT} TIMEOUT ${RDB_UT_TIMEOUT})
+    PROPERTIES FIXTURES_REQUIRED
+               ut_${TEST_SHORT}-fixture
+               RESOURCE_LOCK
+               ut_${TEST_SHORT}
+               TIMEOUT
+               ${RDB_UT_TIMEOUT}
+               ENVIRONMENT
+               "TMPDIR=${RDB_UT_TMPDIR}/${TEST_SHORT}")
   if(PROG_VALGRIND AND NOT TEST_SHORT IN_LIST RDB_UT_VALGRIND_SKIP)
     set(UT_VALGRIND_FILTER)
     if(DEFINED RDB_UT_VALGRIND_FILTER_${TEST_SHORT})
@@ -256,14 +301,19 @@ foreach(item ${V_GLOB})
       WORKING_DIRECTORY
         ${CMAKE_BINARY_DIR}/test/UnitTest/Data/${OUTPUT_FILE_NOEXT}
       COMMAND
-        ${RDB_UT_VALGRIND}
+        ${_ut_lock} ${RDB_UT_VALGRIND}
         ${CMAKE_BINARY_DIR}/test/UnitTest/${OUTPUT_FILE_NOEXT}
         ${UT_VALGRIND_FILTER})
     set_tests_properties(
       ut_${TEST_SHORT}-valgrind
-      PROPERTIES LABELS valgrind FIXTURES_REQUIRED
-                 ut_${TEST_SHORT}-valgrind-fixture RESOURCE_LOCK
-                 ut_${TEST_SHORT})
+      PROPERTIES LABELS
+                 valgrind
+                 FIXTURES_REQUIRED
+                 ut_${TEST_SHORT}-valgrind-fixture
+                 RESOURCE_LOCK
+                 ut_${TEST_SHORT}
+                 ENVIRONMENT
+                 "TMPDIR=${RDB_UT_TMPDIR}/${TEST_SHORT}")
     # W pelnym ctest druga oprawa sprzata dopiero po zwyklym tescie, a nie przed
     # nim. Sam RESOURCE_LOCK daje wylacznosc, ale nie ustala kolejnosci.
     set_tests_properties(ut_${TEST_SHORT}-valgrind-setup
@@ -273,60 +323,42 @@ endforeach()
 
 add_executable(test_xqry test_qry.cpp $<TARGET_OBJECTS:test_main_obj>)
 target_link_libraries(test_xqry PRIVATE ${LIBRARY_TEST_SET})
-file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test/UnitTest/Data/test_qry)
+file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test/UnitTest/Data/test_qry
+     ${RDB_UT_TMPDIR}/xqry)
 add_test(
   NAME ut_xqry
   WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test/UnitTest/Data/test_qry
-  COMMAND ${CMAKE_BINARY_DIR}/test/UnitTest/test_xqry)
-set_tests_properties(ut_xqry PROPERTIES TIMEOUT ${RDB_UT_TIMEOUT} RESOURCE_LOCK
-                                        ut_xqry)
+  COMMAND ${IT_MACHINE_LOCK} ${CMAKE_BINARY_DIR}/test/UnitTest/test_xqry)
+set_tests_properties(
+  ut_xqry PROPERTIES TIMEOUT ${RDB_UT_TIMEOUT} RESOURCE_LOCK ut_xqry
+                     ENVIRONMENT "TMPDIR=${RDB_UT_TMPDIR}/xqry")
 if(PROG_VALGRIND)
   add_test(
     NAME ut_xqry-valgrind
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test/UnitTest/Data/test_qry
-    COMMAND ${RDB_UT_VALGRIND} ${CMAKE_BINARY_DIR}/test/UnitTest/test_xqry)
-  set_tests_properties(ut_xqry-valgrind PROPERTIES LABELS valgrind
-                                                   RESOURCE_LOCK ut_xqry)
+    COMMAND ${IT_MACHINE_LOCK} ${RDB_UT_VALGRIND}
+            ${CMAKE_BINARY_DIR}/test/UnitTest/test_xqry)
+  set_tests_properties(
+    ut_xqry-valgrind PROPERTIES LABELS valgrind RESOURCE_LOCK ut_xqry
+                                ENVIRONMENT "TMPDIR=${RDB_UT_TMPDIR}/xqry")
 endif()
 
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test/UnitTest/Data/test_dataModel)
 add_test(
   NAME ut_dataModel-compile
   WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test/UnitTest/Data/test_dataModel
-  COMMAND bash run_compile.sh ${CMAKE_BINARY_DIR})
+  COMMAND ${IT_MACHINE_LOCK} bash run_compile.sh ${CMAKE_BINARY_DIR})
 
 add_test(
   NAME ut_dataModel-compare
   WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test/UnitTest/Data/test_dataModel
-  COMMAND bash run_compare.sh ${CMAKE_BINARY_DIR})
+  COMMAND ${IT_MACHINE_LOCK} bash run_compare.sh ${CMAKE_BINARY_DIR})
 
 set_tests_properties(ut_dataModel-compare
                      PROPERTIES DEPENDS "ut_dataModel-compile;ut_dataModel")
+set_tests_properties(ut_dataModel-compile ut_dataModel-compare
+                     PROPERTIES ENVIRONMENT "TMPDIR=${RDB_UT_TMPDIR}/dataModel")
 
-# ut_ipcServer kasuje globalne nazwy IPC (segment odpowiedzi i kolejka komend),
-# wiec nie moze biec obok testu, ktory ich uzywa. ut_ipcClient przy `ctest -j 8`
-# rzucal boost::interprocess_exception::library_error (2026-09-14), a
-# samodzielnie przechodzil; przyczyny nie badano.
-#
-# ut_bus i ut_lockManager: testy sprzatacza zakladaly w /tmp porzucone blokady i
-# segmenty, a kazdy xretractor konczacy test integracyjny sprzata /tmp przy
-# wyjsciu - zabieral je pierwszy (nightly 2026-09-19: licznik sprzatacza 0
-# zamiast 1). Od #276 pracuja na wlasnym katalogu. Ponadto okno wlasciciela
-# przejsciowego (kTransientHolderGrace, lockFile.cpp) mialo 50 ms i nie
-# wytrzymywalo kwoty CPU kontenera CI: przy `ctest -j` kwota zamrazala caly
-# cgroup na dluzej. Od f22cffe0 okno ma 500 ms; czy to pozwala zdjac RUN_SERIAL,
-# nie sprawdzono.
-set(RDB_SERIAL_UNIT_TESTS
-    ut_rdb
-    ut_xqry
-    ut_dataModel
-    ut_dataModel-compile
-    ut_dataModel-compare
-    ut_soperations
-    ut_ipcServer
-    ut_ipcClient
-    ut_bus
-    ut_lockManager)
 foreach(_ut_serial IN LISTS RDB_SERIAL_UNIT_TESTS)
   set_tests_properties(${_ut_serial} PROPERTIES RUN_SERIAL TRUE)
   if(PROG_VALGRIND AND NOT _ut_serial MATCHES "-compile$|-compare$")

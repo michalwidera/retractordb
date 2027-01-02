@@ -5,6 +5,8 @@
    Linuksie nazwy nie sa skracane, wiec to jedyna droga do wspolnej tozsamosci IPC; ani blokada
    instancji (inny TMPDIR), ani magistrala (inny segment) tej kolizji nie widza. Drugi serwer
    odmawia startu, pierwszy nadal odpowiada, a jego obiekty IPC zostaja nietkniete.
+3. Klient bez segmentu magistrali: `xqry -w` rozpoznaje zywy serwer po blokadzie, ale zabitego nie
+   bierze za zywy, gdy blokade trzyma przez chwile sprzatacz innego serwera (#767).
 
 Test oblewal rzadko i tylko w rownoleglym przebiegu calego zestawu, a z samego komunikatu
 asercji nie dalo sie odczytac, KTO skasowal obiekty ani czy serwer wtedy zyl. Dlatego kazda
@@ -421,10 +423,62 @@ def scenario():
     print("PASS second server with the same IPC identity refused; first one untouched and answering", flush=True)
 
 
+def waiting_client_scenario():
+    CONTEXT["phase"] = "4:start-serwera-dla-klienta"
+    directory = prepare(Path("third"))
+    CONTEXT["server_dir"] = directory
+    env = dict(os.environ)
+    config = directory / "client.toml"
+    config.write_text("[timing]\nserver_startup_wait_s = 1\n", encoding="ascii")
+    wait_hello = ("--config", str(config), "-w", "--hello")
+    with (directory / "server.log").open("wb") as log:
+        server = subprocess.Popen([xretractor, "query.rql", "--name", name, "-r", "-k"], cwd=directory, env=env,
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    CONTEXT["server"] = server
+    try:
+        hello = xqry_run("-w", "--hello", env=env, timeout=20)
+        check("krok3:serwer-wstal", hello.returncode == 0,
+              f"serwer nie wstal (kod {hello.returncode}); stderr: {hello.stderr!r}")
+        segments = [p for p in SHM_DIR.glob("**/*") if re.fullmatch(r"xrdbbus_v\d+_" + re.escape(name), p.name)]
+        check("krok3:segment-magistrali", len(segments) == 1, f"oczekiwany jeden segment magistrali, jest: {segments}")
+        segments[0].unlink()
+
+        CONTEXT["phase"] = "4:zywy-serwer-bez-magistrali"
+        hello = xqry_run(*wait_hello, env=env)
+        check("krok3:zywy-rozpoznany", hello.returncode == 0,
+              f"-w nie rozpoznalo zywego serwera (kod {hello.returncode}); stderr: {hello.stderr!r}")
+        print("PASS -w recognises a live server by its identity lock when the bus segment is gone", flush=True)
+
+        CONTEXT["phase"] = "4:zabity-serwer-i-sprzatacz"
+        server.kill()
+        server.wait(timeout=10)
+        # Tak dlugo jak trzymamy blokade, zaden prawdziwy sprzatacz obiektow nie ruszy.
+        guard = hold_identity_lock(identity_lock(name))
+        subject = len(ipc_objects(name)) >= 2
+        release = threading.Timer(0.2, guard.close)
+        release.start()
+        hello = xqry_run(*wait_hello, env=env)
+        release.join()
+        check("krok3:zabity-nie-jest-zywy", hello.returncode != 0 and "server not available" in hello.stderr,
+              f"-w uznalo zabity serwer za gotowy (kod {hello.returncode}); stderr: {hello.stderr!r}")
+        print("PASS -w does not take a sweeper's short hold on the lock for a live server" if subject else
+              "NIEROZSTRZYGNIETE: inny serwer sprzatnal obiekty zabitego przed zajeciem blokady", flush=True)
+    except BaseException as error:  # noqa: BLE001 - zrzut przed sprzataniem, potem wyjatek leci dalej
+        dump_once(type(error).__name__, str(error) or "<bez tresci>")
+        raise
+    finally:
+        CONTEXT["phase"] = "5:sprzatanie"
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+        subprocess.run([xretractor, "--cleanup"], env=env, capture_output=True, timeout=10, check=False)
+
+
 observer = threading.Thread(target=watcher, daemon=True)
 observer.start()
 try:
     scenario()
+    waiting_client_scenario()
 except CheckFailed:
     sys.exit(1)
 except BaseException as error:  # noqa: BLE001 - kazda awaria ma zostawic slad, nie sam traceback

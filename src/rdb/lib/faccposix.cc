@@ -99,6 +99,15 @@ void posixBinaryFile::discard() {
   percounter_ = -1;
 }
 
+std::vector<std::string> posixBinaryFile::rotatedFiles() const {
+  if (percounter_ < 0) return {};
+  return {filename_};
+}
+
+void posixBinaryFile::setRotationNumber(const int number) {
+  if (percounter_ >= 0) percounter_ = number;
+}
+
 auto posixBinaryFile::name() -> std::string & { return filename_; }
 
 Result<size_t> posixBinaryFile::count() {

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -243,7 +244,7 @@ TEST(PlanSource, comments_and_blank_lines_alone_are_an_empty_plan) {
 }
 
 TEST(PlanSource, statements_land_in_the_plan_and_in_the_line_list) {
-  // covers: plansource.parse-plan-text.1~1, plansource.parse-plan-text.2~1
+  // covers: plansource.parse-plan-text.1~1, plansource.parse-plan-text.2~2
   qTree plan;
   const PlanSource loaded = parsePlanText(plan,
                                           "DECLARE a INTEGER STREAM src, 1 FILE 'data.txt'\n"
@@ -255,6 +256,24 @@ TEST(PlanSource, statements_land_in_the_plan_and_in_the_line_list) {
   EXPECT_EQ(loaded.lines[1].first, "dst");
   EXPECT_TRUE(plan.exists("src"));
   EXPECT_TRUE(plan.exists("dst"));
+}
+
+// `xqry -t` szuka zapytania strumienia po nazwie z tego wykazu. Instancja rodziny nie ma w nim wlasnego wiersza, wiec
+// regula z nazwa z `ON` wychodzilaby jako jej zapytanie (#760).
+TEST(PlanSource, a_rule_is_listed_without_a_stream_name) {
+  // covers: plansource.parse-plan-text.2~2
+  qTree plan;
+  const PlanSource loaded = parsePlanText(plan,
+                                          "DECLARE a INTEGER[2] STREAM src, 1 TEXTFILE 'data.txt'\n"
+                                          "SELECT src[$] STREAM ch[2] FROM src\n"
+                                          "RULE high ON ch$1 WHEN ch$1[0] > 5 DO DUMP 0 TO 1\n"
+                                          "rule all ON ch WHEN 1 = 1 DO DUMP 0 TO 1\n");
+  ASSERT_EQ(loaded.status, "OK");
+  EXPECT_EQ(loaded.lines,
+            (std::vector<std::pair<std::string, std::string>>{{"src", "DECLARE a INTEGER[2] STREAM src, 1 TEXTFILE 'data.txt'"},
+                                                              {"ch", "SELECT src[$] STREAM ch[2] FROM src"},
+                                                              {"", "RULE high ON ch$1 WHEN ch$1[0] > 5 DO DUMP 0 TO 1"},
+                                                              {"", "rule all ON ch WHEN 1 = 1 DO DUMP 0 TO 1"}}));
 }
 
 TEST(PlanSource, a_broken_statement_stops_the_load_and_reports_the_reason) {
@@ -671,6 +690,23 @@ TEST(PlanSource, ad_hoc_cleanup_refuses_files_of_the_running_plan) {
   refused("ring", "is in use by stream 'ring'");
   refused("vol", "is in use by stream 'vol'");
   refused("counter", "is the rotation counter");
+
+  // Archiwum, ktore biezaca sesja 4 dopiero zapisze: koniec sesji nadpisalby zrodlo dzialajacego planu (#740).
+  {
+    qTree plan;
+    ASSERT_EQ(parsePlanText(plan,
+                            "DECLARE a INTEGER STREAM src, 1 TEXTFILE 'ad_hoc_owned/store/ah.old4'\n"
+                            "SELECT a STREAM ah FROM src\n")
+                  .status,
+              "OK");
+    ASSERT_EQ(compiler(plan).compile(), "OK");
+    std::ofstream(dir / "store/ah") << "live";
+    std::ofstream(dir / "store/counter") << "4";
+    const auto session = rdbtest::ok(PersistentCounter::create((dir / "store/counter").string()));
+    EXPECT_RDB_ERROR(dropStaleAdHocArtifacts(plan, (dir / "store").string(), {"ah"}, session.get()), rdb::Errc::Config,
+                     "is named like a rotation archive of stream 'ah'");
+    EXPECT_EQ(contentOf(dir / "store/ah"), "live");
+  }
 
   // Pusta lista to brak nowych strumieni, a nie caly plan: zadnej odmowy i zadnego sprzatania.
   qTree running;
@@ -1255,7 +1291,7 @@ TEST(PlanSource, missing_storage_is_a_service_plan_refusal_without_the_fatal_lat
 // Blad skladni wskazuje wiersz PLIKU i sam plik: parsePlanText podaje parserowi numer pierwszego
 // wiersza instrukcji i nazwe zrodla. Udane instrukcje sprzed bledu trafiaja na liste z trescia.
 TEST(PlanSource, syntax_error_names_the_file_line_and_keeps_earlier_statements) {
-  // covers: rqlparser.parser-rql-string.7~1, plansource.parse-plan-text.1~1, plansource.parse-plan-text.2~1
+  // covers: rqlparser.parser-rql-string.7~1, plansource.parse-plan-text.1~1, plansource.parse-plan-text.2~2
   // covers: plansource.parse-plan-text.3~1
   qTree plan;
   LogCapture log;
@@ -1633,7 +1669,7 @@ TEST(PlanSource, cleanup_of_a_file_clause_without_a_name_keeps_the_directory_con
 TEST(PlanSource, plan_with_two_owners_of_one_file_is_refused_before_any_change) {
   // covers: plansource.check-file-owners.1~1, plansource.check-file-owners.2~1, plansource.check-file-owners.3~1
   // covers: plansource.check-file-owners.4~1, plansource.check-file-owners.5~1, plansource.check-file-owners.6~1
-  // covers: plansource.check-file-owners.7~1, plansource.check-plan-storage.1~2
+  // covers: plansource.check-file-owners.7~2, plansource.check-plan-storage.1~2
   namespace fs       = std::filesystem;
   const fs::path dir = "file_owners";
   const auto check   = [&dir](const std::string &queries, const std::vector<std::string> &names = {}) {
@@ -1710,6 +1746,127 @@ TEST(PlanSource, plan_with_two_owners_of_one_file_is_refused_before_any_change) 
   // Sprzatanie usunie samo dowiazanie, nie zrodlo, na ktore ono wskazuje.
   accepted("SELECT a STREAM y FROM src FILE 'alias' STORAGE memory\n");
   fs::remove_all(dir);
+}
+
+/// Koniec sesji `:ROTATION` przemianowuje pliki wynikow na `.old<N>`. Do 0.1.18 plan mogl czytac albo pisac plik o
+/// takiej nazwie i tracil go bez bledu (#740). Archiwum zapisane wczesniej wolno czytac, ale nie wolno po nim pisac.
+TEST(PlanSource, plan_using_the_name_of_a_rotation_archive_is_refused_before_any_change) {
+  // covers: plansource.check-file-owners.7~2, plansource.check-file-owners.8~1, plansource.check-file-owners.9~1
+  namespace fs       = std::filesystem;
+  const fs::path dir = "archive_names";
+  // Odmowa kontroli plikow; counter pusty = pliku licznika nie ma.
+  const auto check = [&dir](const std::string &queries, const std::string &counter, const std::vector<std::string> &names = {},
+                            const std::optional<int> session = {}, const std::string &rotation = "store/counter") {
+    fs::remove_all(dir);
+    fs::create_directories(dir / "store");
+    std::ofstream(dir / "store/out.old5") << "7";
+    fs::create_symlink("store/out.old5", dir / "link.txt");
+    if (!counter.empty()) std::ofstream(dir / rotation) << counter;
+    qTree plan;
+    const std::string head = rotation.empty() ? "" : "ROTATION 'archive_names/" + rotation + "'\n";
+    EXPECT_EQ(parsePlanText(plan, head +
+                                      "STORAGE 'archive_names/store'\n"
+                                      "DECLARE a INTEGER STREAM src, 1 TEXTFILE 'archive_names/data.txt'\n" +
+                                      queries)
+                  .status,
+              "OK");
+    EXPECT_EQ(compiler(plan).compile(), "OK");
+    const auto refusal = checkFileOwners(plan, {}, names, session);
+    if (counter.empty())
+      EXPECT_FALSE(fs::exists(dir / "store/counter"));
+    else
+      EXPECT_EQ(contentOf(dir / rotation), counter);
+    EXPECT_EQ(contentOf(dir / "store/out.old5"), "7");
+    EXPECT_EQ(refusal.cls, rdb::ErrorClass::Plan);
+    return refusal.message;
+  };
+  const std::string out = "SELECT a STREAM out FROM src\nSELECT a STREAM ring FROM src RETENTION 10 2\n";
+  const auto reads      = [&out](const std::string &file) {
+    return out + "DECLARE b INTEGER STREAM in, 1 TEXTFILE 'archive_names/" + file + "'\n";
+  };
+  const auto writes = [&out](const std::string &tail) { return out + "SELECT a STREAM y FROM src " + tail + "\n"; };
+  const auto expect = [](const std::string &refusal, const std::string &reason) {
+    if (reason.empty())
+      EXPECT_EQ(refusal, "");
+    else
+      EXPECT_TRUE(refusal.contains(reason)) << "odmowa: '" << refusal << "'";
+  };
+  const std::string source = "source 'archive_names/", taken = "is named like a rotation archive of stream 'out'";
+
+  // Zrodlo: bez licznika sesja ma numer 0, z licznikiem 5 archiwa 0..4 sa juz zapisane.
+  expect(check(reads("store/out.old0"), ""), source + "store/out.old0' " + taken);
+  expect(check(reads("store/out.old0"), "5"), "");
+  expect(check(reads("store/out.old4"), "5"), "");
+  expect(check(reads("store/out.old5"), "5"), "(the next one gets number 5)");
+  // Numer spoza najblizszej sesji: plan dzialalby kilka sesji, a potem stracil zrodlo.
+  expect(check(reads("store/out.old7"), "5"), taken);
+  for (const std::string file : {"out.shadow.old5", "out.meta.old5", "out.meta.shadow.old5", "OUT.old5"})
+    expect(check(reads("store/" + file), "5"), taken);
+  for (const std::string file : {"ring.old5", "ring_segment_3.old5", "ring_segment_3.shadow.old5"})
+    expect(check(reads("store/" + file), "5"), "is named like a rotation archive of stream 'ring'");
+  expect(check(reads("link.txt"), "5"), taken);
+  // Nazwy, ktorych rotacja nie nada: inny plik, inny katalog, zapis z zerami, deskryptor.
+  for (const std::string file : {"store/other.old5", "out.old5", "store/out.old05", "store/out.desc.old5", "store/out.old"})
+    expect(check(reads(file), "5"), "");
+  // Bez rotacji i dla strumienia MEMORY archiwow nie ma.
+  expect(check(reads("store/out.old5"), "", {}, {}, ""), "");
+  expect(check("SELECT a STREAM out FROM src STORAGE memory\nDECLARE b INTEGER STREAM in, 1 TEXTFILE "
+               "'archive_names/store/out.old5'\n",
+               "5"),
+         "");
+  // Wadliwy licznik zglasza osobno checkRotationCounter(), a bez numeru zrodla nie da sie ocenic.
+  expect(check(reads("store/out.old5"), "broken"), "");
+
+  // Plik zapisywany: kazdy numer, bo start skasowalby albo przeniosl takze archiwum dawnej sesji.
+  for (const std::string counter : {"", "5", "broken"}) {
+    SCOPED_TRACE(counter);
+    expect(check(writes("FILE 'out.old2'"), counter), "stream 'y': file 'archive_names/store/out.old2' " + taken);
+    expect(check(writes("FILE 'out.old2' STORAGE memory"), counter), taken);
+  }
+  expect(check(writes("FILE 'out.old2'"), "", {}, {}, ""), "");
+  expect(check(writes(""), "5", {}, {}, "store/out.old2"), "the rotation counter file");
+  expect(check(writes(""), "5", {}, {}, "store/out.meta.old2"), taken);
+
+  // Ad hoc: archiwa zapisze biezaca sesja 4, a w liczniku stoi juz 5. Liczy sie tylko para z nowym strumieniem.
+  expect(check(reads("store/out.old4"), "5", {"in"}, 4), "(the next one gets number 4)");
+  expect(check(reads("store/out.old4"), "5", {"out"}, 4), taken);
+  expect(check(reads("store/out.old3"), "5", {"in"}, 4), "");
+  expect(check(reads("store/out.old4"), "5", {"ring"}, 4), "");
+  expect(check(writes("FILE 'out.old2'"), "5", {"y"}, 4), taken);
+  expect(check(writes("FILE 'out.old2'"), "5", {"out"}, 4), taken);
+  expect(check(writes("FILE 'out.old2'"), "5", {"ring"}, 4), "");
+  expect(check(writes(""), "5", {"y"}, 4, "store/out.old2"), "");
+  fs::remove_all(dir);
+}
+
+/// Numer z licznika nosza juz archiwa, gdy ktos skasowal albo cofnal licznik. Do 0.1.18 sesja je nadpisywala (#740).
+/// Zajety jest numer archiwum dowolnego pliku dowolnego wezla planu, takze gdy pliku roboczego nie ma.
+TEST(PlanSource, start_skips_numbers_of_existing_archives) {
+  // covers: plansource.drop-stale-plan-artifacts.8~1
+  const FamilyStore store(true);
+  const auto archive = [&store](const std::string &name) { std::ofstream(store.dir / name) << "kept"; };
+  const auto next    = [&store](const std::string &counter) {
+    std::filesystem::remove(store.counter);
+    if (!counter.empty()) std::ofstream(store.counter) << counter;
+    EXPECT_RDB_OK(dropStalePlanArtifacts(store.plan));
+    return contentOf(store.counter);
+  };
+  EXPECT_EQ(next(""), "") << "bez archiwow start nie tworzy licznika";
+
+  for (const char *name : {"seg.old0", "named.dat.meta.old1", "seg_segment_4.shadow.old2", "seg.old4", "seg.desc.old3",
+                           "stranger.old3", "src.old3", "seg.old03"})
+    archive(name);
+  EXPECT_EQ(next(""), "3") << "numer 3 nosza tylko pliki spoza archiwow planu";
+  EXPECT_EQ(next("1"), "3");
+  EXPECT_EQ(next("3"), "3");
+  EXPECT_EQ(next("4"), "5");
+  EXPECT_EQ(contentOf(store.dir / "seg.old0"), "kept");
+
+  // Zastane pliki przerwanej sesji biora swoj numer 3, a nowa sesja mija zajety numer 4.
+  store.leave("session 3");
+  EXPECT_EQ(next("4"), "5");
+  store.expectArchived(3, "session 3");
+  EXPECT_EQ(contentOf(store.dir / "seg.old4"), "kept");
 }
 
 // Ostrzezenia o TIMEOUT ida w kolejnosci wierszy planu, choc kompilator stawia szybszy strumien

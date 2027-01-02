@@ -199,9 +199,9 @@ w2(1/10)	tail=1
 		PUSH_ID(w2[2])
 w3(1/10)
 	:- PUSH_STREAM(src)
-	src_1: INTEGER
+	src_0: INTEGER
 		PUSH_ID(w3[0])
-	src_2: INTEGER
+	src_1: INTEGER
 		PUSH_ID(w3[1])
 q03(1/5)
 	:- PUSH_STREAM(aux)

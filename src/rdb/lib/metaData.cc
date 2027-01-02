@@ -88,10 +88,12 @@ metaData::metaData(const Descriptor &descriptor, std::string metaFilePath, const
       descriptorRef_(std::make_shared<Descriptor>(descriptor)) {
   createNullBitsetTemplate();
   loadIndex();
-  if (readOnly)
+  if (readOnly) {
     store_.abandon();
-  else if (!store_.empty() && !store_.fileExists())
-    store_.saveHeader();
+    return;
+  }
+  store_.removeLeftovers();
+  if (!store_.empty() && !store_.fileExists()) store_.saveHeader();
 }
 
 metaData::metaData(const Descriptor &descriptor, InMemoryIndex)

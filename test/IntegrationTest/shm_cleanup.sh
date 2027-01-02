@@ -9,19 +9,19 @@
 # w kontenerze CI z domyslnym /dev/shm 64 MiB to polowa calego zasobu.
 #
 # Uruchamiany jako test CTest z FIXTURES_CLEANUP, czyli PO wszystkich testach, ktore
-# przestrzeni uzywaja. Kasuje wylacznie nazwy z puli (it00..itNN) i dowolna wersje ukladu
-# w nazwie segmentu, zeby bump kSegmentName nie zostawial poprzedniej wersji.
+# przestrzeni uzywaja. Kasuje wylacznie nazwy z puli TEGO drzewa budowy (it00_<skrot>..) i
+# dowolna wersje ukladu w nazwie segmentu, zeby bump kSegmentName nie zostawial poprzedniej
+# wersji. Inne drzewo moze byc wlasnie testowane, wiec jego segmentow nie rusza (#746).
 #
-# Uwaga: rownolegly DRUGI przebieg ctest na tej samej maszynie uzywa tych samych nazw puli
-# i straci swoje segmenty. Ograniczenie jest to samo, ktore ma RESOURCE_LOCK -- pula jest
-# zasobem maszyny, a nie katalogu roboczego.
+# Uzycie: shm_cleanup.sh <rozmiar puli> <skrot drzewa>, oba z test/IntegrationTest/CMakeLists.txt.
 set -e
 . "$(dirname "$0")/portable.sh"
 
-pool=${1:-16}
+pool=${1:?rozmiar puli}
+tree=${2:?skrot drzewa budowy}
 index=0
 while [ "$index" -lt "$pool" ]; do
-  suffix=$(printf 'it%02d' "$index")
+  suffix=$(printf 'it%02d_%s' "$index" "$tree")
   shm_remove "^xrdbbus_v[0-9]+_${suffix}\$" || true
   index=$((index + 1))
 done
@@ -29,7 +29,7 @@ done
 # shm_list konczy sie kodem 2, gdy katalogu obiektow IPC nie da sie ustalic. Kontrola
 # jest wtedy jawnie POMINIETA - cicho zdana bramka higieny bylaby gorsza niz jej brak.
 shm_status=0
-leftovers=$(shm_list '^xrdbbus_v[0-9]+_it[0-9]{2}$') || shm_status=$?
+leftovers=$(shm_list "^xrdbbus_v[0-9]+_it[0-9]{2}_${tree}\$") || shm_status=$?
 if [ "$shm_status" -ne 0 ]; then
   echo "POMINIETO: higiena IPC niesprawdzalna na tej platformie"
 elif [ -n "$leftovers" ]; then

@@ -156,6 +156,8 @@ std::string executorsm::validatePlanText(const std::string &planText, const bool
         std::println(std::cerr, "xretractor: warning: {}", warning);
     for (const std::string &warning : deviceTimeoutWarnings(candidate, cfgSourcesTimeout))
       SPDLOG_ERROR("Reset plan: {}", warning);
+    for (const std::string &warning : localCompiler.fieldNameWarnings())
+      SPDLOG_ERROR("Reset plan: {}", warning);
     for (const std::string &warning : loaded.warnings)
       SPDLOG_ERROR("Reset plan: {}", warning);
     // Ten sam wykaz co przy starcie (launcher), tylko do dziennika - kanal reset nie ma stderr operatora.

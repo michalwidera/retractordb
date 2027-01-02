@@ -4,10 +4,10 @@
 { ta_0:alphabet ta_1:2 }
 { ta_0:x ta_1:3 }
  PASS_B
-{ STRING tb_2[16] DOUBLE tb_3 }
-{ tb_2:CCCCCCCCCCCCCCCC tb_3:1.5 }
-{ tb_2:delta tb_3:2.5 }
-{ tb_2:sixteencharslong tb_3:3.5 }
+{ STRING tb_0[16] DOUBLE tb_1 }
+{ tb_0:CCCCCCCCCCCCCCCC tb_1:1.5 }
+{ tb_0:delta tb_1:2.5 }
+{ tb_0:sixteencharslong tb_1:3.5 }
  HASH_AB
 { STRING s[16] DOUBLE k }
 { s:CCCCCCCCCCCCCCCC k:1.5 }
