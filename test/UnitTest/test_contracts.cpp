@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <magic_enum/magic_enum.hpp>
 
 #include "cmdID.hpp"
 #include "constants.hpp"
@@ -421,16 +422,22 @@ TEST(RequirementContracts, checked_arithmetic_bounds_and_reduced_rationals) {
 TEST(RequirementContracts, query_helpers_identify_nodes_dependencies_and_reset_state) {
   // covers: query.reduction-result-field.1~1, query.reduction-result-field.2~1, query.source-kind-keyword.1~2, query.query.2~1
   // covers: query.query.3~1, query.query.4~1, query.query.6~1, query.query.8~1, query.query.10~1, query.operator-less.1~2
-  // covers: query.read-at-slot-start.1~1
+  // covers: query.read-at-slot-start.1~2
   EXPECT_EQ(sourceKindKeyword(sourceKind::none), "");
   EXPECT_EQ(sourceKindKeyword(sourceKind::binFile), "BINFILE");
   EXPECT_EQ(sourceKindKeyword(sourceKind::textFile), "TEXTFILE");
   EXPECT_EQ(sourceKindKeyword(sourceKind::device), "DEVICE");
   EXPECT_EQ(sourceKindKeyword(sourceKind::host), "HOST");
-  EXPECT_TRUE(readAtSlotStart(sourceKind::device));
-  EXPECT_EQ(readAtSlotStart(sourceKind::host), static_cast<bool>(RDB_HOST_INPUT));
-  for (const auto kind : {sourceKind::none, sourceKind::binFile, sourceKind::textFile})
-    EXPECT_FALSE(readAtSlotStart(kind));
+  // Kolejnosc wartosci sourceKind jest istotna: readAtSlotStart sprawdza `kind >= sourceKind::device` (#718).
+  EXPECT_LT(sourceKind::none, sourceKind::device);
+  EXPECT_LT(sourceKind::binFile, sourceKind::device);
+  EXPECT_LT(sourceKind::textFile, sourceKind::device);
+  EXPECT_GE(sourceKind::device, sourceKind::device);
+  EXPECT_GT(sourceKind::host, sourceKind::device);
+  for (const auto kind : magic_enum::enum_values<sourceKind>()) {
+    const bool expected = (kind == sourceKind::device || kind == sourceKind::host);
+    EXPECT_EQ(readAtSlotStart(kind), expected) << magic_enum::enum_name(kind);
+  }
   for (const auto type : {rdb::BYTE, rdb::INTEGER, rdb::UINT, rdb::RATIONAL})
     EXPECT_EQ(reductionResultField(type, 4), (std::pair{rdb::RATIONAL, static_cast<int>(sizeof(boost::rational<int>))}));
   for (const auto type : {rdb::FLOAT, rdb::DOUBLE, rdb::STRING})

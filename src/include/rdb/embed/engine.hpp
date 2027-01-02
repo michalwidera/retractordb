@@ -84,8 +84,7 @@ namespace rdb::embed {
 /// - [engine.engine.29~1] odmawiać operacji wymagających planu, gdy planu nie ma, oraz operacji wskazujących nieznany strumień przez Errc::Config.
 /// - [engine.engine.30~1] wykonywać close idempotentnie, niszcząc model i magazyny przed zwolnieniem blokady katalogu oraz przywracając stan bez planu z zerowym licznikiem slotów i czasem oraz wyłączonymi endOfInput i failed.
 ///   Nietestowalne: kolejnosc niszczenia modelu przed guard wynika z odwrotnej kolejnosci pol Engine::Plan w engine.cc; brak dynamicznego punktu synchronizacji w destruktorach.
-/// - [engine.engine.31~1] w buildzie z RDB_HOST_INPUT=ON czytać rekordy deklaracji wymienionych w inputs wyłącznie z pushRecords, dla każdego rodzaju źródła w planie (BINFILE, TEXTFILE, DEVICE), bez otwierania i bez sprawdzania ścieżki z planu; nazwę, która nie jest deklaracją planu, i limit mniejszy niż jeden rekord odrzucać jako Errc::Config, a LOOP, HOLD i DISPOSABLE na takiej deklaracji jako Errc::Compile.
-/// - [engine.engine.32~1] w buildzie z RDB_HOST_INPUT=OFF odrzucać compile z niepustą listą inputs jako Errc::Config z nazwą opcji.
+/// - [engine.engine.31~2] czytać rekordy deklaracji wymienionych w inputs wyłącznie z pushRecords, dla każdego rodzaju źródła w planie (BINFILE, TEXTFILE, DEVICE), bez otwierania i bez sprawdzania ścieżki z planu; nazwę, która nie jest deklaracją planu, i limit mniejszy niż jeden rekord odrzucać jako Errc::Config, a LOOP, HOLD i DISPOSABLE na takiej deklaracji jako Errc::Compile.
 /// - [engine.engine.33~1] dla niepustego ciągu rekordów podanego przez pushRecords i zakończonego przez closeInput dawać te same pliki wyników SELECT, slotsDone, time i endOfInput, co dla tego samego ciągu czytanego z BINFILE, niezależnie od podziału na bloki i od przeplotu pushRecords, closeInput i step.
 /// - [engine.engine.34~1] przez pushRecords kopiować cały blok albo nic; odmowę (nieznany strumień, strumień spoza inputs, wejście zamknięte, zły rozmiar bloku lub maski) zwracać jako Errc::Config, a blok ponad limit jako Errc::Config z ENOBUFS, bez oznaczania planu jako failed.
 /// - [engine.engine.35~1] gdy slotowi brakuje rekordu z otwartego wejścia, zwracać ze step nullopt bez zmiany slotsDone, time, wyników, endOfInput i failed oraz podawać przez pendingInputs nazwy tych wejść; po podaniu rekordu wykonać ten sam slot.
@@ -143,7 +142,7 @@ class Engine {
   ///        przeszly. Musi byc znane tutaj, nie przy step(): ONESHOT wchodzi do fabryki akcesorow
   ///        przy budowie modelu. Deklaracja LOOP zawija sie takze wtedy (#659).
   /// @param inputs nazwy deklaracji, ktorych rekordy poda host przez pushRecords() (#718). Tekst RQL
-  ///        zostaje ten sam, wiec ten sam plan dziala w usludze. Wymaga buildu z RDB_HOST_INPUT=ON.
+  ///        zostaje ten sam, wiec ten sam plan dziala w usludze.
   /// @param inputLimitBytes limit pamieci kolejki KAZDEGO z tych strumieni.
   /// @return sukces albo blad Result z kategoria i komunikatem.
   [[nodiscard]] Result<> compile(std::string_view rql, bool untilEof = true, const std::vector<std::string> &inputs = {},

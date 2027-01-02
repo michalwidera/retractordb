@@ -2,10 +2,9 @@
 # J5: cztery notebooki na zainstalowanym kole albo lokalnym module. Wyjscia i raport
 # JSON pozostaja w katalogu wynikow, poza sledzonym drzewem repozytorium.
 #
-# j6_push podaje rekordy z Pythona (#718) i wymaga silnika z RDB_HOST_INPUT=ON. Kolo
-# ma ten wariant zawsze. Lokalny modul bez niego nie konczy proby bledem: notebook jest
-# wtedy pomijany jawnie, z powodem w raporcie i w ostatnim wierszu, a nie liczony jako
-# zaliczony. Wariant ON buduje scripts/check-python.sh (build/Check-Python/python).
+# j6_push podaje rekordy z Pythona (#718). Po 0.1.18 kazdy build i kazde kolo
+# maja te funkcje zawsze (_core.HOST_INPUT == True); sprawdzenie zostaje dla
+# starszych kol (<= 0.1.17) albo lokalnego modulu z 0.1.18 bez opcji RDB_HOST_INPUT.
 #
 # Kolo z pliku/HTTPS, w czystym kontenerze (repo tylko do odczytu):
 #   docker run --rm -v "$PWD:/src:ro" -v "$PWD/build/notebook-results:/results" \
@@ -160,8 +159,8 @@ for name in notebooks:
     # colab_quickstart idzie pierwszy i to on importuje _core, wiec wariant silnika jest tu juz znany.
     if name in needs_host_input and not getattr(core, 'HOST_INPUT', False):
         if mode == 'wheel':
-            sys.exit(f'notebook-smoke: {name} needs host input, and this wheel was built without RDB_HOST_INPUT=ON')
-        skipped[name] = 'module built without RDB_HOST_INPUT=ON'
+            sys.exit(f'notebook-smoke: {name} needs host input, which this wheel does not provide')
+        skipped[name] = 'module does not provide host input (HOST_INPUT is False)'
         report['notebook_smoke']['notebooks'][name] = {
             'status': 'skipped', 'reason': skipped[name],
             'source_sha256': hashlib.sha256(notebook.read_bytes()).hexdigest(),

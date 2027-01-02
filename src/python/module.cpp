@@ -622,8 +622,8 @@ NB_MODULE(_core, m) {
   // skaza modul - jest probowany pierwszy.
   nb::register_exception_translator(translateEngineErrors);
 
-  // Wariant silnika w tym module (#718): kolo ma ON, a build z xretractorem OFF.
-  m.attr("HOST_INPUT")                = static_cast<bool>(RDB_HOST_INPUT);
+  // Zawsze True od wydania po 0.1.18 (#718); zostaje dla zgodnosci (sprawdza je notebook j6_push).
+  m.attr("HOST_INPUT")                = true;
   m.attr("DEFAULT_INPUT_LIMIT_BYTES") = rdb::hostQueueRO::kDefaultLimitBytes;
 
   // Most logow instalowany raz, przy imporcie: od tej chwili kazdy zapis silnika przez spdlog trafia
@@ -872,7 +872,7 @@ NB_MODULE(_core, m) {
           "Parse, compile and build the plan. Raises RQLSyntaxError or CompileError (both PlanError). With "
           "until_eof=True (the default) declared sources are read once, without wrapping, and step() reports end "
           "of input. Deprecated RQL forms are reported as DeprecationWarning. inputs names the declared streams whose "
-          "records the host gives; it needs an engine built with RDB_HOST_INPUT=ON (HOST_INPUT).")
+          "records the host gives.")
       .def("step", &stepEngine, nb::call_guard<UntaintedGuard, nb::gil_scoped_release>(),
            "Advance one time slot. Returns the slot index, or None at end of input. Raises InputPending when the "
            "slot waits for records of an input; the plan is unchanged.")

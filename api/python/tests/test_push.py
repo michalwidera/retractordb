@@ -4,9 +4,6 @@ The contract (https://github.com/michalwidera/retractordb/issues/452#issuecommen
 has one main rule: the same records give the same results whether Python gives them or
 BINFILE reads them, however they are cut into blocks. The tests of that rule compare the
 result files byte for byte.
-
-They need an engine built with RDB_HOST_INPUT=ON, as in the wheels; the other variant only
-refuses ``inputs``. scripts/check-python.sh builds the ON variant.
 """
 
 from __future__ import annotations
@@ -44,10 +41,6 @@ def plan_of(fields: str) -> str:
 
 @pytest.fixture
 def host(rdb):
-    from retractordb import _core
-
-    if not _core.HOST_INPUT:
-        pytest.skip("engine built with RDB_HOST_INPUT=OFF; scripts/check-python.sh builds the ON variant")
     return rdb
 
 
@@ -61,15 +54,11 @@ def result_files(directory: str | Path, declared) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in Path(directory).iterdir() if path.name not in skipped}
 
 
-def test_inputs_are_refused_without_the_build_option(rdb) -> None:
+def test_host_input_flag_is_always_true(rdb) -> None:
+    """_core.HOST_INPUT stays True for compatibility with callers and j6_push (#718)."""
     from retractordb import _core
 
-    if _core.HOST_INPUT:
-        pytest.skip("engine built with RDB_HOST_INPUT=ON")
-    with rdb.Engine() as engine:
-        with pytest.raises(rdb.ConfigError, match="RDB_HOST_INPUT=ON"):
-            engine.compile(DOUBLING, inputs=["src"])
-        assert not engine.has_plan
+    assert _core.HOST_INPUT is True
 
 
 def test_push_close_run(host) -> None:

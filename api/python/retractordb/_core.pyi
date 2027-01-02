@@ -14,7 +14,8 @@ from typing import Any, Sequence
 HOST_INPUT: bool
 """Whether this module takes records from the host (``Engine.compile(inputs=)``).
 
-The build option RDB_HOST_INPUT: ON in the wheels, OFF in a build that also makes xretractor.
+Always True since the release after 0.1.18; kept for compatibility with callers and
+notebooks that check it. The ``RDB_HOST_INPUT`` build option existed only in 0.1.18.
 """
 
 DEFAULT_INPUT_LIMIT_BYTES: int
@@ -243,7 +244,7 @@ class Engine:
         ``until_eof=False`` is the service's behaviour: the source wraps forever.
 
         ``inputs`` names the declared streams whose records the host gives, each through a
-        queue of at most ``input_limit_bytes``; ConfigError when ``HOST_INPUT`` is False.
+        queue of at most ``input_limit_bytes``.
         ``stacklevel`` places the DeprecationWarning, as in ``warnings.warn``.
         """
     def step(self) -> int | None:

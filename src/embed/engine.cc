@@ -124,9 +124,6 @@ Result<> Engine::compile(const std::string_view rql, const bool untilEof, const 
   close();
   warnings_.clear();
 
-  if (!RDB_HOST_INPUT && !inputs.empty())
-    return fail(Errc::Config, "Engine::compile: inputs require an engine built with RDB_HOST_INPUT=ON");
-
   auto plan      = std::make_unique<Plan>();
   plan->untilEof = untilEof;
 

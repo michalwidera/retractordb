@@ -127,10 +127,6 @@ def test_corpus_scope_is_exhaustive() -> None:
 @pytest.mark.parametrize(("name", "pushed"), [(name, False) for name in SYNTHETIC + COMMON] + [(name, True) for name in PUSHED],
                          ids=[*(SYNTHETIC + COMMON), *(f"{name}-pushed" for name in PUSHED)])
 def test_embedded_matches_standalone(rdb, xretractor: Path, tmp_path: Path, name: str, pushed: bool) -> None:
-    from retractordb import _core
-
-    if pushed and not _core.HOST_INPUT:
-        pytest.skip("engine built with RDB_HOST_INPUT=OFF; scripts/check-python.sh builds the ON variant")
     body = plan_for(name, tmp_path)
     input_bytes = {path: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
     budget = 20 if name == "wrapping" else None

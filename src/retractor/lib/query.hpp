@@ -113,16 +113,14 @@ struct windowStats {
 /// przestarzale `FILE` parser tlumaczy na jeden z trzech rodzajow, wiec dalej silnik widzi tylko je.
 /// `host` (#718) nie ma slowa w RQL: ustawia go wylacznie rdb::embed::Engine::compile dla strumienia,
 /// ktory zasila proces gospodarza.
+///
+/// Kolejnosc pozycji jest istotna: zrodla czytane na poczatku slotu (`device`, `host`) stoja na koncu,
+/// bo readAtSlotStart sprawdza `kind >= sourceKind::device` (pilnuje tego test w test_contracts.cpp).
 enum class sourceKind : std::uint8_t { none, binFile, textFile, device, host };
 
 /// Funkcja readAtSlotStart powinna:
-/// - [query.read-at-slot-start.1~1] zwracać prawdę dla źródła, którego rekord jest czytany na początku slotu, który go zużywa: dla device, a w buildzie z RDB_HOST_INPUT=ON także dla host; dla pozostałych rodzajów, czytanych slot wcześniej, zwracać fałsz.
-///
-/// @note always_inline: bez niego GCC 15 uklada przy OFF jedna instrukcje dataModel.cpp inaczej niz przed #718,
-///       a dowodem niezmienionego slotu jest identyczny kod maszynowy.
-[[gnu::always_inline]] constexpr inline bool readAtSlotStart(sourceKind kind) {
-  return kind == sourceKind::device || (RDB_HOST_INPUT && kind == sourceKind::host);
-}
+/// - [query.read-at-slot-start.1~2] zwracać prawdę dla źródła, którego rekord jest czytany na początku slotu, który go zużywa (`device` i `host`), a dla pozostałych rodzajów (`none`, `binFile`, `textFile`), czytanych slot wcześniej, zwracać fałsz.
+constexpr inline bool readAtSlotStart(sourceKind kind) { return kind >= sourceKind::device; }
 
 /// Funkcja sourceKindKeyword powinna:
 /// - [query.source-kind-keyword.1~2] zwracać słowo kluczowe RQL rodzaju źródła: "BINFILE", "TEXTFILE" albo "DEVICE", dla sourceKind::host nazwę typu magazynu "HOST", a dla sourceKind::none pusty napis.
