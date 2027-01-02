@@ -624,7 +624,9 @@ class ParserListener : public RQLBaseListener {
   static std::vector<std::string> ruleStreams(const query &target, std::optional<int> instance) {
     if (target.generatorSize == query::notAGenerator) return {target.id};
     if (instance) return {query::instanceName(target.id, *instance)};
+    if (target.generatorSize <= 0) return {};
     std::vector<std::string> streams;
+    streams.reserve(static_cast<std::size_t>(target.generatorSize));
     for (int k = 0; k < target.generatorSize; ++k)
       streams.push_back(query::instanceName(target.id, k));
     return streams;

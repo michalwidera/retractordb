@@ -219,9 +219,11 @@ std::set<int> archivedNumbers(const qTree &plan, const std::filesystem::path &di
   std::set<int> numbers;
   for (const auto &[directory, rotated] : directories) {
     std::error_code ec;  // jak w storeFiles(): blad odczytu katalogu konczy tylko szukanie
-    for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec))
-      if (const std::string name = keyOf(it->path().filename().string()); archivedStream(rotated, name, 0) != nullptr)
-        numbers.insert(rdb::parseArchiveName(name)->number);
+    for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+      const std::string name = keyOf(it->path().filename().string());
+      if (const auto archived = rdb::parseArchiveName(name); archived && archivedStream(rotated, name, 0) != nullptr)
+        numbers.insert(archived->number);
+    }
   }
   return numbers;
 }

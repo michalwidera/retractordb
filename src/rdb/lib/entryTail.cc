@@ -43,12 +43,19 @@ void EntryTail::catchUp(const std::string &path, const size_t total, const Entry
   // ktory nie zdolal otworzyc pliku, zostawil w nim stare wpisy.
   const StorageFd file(path, O_WRONLY | O_CREAT | (intact_ == 0 ? O_TRUNC : 0));
   const off_t size = file.isOpen() ? file.size() : -1;
-  if (size < 0) return fellBehind(intact_, path);
+  if (size < 0) {
+    fellBehind(intact_, path);
+    return;
+  }
   if (size < endOf(intact_) && intact_ > 0) {  // plik usunieto albo obcieto poza silnikiem - zapis w calosci
     intact_ = 0;
-    return catchUp(path, total, entryBytes);
+    catchUp(path, total, entryBytes);
+    return;
   }
-  if (intact_ == 0 && !file.writeAt(header_, 0)) return fellBehind(0, path);
+  if (intact_ == 0 && !file.writeAt(header_, 0)) {
+    fellBehind(0, path);
+    return;
+  }
 
   while (intact_ < total) {
     const size_t next = std::min(total, intact_ + kEntriesPerWrite);
@@ -56,11 +63,17 @@ void EntryTail::catchUp(const std::string &path, const size_t total, const Entry
     content.reserve((next - intact_) * entrySize_);
     for (size_t index = intact_; index < next; ++index)
       std::ranges::copy(entryBytes(index), std::back_inserter(content));
-    if (!file.writeAt(content, endOf(intact_))) return fellBehind(intact_, path);
+    if (!file.writeAt(content, endOf(intact_))) {
+      fellBehind(intact_, path);
+      return;
+    }
     intact_ = next;
   }
   // Resztka krotsza od wpisu znika pod pierwszym dopisanym; dluzej siega tylko ta za nadpisanym ostatnim wpisem.
-  if (size > endOf(total) && !file.resize(endOf(total))) return fellBehind(intact_, path);
+  if (size > endOf(total) && !file.resize(endOf(total))) {
+    fellBehind(intact_, path);
+    return;
+  }
   state_ = State::InSync;
 }
 

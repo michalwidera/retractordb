@@ -69,7 +69,9 @@ MetaIndexStore::MetaIndexStore(std::string metaFilePath, size_t entrySize)
       entrySize_(entrySize),
       tail_(headerBytes(), entrySize) {}
 
-MetaIndexStore::MetaIndexStore(InMemoryIndex, size_t entrySize) : MetaIndexStore(std::string{}, entrySize) { inMemory_ = true; }
+MetaIndexStore::MetaIndexStore(InMemoryIndex /*inMemory*/, size_t entrySize) : MetaIndexStore(std::string{}, entrySize) {
+  inMemory_ = true;
+}
 
 bool MetaIndexStore::fileExists() const {
   std::error_code ec;
@@ -167,7 +169,10 @@ void MetaIndexStore::appendEntry(const IndexRecord &entry) {
   if (!cacheValid_) (void)readAll();
   remember(entry);
   if (inMemory_) return;
-  if (!tail_.inSync()) return catchUp();
+  if (!tail_.inSync()) {
+    catchUp();
+    return;
+  }
   const StorageFd out(metaFilePath_, O_WRONLY | O_CREAT | O_APPEND);
   if (out.isOpen() && out.write(entry.serialize()))
     tail_.appended();
@@ -187,7 +192,8 @@ void MetaIndexStore::overwriteLast(const IndexRecord &entry) {
   if (inMemory_) return;
   if (!tail_.inSync()) {
     tail_.changedFrom(before);
-    return catchUp();
+    catchUp();
+    return;
   }
   const StorageFd f(metaFilePath_, O_RDWR);
   const off_t fileSize = f.isOpen() ? f.size() : -1;
@@ -255,7 +261,8 @@ Result<> MetaIndexStore::rewrite(const std::vector<IndexRecord> &entries) {
       out.emplace(tmpPath, O_WRONLY | O_CREAT | O_EXCL);
       openErr = out->isOpen() ? 0 : errno;
     }
-    if (!out->isOpen()) return fail(Errc::IO, "MetaIndexStore::rewrite: cannot open " + tmpPath, openErr != 0 ? openErr : EIO);
+    if (!out || !out->isOpen())
+      return fail(Errc::IO, "MetaIndexStore::rewrite: cannot open " + tmpPath, openErr != 0 ? openErr : EIO);
     std::vector<std::byte> content;
     content.reserve(kHeaderSize + (entries.size() * entrySize_));
     std::ranges::copy(headerBytes(), std::back_inserter(content));
